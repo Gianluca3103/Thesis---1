@@ -1,8 +1,7 @@
 """PointNet++ and VoxelNet LiDAR encoders for one frozen voxel decoder.
 
-Both encoders receive every observed occupied Stage-II voxel. Query sites are
-derived from those observations only, never from the clean reconstruction
-target. The two variants emit the same 64-channel stride-2 latent layout.
+Both encoders receive every clean occupied Stage-II voxel and emit the same
+64-channel stride-2 latent layout for the frozen decoder.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ from scripts.radar_encoder_ablation import (
 
 
 def parent_sites(fine: torch.Tensor) -> torch.Tensor:
-    """Unique BXYZ stride-2 coordinates supported by observed fine voxels."""
+    """Unique BXYZ stride-2 coordinates supported by clean input voxels."""
     if fine.ndim != 2 or fine.shape[1] != 4 or not len(fine):
         raise ValueError("Expected nonempty BXYZ fine coordinates")
     parents = fine.int().clone()
@@ -38,31 +37,6 @@ def parent_centers(parents: torch.Tensor) -> torch.Tensor:
     lower = parents.new_tensor(GRID.minimum_xyz, dtype=torch.float32)
     size = parents.new_tensor(GRID.voxel_xyz, dtype=torch.float32)
     return lower + (parents[:, 1:].float() + 1.0) * size
-
-
-def mask_observed_cells(cells: torch.Tensor, fraction: float, seed: int) -> torch.Tensor:
-    """Remove cells reproducibly while retaining one return per coarse site.
-
-    Keeping a site avoids giving either encoder target-derived coordinates and
-    makes this a within-block reconstruction test. Whole-block recovery is a
-    separate Stage-II question and is not claimed by this experiment.
-    """
-    if cells.ndim != 2 or cells.shape[1] != 3 or not len(cells):
-        raise ValueError("Expected nonempty XYZ voxel indices")
-    if not 0 <= fraction < 1:
-        raise ValueError("Mask fraction must be in [0, 1)")
-    if fraction == 0:
-        return cells
-    _, inverse = torch.unique(torch.div(cells, 2, rounding_mode="floor"),
-                              dim=0, return_inverse=True)
-    generator = torch.Generator(device="cpu").manual_seed(int(seed))
-    keep = torch.rand(len(cells), generator=generator) >= fraction
-    # Deterministic first observed cell in every parent site.
-    first = torch.full((int(inverse.max()) + 1,), len(cells), dtype=torch.long)
-    first.scatter_reduce_(0, inverse, torch.arange(len(cells)),
-                          reduce="amin", include_self=True)
-    keep[first] = True
-    return cells[keep]
 
 
 class PointNetPPLatentEncoder(nn.Module):
@@ -118,7 +92,7 @@ class VoxelNetLatentEncoder(nn.Module):
         parent_of_fine = fine.clone()
         parent_of_fine[:, 1:] = torch.div(fine[:, 1:], 2,
                                          rounding_mode="floor") * 2
-        # Both arrays are sorted by torch.unique; no clean-target coordinates.
+        # Both arrays are sorted by torch.unique.
         unique, inverse = torch.unique(parent_of_fine, dim=0,
                                        return_inverse=True, sorted=True)
         center = parent_centers(unique)[inverse]

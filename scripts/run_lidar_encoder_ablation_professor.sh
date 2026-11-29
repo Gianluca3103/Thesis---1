@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Train PointNet++ and VoxelNet LiDAR encoders against one frozen decoder.
+# Reconstruct complete clean LiDAR using two encoders and one frozen decoder.
 set -euo pipefail
 
 PHASE=${1:-all}
@@ -9,7 +9,7 @@ REPO=${REPO:-$BASE/sensor_fusion_outputs/Thesis-1-lidar-encoder-ablation}
 PY=${PY:-$BASE/Sensor-Fusion/.venv_model_v2/bin/python}
 VOD=${VOD:-/mnt/3D10B36523559581/View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC}
 UPSTREAM=${UPSTREAM:-$DATA/radar_dpcc_official_12vox_1p6m_20261111/upstream/D-PCC}
-OUT=${OUT:-$DATA/lidar_encoder_ablation_20261129}
+OUT=${OUT:-$DATA/lidar_encoder_clean_ablation_20261129}
 CACHE=${CACHE:-$OUT/clean_voxels}
 DECODER=${DECODER:-$BASE/sensor_fusion_outputs/minkowski_lidar_ae_stage2grid_20261125/model/best.ckpt}
 if [[ ! -s "$DECODER" && -s "$DATA/minkowski_lidar_ae_stage2grid_20261125/model/best.ckpt" ]]; then
@@ -18,7 +18,6 @@ fi
 EPOCHS=${EPOCHS:-100}
 WIDTH=${WIDTH:-128}
 WORKERS=${WORKERS:-2}
-MASK_FRACTION=${MASK_FRACTION:-0.3}
 DISTILL_WEIGHT=${DISTILL_WEIGHT:-0.05}
 
 [[ -x "$PY" && -d "$VOD" && -s "$DECODER" && -s "$REPO/scripts/train_lidar_encoder_ablation.py" ]] || {
@@ -34,7 +33,7 @@ export TMPDIR="$BASE/rtmp" OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1
 cd "$REPO"
 
 common=(--vod-root "$VOD" --cache-root "$CACHE" --decoder-checkpoint "$DECODER"
-        --width "$WIDTH" --workers "$WORKERS" --mask-fraction "$MASK_FRACTION"
+        --width "$WIDTH" --workers "$WORKERS"
         --distill-weight "$DISTILL_WEIGHT")
 
 check_gpu() {

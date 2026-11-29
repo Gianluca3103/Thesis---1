@@ -1,4 +1,4 @@
-"""Summarize the matched LiDAR encoder evaluation after both runs finish."""
+"""Compare clean-LiDAR reconstruction from PointNet++ and VoxelNet encoders."""
 
 from __future__ import annotations
 
@@ -14,23 +14,20 @@ def _percent(value: float | None) -> str:
 def _row(report: dict, split: str) -> dict:
     values = report[split]
     tolerant = values["tolerant_0p2m"]
-    measure = "completed" if split.startswith("masked") else "decoded"
+    decoded = values["decoded"]
     return {
-        "model": report["variant"], "split": split.replace("_", " "),
+        "model": report["variant"], "split": split,
         "epoch": report["checkpoint_epoch"],
         "threshold": report["selected_threshold"],
         "parameters": report["trainable_parameters"],
         "frames": values["frames"],
-        "mask_fraction": values["effective_mask_fraction"],
-        "baseline_iou": values["baseline"]["iou"],
-        "reconstruction_iou": values[measure]["iou"],
-        "reconstruction_iou_0p2m": tolerant[measure]["iou_at_0_2m"],
-        "reconstruction_f1": values[measure]["f1"],
-        "reconstruction_f1_0p2m": tolerant[measure]["f1_at_0_2m"],
-        "missing_cell_iou": (values["additions"]["iou"]
-                             if split.startswith("masked") else None),
-        "candidate_recall_ceiling": values["candidate_recall_ceiling"],
-        "chamfer_squared_m2": values[measure + "_mean_chamfer_squared_m2"],
+        "input_cells": values["mean_input_cells"],
+        "target_cells": values["mean_target_cells"],
+        "exact_iou": decoded["iou"],
+        "iou_0p2m": tolerant["iou_at_0_2m"],
+        "exact_f1": decoded["f1"],
+        "f1_0p2m": tolerant["f1_at_0_2m"],
+        "chamfer_squared_m2": values["mean_chamfer_squared_m2"],
     }
 
 
@@ -44,40 +41,31 @@ def compare(root: Path) -> tuple[list[dict], str]:
     if reports[0]["decoder_sha256"] != reports[1]["decoder_sha256"]:
         raise ValueError("Models used different frozen LiDAR decoders")
     rows = [_row(report, split) for report in reports
-            for split in ("masked_validation", "masked_test",
-                          "clean_validation", "clean_test")]
-    for split in ("masked_validation", "masked_test", "clean_validation", "clean_test"):
-        selected = [report[split] for report in reports]
-        if selected[0]["frames"] != selected[1]["frames"]:
-            raise ValueError(f"Models scored different frame counts for {split}")
-        if selected[0]["baseline"] != selected[1]["baseline"]:
-            raise ValueError(f"Models used different observed LiDAR input for {split}")
-    header = ("| Model | Split | Epoch | Threshold | Exact IoU | IoU@0.2m | "
-              "Exact F1 | F1@0.2m | Missing-cell IoU | Chamfer m² |")
-    divider = "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"
-    lines = ["# LiDAR encoder comparison", "",
-             "Both encoders used the same frozen Minkowski decoder and VoD split. "
-             "Thresholds were selected on validation completed exact IoU. "
-             "Masked rows score observed input union decoded predictions. Clean rows "
-             "score decoded predictions alone. Masked tests retain at least one "
-             "observed voxel per stride-2 block; they measure within-block "
-             "recovery, not whole-block completion.", "",
-             header, divider]
+            for split in ("validation", "test")]
+    for split in ("validation", "test"):
+        left, right = (report[split] for report in reports)
+        if any(abs(report[split]["mean_input_cells"] - report[split]["mean_target_cells"]) > 1e-9
+               for report in reports):
+            raise ValueError(f"Incomplete clean LiDAR input was used for {split}")
+        if (left["frames"] != right["frames"] or
+                left["decoded"]["target"] != right["decoded"]["target"]):
+            raise ValueError(f"Models scored different clean LiDAR frames for {split}")
+    lines = ["# Clean LiDAR encoder comparison", "",
+             "The complete clean LiDAR voxel cloud is both input and target. "
+             "Scores use decoder predictions alone. Both encoders use the same "
+             "frozen Minkowski decoder; each threshold is selected on validation "
+             "exact IoU and applied unchanged to test.", "",
+             "| Model | Split | Epoch | Threshold | Exact IoU | IoU@0.2m | Exact F1 | F1@0.2m | Chamfer m² |",
+             "|---|---|---:|---:|---:|---:|---:|---:|---:|"]
     for row in rows:
-        lines.append("| {model} | {split} | {epoch} | {threshold:.2f} | {iou} | "
-                     "{iou2} | {f1} | {f12} | {missing} | {chamfer} |".format(
-            **row, iou=_percent(row["reconstruction_iou"]),
-            iou2=_percent(row["reconstruction_iou_0p2m"]),
-            f1=_percent(row["reconstruction_f1"]),
-            f12=_percent(row["reconstruction_f1_0p2m"]),
-            missing=_percent(row["missing_cell_iou"]),
-            chamfer=(f'{row["chamfer_squared_m2"]:.5f}'
-                     if row["chamfer_squared_m2"] is not None else "n/a")))
-    lines += ["", "The masked baseline exact IoU is " +
-              _percent(rows[0]["baseline_iou"]) +
-              " on validation and " + _percent(rows[1]["baseline_iou"]) +
-              " on test. The clean-input rows test decoder reconstruction fidelity; "
-              "the masked scores test recovery from observed LiDAR alone.", ""]
+        chamfer = (f'{row["chamfer_squared_m2"]:.5f}'
+                   if row["chamfer_squared_m2"] is not None else "n/a")
+        lines.append(
+            f'| {row["model"]} | {row["split"]} | {row["epoch"]} | '
+            f'{row["threshold"]:.2f} | {_percent(row["exact_iou"])} | '
+            f'{_percent(row["iou_0p2m"])} | {_percent(row["exact_f1"])} | '
+            f'{_percent(row["f1_0p2m"])} | {chamfer} |')
+    lines.append("")
     return rows, "\n".join(lines)
 
 
