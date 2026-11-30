@@ -1,0 +1,7851 @@
+{
+  "split": "val",
+  "seed": 3103,
+  "frames": 1296,
+  "grid_minimum_xyz": [
+    0.0,
+    -16.0,
+    -2.0
+  ],
+  "grid_voxel_xyz": [
+    0.2,
+    0.2,
+    0.25
+  ],
+  "frame_stats": [
+    {
+      "frame_id": "00000",
+      "target_voxels": 5125,
+      "parent_sites": 1949,
+      "all_children": 15592
+    },
+    {
+      "frame_id": "00001",
+      "target_voxels": 5268,
+      "parent_sites": 1994,
+      "all_children": 15952
+    },
+    {
+      "frame_id": "00002",
+      "target_voxels": 5211,
+      "parent_sites": 1992,
+      "all_children": 15936
+    },
+    {
+      "frame_id": "00003",
+      "target_voxels": 5246,
+      "parent_sites": 2003,
+      "all_children": 16024
+    },
+    {
+      "frame_id": "00004",
+      "target_voxels": 5341,
+      "parent_sites": 2053,
+      "all_children": 16424
+    },
+    {
+      "frame_id": "00005",
+      "target_voxels": 5438,
+      "parent_sites": 2052,
+      "all_children": 16416
+    },
+    {
+      "frame_id": "00006",
+      "target_voxels": 5360,
+      "parent_sites": 2038,
+      "all_children": 16304
+    },
+    {
+      "frame_id": "00007",
+      "target_voxels": 5431,
+      "parent_sites": 2061,
+      "all_children": 16488
+    },
+    {
+      "frame_id": "00008",
+      "target_voxels": 5530,
+      "parent_sites": 2107,
+      "all_children": 16856
+    },
+    {
+      "frame_id": "00009",
+      "target_voxels": 5570,
+      "parent_sites": 2152,
+      "all_children": 17216
+    },
+    {
+      "frame_id": "00010",
+      "target_voxels": 5609,
+      "parent_sites": 2187,
+      "all_children": 17496
+    },
+    {
+      "frame_id": "00011",
+      "target_voxels": 5707,
+      "parent_sites": 2200,
+      "all_children": 17600
+    },
+    {
+      "frame_id": "00012",
+      "target_voxels": 5784,
+      "parent_sites": 2255,
+      "all_children": 18040
+    },
+    {
+      "frame_id": "00013",
+      "target_voxels": 5922,
+      "parent_sites": 2329,
+      "all_children": 18632
+    },
+    {
+      "frame_id": "00014",
+      "target_voxels": 5955,
+      "parent_sites": 2357,
+      "all_children": 18856
+    },
+    {
+      "frame_id": "00015",
+      "target_voxels": 6206,
+      "parent_sites": 2480,
+      "all_children": 19840
+    },
+    {
+      "frame_id": "00016",
+      "target_voxels": 6437,
+      "parent_sites": 2557,
+      "all_children": 20456
+    },
+    {
+      "frame_id": "00017",
+      "target_voxels": 6635,
+      "parent_sites": 2621,
+      "all_children": 20968
+    },
+    {
+      "frame_id": "00018",
+      "target_voxels": 6670,
+      "parent_sites": 2605,
+      "all_children": 20840
+    },
+    {
+      "frame_id": "00019",
+      "target_voxels": 6731,
+      "parent_sites": 2646,
+      "all_children": 21168
+    },
+    {
+      "frame_id": "00020",
+      "target_voxels": 6740,
+      "parent_sites": 2663,
+      "all_children": 21304
+    },
+    {
+      "frame_id": "00021",
+      "target_voxels": 6772,
+      "parent_sites": 2633,
+      "all_children": 21064
+    },
+    {
+      "frame_id": "00022",
+      "target_voxels": 6832,
+      "parent_sites": 2678,
+      "all_children": 21424
+    },
+    {
+      "frame_id": "00023",
+      "target_voxels": 6892,
+      "parent_sites": 2684,
+      "all_children": 21472
+    },
+    {
+      "frame_id": "00024",
+      "target_voxels": 6994,
+      "parent_sites": 2719,
+      "all_children": 21752
+    },
+    {
+      "frame_id": "00025",
+      "target_voxels": 6919,
+      "parent_sites": 2711,
+      "all_children": 21688
+    },
+    {
+      "frame_id": "00026",
+      "target_voxels": 6903,
+      "parent_sites": 2674,
+      "all_children": 21392
+    },
+    {
+      "frame_id": "00027",
+      "target_voxels": 6935,
+      "parent_sites": 2665,
+      "all_children": 21320
+    },
+    {
+      "frame_id": "00028",
+      "target_voxels": 7028,
+      "parent_sites": 2742,
+      "all_children": 21936
+    },
+    {
+      "frame_id": "00029",
+      "target_voxels": 7169,
+      "parent_sites": 2835,
+      "all_children": 22680
+    },
+    {
+      "frame_id": "00030",
+      "target_voxels": 7183,
+      "parent_sites": 2804,
+      "all_children": 22432
+    },
+    {
+      "frame_id": "00031",
+      "target_voxels": 7035,
+      "parent_sites": 2777,
+      "all_children": 22216
+    },
+    {
+      "frame_id": "00032",
+      "target_voxels": 7151,
+      "parent_sites": 2809,
+      "all_children": 22472
+    },
+    {
+      "frame_id": "00033",
+      "target_voxels": 7275,
+      "parent_sites": 2860,
+      "all_children": 22880
+    },
+    {
+      "frame_id": "00034",
+      "target_voxels": 7287,
+      "parent_sites": 2861,
+      "all_children": 22888
+    },
+    {
+      "frame_id": "00035",
+      "target_voxels": 7278,
+      "parent_sites": 2868,
+      "all_children": 22944
+    },
+    {
+      "frame_id": "00036",
+      "target_voxels": 7305,
+      "parent_sites": 2836,
+      "all_children": 22688
+    },
+    {
+      "frame_id": "00037",
+      "target_voxels": 7253,
+      "parent_sites": 2857,
+      "all_children": 22856
+    },
+    {
+      "frame_id": "00038",
+      "target_voxels": 7293,
+      "parent_sites": 2874,
+      "all_children": 22992
+    },
+    {
+      "frame_id": "00039",
+      "target_voxels": 7389,
+      "parent_sites": 2893,
+      "all_children": 23144
+    },
+    {
+      "frame_id": "00040",
+      "target_voxels": 7263,
+      "parent_sites": 2863,
+      "all_children": 22904
+    },
+    {
+      "frame_id": "00041",
+      "target_voxels": 7258,
+      "parent_sites": 2827,
+      "all_children": 22616
+    },
+    {
+      "frame_id": "00042",
+      "target_voxels": 7089,
+      "parent_sites": 2796,
+      "all_children": 22368
+    },
+    {
+      "frame_id": "00043",
+      "target_voxels": 7123,
+      "parent_sites": 2785,
+      "all_children": 22280
+    },
+    {
+      "frame_id": "00044",
+      "target_voxels": 6975,
+      "parent_sites": 2759,
+      "all_children": 22072
+    },
+    {
+      "frame_id": "00045",
+      "target_voxels": 6968,
+      "parent_sites": 2739,
+      "all_children": 21912
+    },
+    {
+      "frame_id": "00046",
+      "target_voxels": 6817,
+      "parent_sites": 2718,
+      "all_children": 21744
+    },
+    {
+      "frame_id": "00047",
+      "target_voxels": 6813,
+      "parent_sites": 2654,
+      "all_children": 21232
+    },
+    {
+      "frame_id": "00048",
+      "target_voxels": 6673,
+      "parent_sites": 2671,
+      "all_children": 21368
+    },
+    {
+      "frame_id": "00049",
+      "target_voxels": 6745,
+      "parent_sites": 2652,
+      "all_children": 21216
+    },
+    {
+      "frame_id": "00050",
+      "target_voxels": 6891,
+      "parent_sites": 2689,
+      "all_children": 21512
+    },
+    {
+      "frame_id": "00051",
+      "target_voxels": 6800,
+      "parent_sites": 2692,
+      "all_children": 21536
+    },
+    {
+      "frame_id": "00052",
+      "target_voxels": 6777,
+      "parent_sites": 2684,
+      "all_children": 21472
+    },
+    {
+      "frame_id": "00053",
+      "target_voxels": 6614,
+      "parent_sites": 2565,
+      "all_children": 20520
+    },
+    {
+      "frame_id": "00054",
+      "target_voxels": 6650,
+      "parent_sites": 2570,
+      "all_children": 20560
+    },
+    {
+      "frame_id": "00055",
+      "target_voxels": 6653,
+      "parent_sites": 2572,
+      "all_children": 20576
+    },
+    {
+      "frame_id": "00056",
+      "target_voxels": 6707,
+      "parent_sites": 2580,
+      "all_children": 20640
+    },
+    {
+      "frame_id": "00057",
+      "target_voxels": 6639,
+      "parent_sites": 2513,
+      "all_children": 20104
+    },
+    {
+      "frame_id": "00058",
+      "target_voxels": 6577,
+      "parent_sites": 2501,
+      "all_children": 20008
+    },
+    {
+      "frame_id": "00059",
+      "target_voxels": 6444,
+      "parent_sites": 2454,
+      "all_children": 19632
+    },
+    {
+      "frame_id": "00060",
+      "target_voxels": 6274,
+      "parent_sites": 2390,
+      "all_children": 19120
+    },
+    {
+      "frame_id": "00061",
+      "target_voxels": 6102,
+      "parent_sites": 2344,
+      "all_children": 18752
+    },
+    {
+      "frame_id": "00062",
+      "target_voxels": 6021,
+      "parent_sites": 2323,
+      "all_children": 18584
+    },
+    {
+      "frame_id": "00063",
+      "target_voxels": 6095,
+      "parent_sites": 2307,
+      "all_children": 18456
+    },
+    {
+      "frame_id": "00064",
+      "target_voxels": 6145,
+      "parent_sites": 2284,
+      "all_children": 18272
+    },
+    {
+      "frame_id": "00065",
+      "target_voxels": 6172,
+      "parent_sites": 2279,
+      "all_children": 18232
+    },
+    {
+      "frame_id": "00066",
+      "target_voxels": 6067,
+      "parent_sites": 2305,
+      "all_children": 18440
+    },
+    {
+      "frame_id": "00067",
+      "target_voxels": 5958,
+      "parent_sites": 2265,
+      "all_children": 18120
+    },
+    {
+      "frame_id": "00068",
+      "target_voxels": 5862,
+      "parent_sites": 2184,
+      "all_children": 17472
+    },
+    {
+      "frame_id": "00069",
+      "target_voxels": 5822,
+      "parent_sites": 2159,
+      "all_children": 17272
+    },
+    {
+      "frame_id": "00070",
+      "target_voxels": 5737,
+      "parent_sites": 2117,
+      "all_children": 16936
+    },
+    {
+      "frame_id": "00071",
+      "target_voxels": 5829,
+      "parent_sites": 2114,
+      "all_children": 16912
+    },
+    {
+      "frame_id": "00072",
+      "target_voxels": 5848,
+      "parent_sites": 2112,
+      "all_children": 16896
+    },
+    {
+      "frame_id": "00073",
+      "target_voxels": 5923,
+      "parent_sites": 2131,
+      "all_children": 17048
+    },
+    {
+      "frame_id": "00074",
+      "target_voxels": 5821,
+      "parent_sites": 2095,
+      "all_children": 16760
+    },
+    {
+      "frame_id": "00075",
+      "target_voxels": 5936,
+      "parent_sites": 2141,
+      "all_children": 17128
+    },
+    {
+      "frame_id": "00076",
+      "target_voxels": 5856,
+      "parent_sites": 2119,
+      "all_children": 16952
+    },
+    {
+      "frame_id": "00077",
+      "target_voxels": 5866,
+      "parent_sites": 2088,
+      "all_children": 16704
+    },
+    {
+      "frame_id": "00078",
+      "target_voxels": 5869,
+      "parent_sites": 2109,
+      "all_children": 16872
+    },
+    {
+      "frame_id": "00079",
+      "target_voxels": 5842,
+      "parent_sites": 2120,
+      "all_children": 16960
+    },
+    {
+      "frame_id": "00080",
+      "target_voxels": 5799,
+      "parent_sites": 2096,
+      "all_children": 16768
+    },
+    {
+      "frame_id": "00081",
+      "target_voxels": 5869,
+      "parent_sites": 2106,
+      "all_children": 16848
+    },
+    {
+      "frame_id": "00082",
+      "target_voxels": 5888,
+      "parent_sites": 2098,
+      "all_children": 16784
+    },
+    {
+      "frame_id": "00083",
+      "target_voxels": 5875,
+      "parent_sites": 2097,
+      "all_children": 16776
+    },
+    {
+      "frame_id": "00084",
+      "target_voxels": 5859,
+      "parent_sites": 2093,
+      "all_children": 16744
+    },
+    {
+      "frame_id": "00085",
+      "target_voxels": 5895,
+      "parent_sites": 2103,
+      "all_children": 16824
+    },
+    {
+      "frame_id": "00086",
+      "target_voxels": 5891,
+      "parent_sites": 2101,
+      "all_children": 16808
+    },
+    {
+      "frame_id": "00087",
+      "target_voxels": 5892,
+      "parent_sites": 2116,
+      "all_children": 16928
+    },
+    {
+      "frame_id": "00088",
+      "target_voxels": 5910,
+      "parent_sites": 2150,
+      "all_children": 17200
+    },
+    {
+      "frame_id": "00089",
+      "target_voxels": 5884,
+      "parent_sites": 2134,
+      "all_children": 17072
+    },
+    {
+      "frame_id": "00090",
+      "target_voxels": 5913,
+      "parent_sites": 2118,
+      "all_children": 16944
+    },
+    {
+      "frame_id": "00091",
+      "target_voxels": 5931,
+      "parent_sites": 2134,
+      "all_children": 17072
+    },
+    {
+      "frame_id": "00092",
+      "target_voxels": 5913,
+      "parent_sites": 2131,
+      "all_children": 17048
+    },
+    {
+      "frame_id": "00093",
+      "target_voxels": 5871,
+      "parent_sites": 2115,
+      "all_children": 16920
+    },
+    {
+      "frame_id": "00094",
+      "target_voxels": 5850,
+      "parent_sites": 2094,
+      "all_children": 16752
+    },
+    {
+      "frame_id": "00095",
+      "target_voxels": 5836,
+      "parent_sites": 2099,
+      "all_children": 16792
+    },
+    {
+      "frame_id": "00096",
+      "target_voxels": 5793,
+      "parent_sites": 2095,
+      "all_children": 16760
+    },
+    {
+      "frame_id": "00097",
+      "target_voxels": 5873,
+      "parent_sites": 2125,
+      "all_children": 17000
+    },
+    {
+      "frame_id": "00098",
+      "target_voxels": 5899,
+      "parent_sites": 2129,
+      "all_children": 17032
+    },
+    {
+      "frame_id": "00099",
+      "target_voxels": 5929,
+      "parent_sites": 2168,
+      "all_children": 17344
+    },
+    {
+      "frame_id": "00100",
+      "target_voxels": 5942,
+      "parent_sites": 2156,
+      "all_children": 17248
+    },
+    {
+      "frame_id": "00101",
+      "target_voxels": 5998,
+      "parent_sites": 2166,
+      "all_children": 17328
+    },
+    {
+      "frame_id": "00102",
+      "target_voxels": 5985,
+      "parent_sites": 2171,
+      "all_children": 17368
+    },
+    {
+      "frame_id": "00103",
+      "target_voxels": 5960,
+      "parent_sites": 2192,
+      "all_children": 17536
+    },
+    {
+      "frame_id": "00104",
+      "target_voxels": 5908,
+      "parent_sites": 2148,
+      "all_children": 17184
+    },
+    {
+      "frame_id": "00105",
+      "target_voxels": 5992,
+      "parent_sites": 2183,
+      "all_children": 17464
+    },
+    {
+      "frame_id": "00106",
+      "target_voxels": 5883,
+      "parent_sites": 2143,
+      "all_children": 17144
+    },
+    {
+      "frame_id": "00107",
+      "target_voxels": 5846,
+      "parent_sites": 2128,
+      "all_children": 17024
+    },
+    {
+      "frame_id": "00108",
+      "target_voxels": 5748,
+      "parent_sites": 2126,
+      "all_children": 17008
+    },
+    {
+      "frame_id": "00109",
+      "target_voxels": 5845,
+      "parent_sites": 2134,
+      "all_children": 17072
+    },
+    {
+      "frame_id": "00110",
+      "target_voxels": 5826,
+      "parent_sites": 2124,
+      "all_children": 16992
+    },
+    {
+      "frame_id": "00111",
+      "target_voxels": 5738,
+      "parent_sites": 2075,
+      "all_children": 16600
+    },
+    {
+      "frame_id": "00112",
+      "target_voxels": 5773,
+      "parent_sites": 2061,
+      "all_children": 16488
+    },
+    {
+      "frame_id": "00113",
+      "target_voxels": 5737,
+      "parent_sites": 2088,
+      "all_children": 16704
+    },
+    {
+      "frame_id": "00114",
+      "target_voxels": 5669,
+      "parent_sites": 2012,
+      "all_children": 16096
+    },
+    {
+      "frame_id": "00115",
+      "target_voxels": 5607,
+      "parent_sites": 2018,
+      "all_children": 16144
+    },
+    {
+      "frame_id": "00116",
+      "target_voxels": 5651,
+      "parent_sites": 1999,
+      "all_children": 15992
+    },
+    {
+      "frame_id": "00117",
+      "target_voxels": 5501,
+      "parent_sites": 1934,
+      "all_children": 15472
+    },
+    {
+      "frame_id": "00118",
+      "target_voxels": 5461,
+      "parent_sites": 1884,
+      "all_children": 15072
+    },
+    {
+      "frame_id": "00119",
+      "target_voxels": 5341,
+      "parent_sites": 1843,
+      "all_children": 14744
+    },
+    {
+      "frame_id": "00120",
+      "target_voxels": 5177,
+      "parent_sites": 1797,
+      "all_children": 14376
+    },
+    {
+      "frame_id": "00121",
+      "target_voxels": 5008,
+      "parent_sites": 1722,
+      "all_children": 13776
+    },
+    {
+      "frame_id": "00122",
+      "target_voxels": 4904,
+      "parent_sites": 1690,
+      "all_children": 13520
+    },
+    {
+      "frame_id": "00123",
+      "target_voxels": 4785,
+      "parent_sites": 1687,
+      "all_children": 13496
+    },
+    {
+      "frame_id": "00124",
+      "target_voxels": 4762,
+      "parent_sites": 1686,
+      "all_children": 13488
+    },
+    {
+      "frame_id": "00125",
+      "target_voxels": 4668,
+      "parent_sites": 1619,
+      "all_children": 12952
+    },
+    {
+      "frame_id": "00126",
+      "target_voxels": 4561,
+      "parent_sites": 1555,
+      "all_children": 12440
+    },
+    {
+      "frame_id": "00127",
+      "target_voxels": 4473,
+      "parent_sites": 1544,
+      "all_children": 12352
+    },
+    {
+      "frame_id": "00128",
+      "target_voxels": 4420,
+      "parent_sites": 1500,
+      "all_children": 12000
+    },
+    {
+      "frame_id": "00129",
+      "target_voxels": 4287,
+      "parent_sites": 1478,
+      "all_children": 11824
+    },
+    {
+      "frame_id": "00130",
+      "target_voxels": 4259,
+      "parent_sites": 1426,
+      "all_children": 11408
+    },
+    {
+      "frame_id": "00131",
+      "target_voxels": 4207,
+      "parent_sites": 1461,
+      "all_children": 11688
+    },
+    {
+      "frame_id": "00132",
+      "target_voxels": 4081,
+      "parent_sites": 1411,
+      "all_children": 11288
+    },
+    {
+      "frame_id": "00133",
+      "target_voxels": 4033,
+      "parent_sites": 1429,
+      "all_children": 11432
+    },
+    {
+      "frame_id": "00134",
+      "target_voxels": 3951,
+      "parent_sites": 1434,
+      "all_children": 11472
+    },
+    {
+      "frame_id": "00135",
+      "target_voxels": 4022,
+      "parent_sites": 1465,
+      "all_children": 11720
+    },
+    {
+      "frame_id": "00136",
+      "target_voxels": 4098,
+      "parent_sites": 1481,
+      "all_children": 11848
+    },
+    {
+      "frame_id": "00137",
+      "target_voxels": 4077,
+      "parent_sites": 1470,
+      "all_children": 11760
+    },
+    {
+      "frame_id": "00138",
+      "target_voxels": 4132,
+      "parent_sites": 1530,
+      "all_children": 12240
+    },
+    {
+      "frame_id": "00139",
+      "target_voxels": 4140,
+      "parent_sites": 1546,
+      "all_children": 12368
+    },
+    {
+      "frame_id": "00140",
+      "target_voxels": 4167,
+      "parent_sites": 1550,
+      "all_children": 12400
+    },
+    {
+      "frame_id": "00141",
+      "target_voxels": 4080,
+      "parent_sites": 1503,
+      "all_children": 12024
+    },
+    {
+      "frame_id": "00142",
+      "target_voxels": 4037,
+      "parent_sites": 1486,
+      "all_children": 11888
+    },
+    {
+      "frame_id": "00143",
+      "target_voxels": 3921,
+      "parent_sites": 1461,
+      "all_children": 11688
+    },
+    {
+      "frame_id": "00144",
+      "target_voxels": 3846,
+      "parent_sites": 1432,
+      "all_children": 11456
+    },
+    {
+      "frame_id": "00145",
+      "target_voxels": 3791,
+      "parent_sites": 1434,
+      "all_children": 11472
+    },
+    {
+      "frame_id": "00146",
+      "target_voxels": 3761,
+      "parent_sites": 1428,
+      "all_children": 11424
+    },
+    {
+      "frame_id": "00147",
+      "target_voxels": 3578,
+      "parent_sites": 1334,
+      "all_children": 10672
+    },
+    {
+      "frame_id": "00148",
+      "target_voxels": 3414,
+      "parent_sites": 1267,
+      "all_children": 10136
+    },
+    {
+      "frame_id": "00149",
+      "target_voxels": 3383,
+      "parent_sites": 1263,
+      "all_children": 10104
+    },
+    {
+      "frame_id": "00150",
+      "target_voxels": 3355,
+      "parent_sites": 1251,
+      "all_children": 10008
+    },
+    {
+      "frame_id": "00151",
+      "target_voxels": 3383,
+      "parent_sites": 1229,
+      "all_children": 9832
+    },
+    {
+      "frame_id": "00152",
+      "target_voxels": 3329,
+      "parent_sites": 1231,
+      "all_children": 9848
+    },
+    {
+      "frame_id": "00153",
+      "target_voxels": 3351,
+      "parent_sites": 1244,
+      "all_children": 9952
+    },
+    {
+      "frame_id": "00154",
+      "target_voxels": 3344,
+      "parent_sites": 1251,
+      "all_children": 10008
+    },
+    {
+      "frame_id": "00155",
+      "target_voxels": 3347,
+      "parent_sites": 1239,
+      "all_children": 9912
+    },
+    {
+      "frame_id": "00156",
+      "target_voxels": 3324,
+      "parent_sites": 1246,
+      "all_children": 9968
+    },
+    {
+      "frame_id": "00157",
+      "target_voxels": 3206,
+      "parent_sites": 1184,
+      "all_children": 9472
+    },
+    {
+      "frame_id": "00158",
+      "target_voxels": 3166,
+      "parent_sites": 1186,
+      "all_children": 9488
+    },
+    {
+      "frame_id": "00159",
+      "target_voxels": 3114,
+      "parent_sites": 1173,
+      "all_children": 9384
+    },
+    {
+      "frame_id": "00160",
+      "target_voxels": 3138,
+      "parent_sites": 1173,
+      "all_children": 9384
+    },
+    {
+      "frame_id": "00161",
+      "target_voxels": 3073,
+      "parent_sites": 1142,
+      "all_children": 9136
+    },
+    {
+      "frame_id": "00162",
+      "target_voxels": 3090,
+      "parent_sites": 1172,
+      "all_children": 9376
+    },
+    {
+      "frame_id": "00163",
+      "target_voxels": 3059,
+      "parent_sites": 1167,
+      "all_children": 9336
+    },
+    {
+      "frame_id": "00164",
+      "target_voxels": 3170,
+      "parent_sites": 1205,
+      "all_children": 9640
+    },
+    {
+      "frame_id": "00165",
+      "target_voxels": 3209,
+      "parent_sites": 1232,
+      "all_children": 9856
+    },
+    {
+      "frame_id": "00166",
+      "target_voxels": 3270,
+      "parent_sites": 1236,
+      "all_children": 9888
+    },
+    {
+      "frame_id": "00167",
+      "target_voxels": 3257,
+      "parent_sites": 1229,
+      "all_children": 9832
+    },
+    {
+      "frame_id": "00168",
+      "target_voxels": 3355,
+      "parent_sites": 1270,
+      "all_children": 10160
+    },
+    {
+      "frame_id": "00169",
+      "target_voxels": 3473,
+      "parent_sites": 1314,
+      "all_children": 10512
+    },
+    {
+      "frame_id": "00170",
+      "target_voxels": 3520,
+      "parent_sites": 1331,
+      "all_children": 10648
+    },
+    {
+      "frame_id": "00171",
+      "target_voxels": 3513,
+      "parent_sites": 1356,
+      "all_children": 10848
+    },
+    {
+      "frame_id": "00172",
+      "target_voxels": 3546,
+      "parent_sites": 1363,
+      "all_children": 10904
+    },
+    {
+      "frame_id": "00173",
+      "target_voxels": 3337,
+      "parent_sites": 1312,
+      "all_children": 10496
+    },
+    {
+      "frame_id": "00174",
+      "target_voxels": 3347,
+      "parent_sites": 1269,
+      "all_children": 10152
+    },
+    {
+      "frame_id": "00175",
+      "target_voxels": 3261,
+      "parent_sites": 1233,
+      "all_children": 9864
+    },
+    {
+      "frame_id": "00176",
+      "target_voxels": 3273,
+      "parent_sites": 1252,
+      "all_children": 10016
+    },
+    {
+      "frame_id": "00177",
+      "target_voxels": 3251,
+      "parent_sites": 1262,
+      "all_children": 10096
+    },
+    {
+      "frame_id": "00178",
+      "target_voxels": 3194,
+      "parent_sites": 1246,
+      "all_children": 9968
+    },
+    {
+      "frame_id": "00179",
+      "target_voxels": 3246,
+      "parent_sites": 1251,
+      "all_children": 10008
+    },
+    {
+      "frame_id": "00180",
+      "target_voxels": 3211,
+      "parent_sites": 1219,
+      "all_children": 9752
+    },
+    {
+      "frame_id": "00181",
+      "target_voxels": 3342,
+      "parent_sites": 1251,
+      "all_children": 10008
+    },
+    {
+      "frame_id": "00182",
+      "target_voxels": 3295,
+      "parent_sites": 1265,
+      "all_children": 10120
+    },
+    {
+      "frame_id": "00183",
+      "target_voxels": 3267,
+      "parent_sites": 1291,
+      "all_children": 10328
+    },
+    {
+      "frame_id": "00184",
+      "target_voxels": 3413,
+      "parent_sites": 1358,
+      "all_children": 10864
+    },
+    {
+      "frame_id": "00185",
+      "target_voxels": 3453,
+      "parent_sites": 1371,
+      "all_children": 10968
+    },
+    {
+      "frame_id": "00186",
+      "target_voxels": 3518,
+      "parent_sites": 1403,
+      "all_children": 11224
+    },
+    {
+      "frame_id": "00187",
+      "target_voxels": 3533,
+      "parent_sites": 1421,
+      "all_children": 11368
+    },
+    {
+      "frame_id": "00188",
+      "target_voxels": 3557,
+      "parent_sites": 1450,
+      "all_children": 11600
+    },
+    {
+      "frame_id": "00189",
+      "target_voxels": 3727,
+      "parent_sites": 1551,
+      "all_children": 12408
+    },
+    {
+      "frame_id": "00190",
+      "target_voxels": 3717,
+      "parent_sites": 1474,
+      "all_children": 11792
+    },
+    {
+      "frame_id": "00191",
+      "target_voxels": 3771,
+      "parent_sites": 1544,
+      "all_children": 12352
+    },
+    {
+      "frame_id": "00192",
+      "target_voxels": 3756,
+      "parent_sites": 1543,
+      "all_children": 12344
+    },
+    {
+      "frame_id": "00193",
+      "target_voxels": 3613,
+      "parent_sites": 1459,
+      "all_children": 11672
+    },
+    {
+      "frame_id": "00194",
+      "target_voxels": 3637,
+      "parent_sites": 1476,
+      "all_children": 11808
+    },
+    {
+      "frame_id": "00195",
+      "target_voxels": 3479,
+      "parent_sites": 1439,
+      "all_children": 11512
+    },
+    {
+      "frame_id": "00196",
+      "target_voxels": 3442,
+      "parent_sites": 1463,
+      "all_children": 11704
+    },
+    {
+      "frame_id": "00197",
+      "target_voxels": 3470,
+      "parent_sites": 1452,
+      "all_children": 11616
+    },
+    {
+      "frame_id": "00198",
+      "target_voxels": 3512,
+      "parent_sites": 1450,
+      "all_children": 11600
+    },
+    {
+      "frame_id": "00199",
+      "target_voxels": 3636,
+      "parent_sites": 1514,
+      "all_children": 12112
+    },
+    {
+      "frame_id": "00200",
+      "target_voxels": 3698,
+      "parent_sites": 1490,
+      "all_children": 11920
+    },
+    {
+      "frame_id": "00201",
+      "target_voxels": 3661,
+      "parent_sites": 1486,
+      "all_children": 11888
+    },
+    {
+      "frame_id": "00202",
+      "target_voxels": 3622,
+      "parent_sites": 1492,
+      "all_children": 11936
+    },
+    {
+      "frame_id": "00203",
+      "target_voxels": 3581,
+      "parent_sites": 1517,
+      "all_children": 12136
+    },
+    {
+      "frame_id": "00204",
+      "target_voxels": 3588,
+      "parent_sites": 1517,
+      "all_children": 12136
+    },
+    {
+      "frame_id": "00205",
+      "target_voxels": 3648,
+      "parent_sites": 1545,
+      "all_children": 12360
+    },
+    {
+      "frame_id": "00206",
+      "target_voxels": 3753,
+      "parent_sites": 1571,
+      "all_children": 12568
+    },
+    {
+      "frame_id": "00207",
+      "target_voxels": 3867,
+      "parent_sites": 1578,
+      "all_children": 12624
+    },
+    {
+      "frame_id": "00208",
+      "target_voxels": 3983,
+      "parent_sites": 1621,
+      "all_children": 12968
+    },
+    {
+      "frame_id": "00209",
+      "target_voxels": 3880,
+      "parent_sites": 1592,
+      "all_children": 12736
+    },
+    {
+      "frame_id": "00210",
+      "target_voxels": 3878,
+      "parent_sites": 1586,
+      "all_children": 12688
+    },
+    {
+      "frame_id": "00211",
+      "target_voxels": 4020,
+      "parent_sites": 1674,
+      "all_children": 13392
+    },
+    {
+      "frame_id": "00212",
+      "target_voxels": 4076,
+      "parent_sites": 1695,
+      "all_children": 13560
+    },
+    {
+      "frame_id": "00213",
+      "target_voxels": 4125,
+      "parent_sites": 1754,
+      "all_children": 14032
+    },
+    {
+      "frame_id": "00214",
+      "target_voxels": 4148,
+      "parent_sites": 1776,
+      "all_children": 14208
+    },
+    {
+      "frame_id": "00215",
+      "target_voxels": 4178,
+      "parent_sites": 1762,
+      "all_children": 14096
+    },
+    {
+      "frame_id": "00216",
+      "target_voxels": 4455,
+      "parent_sites": 1855,
+      "all_children": 14840
+    },
+    {
+      "frame_id": "00217",
+      "target_voxels": 4409,
+      "parent_sites": 1837,
+      "all_children": 14696
+    },
+    {
+      "frame_id": "00218",
+      "target_voxels": 4370,
+      "parent_sites": 1853,
+      "all_children": 14824
+    },
+    {
+      "frame_id": "00219",
+      "target_voxels": 4464,
+      "parent_sites": 1891,
+      "all_children": 15128
+    },
+    {
+      "frame_id": "00220",
+      "target_voxels": 4583,
+      "parent_sites": 1896,
+      "all_children": 15168
+    },
+    {
+      "frame_id": "00221",
+      "target_voxels": 4500,
+      "parent_sites": 1902,
+      "all_children": 15216
+    },
+    {
+      "frame_id": "00222",
+      "target_voxels": 4645,
+      "parent_sites": 1945,
+      "all_children": 15560
+    },
+    {
+      "frame_id": "00223",
+      "target_voxels": 4685,
+      "parent_sites": 1968,
+      "all_children": 15744
+    },
+    {
+      "frame_id": "00224",
+      "target_voxels": 4603,
+      "parent_sites": 1939,
+      "all_children": 15512
+    },
+    {
+      "frame_id": "00225",
+      "target_voxels": 4499,
+      "parent_sites": 1898,
+      "all_children": 15184
+    },
+    {
+      "frame_id": "00226",
+      "target_voxels": 4417,
+      "parent_sites": 1869,
+      "all_children": 14952
+    },
+    {
+      "frame_id": "00227",
+      "target_voxels": 4418,
+      "parent_sites": 1856,
+      "all_children": 14848
+    },
+    {
+      "frame_id": "00228",
+      "target_voxels": 4620,
+      "parent_sites": 1977,
+      "all_children": 15816
+    },
+    {
+      "frame_id": "00229",
+      "target_voxels": 4734,
+      "parent_sites": 1943,
+      "all_children": 15544
+    },
+    {
+      "frame_id": "00230",
+      "target_voxels": 4821,
+      "parent_sites": 1990,
+      "all_children": 15920
+    },
+    {
+      "frame_id": "00231",
+      "target_voxels": 4744,
+      "parent_sites": 1972,
+      "all_children": 15776
+    },
+    {
+      "frame_id": "00232",
+      "target_voxels": 4714,
+      "parent_sites": 1956,
+      "all_children": 15648
+    },
+    {
+      "frame_id": "00233",
+      "target_voxels": 4734,
+      "parent_sites": 1995,
+      "all_children": 15960
+    },
+    {
+      "frame_id": "00234",
+      "target_voxels": 4686,
+      "parent_sites": 1923,
+      "all_children": 15384
+    },
+    {
+      "frame_id": "00235",
+      "target_voxels": 4670,
+      "parent_sites": 1925,
+      "all_children": 15400
+    },
+    {
+      "frame_id": "00236",
+      "target_voxels": 4699,
+      "parent_sites": 1954,
+      "all_children": 15632
+    },
+    {
+      "frame_id": "00237",
+      "target_voxels": 4654,
+      "parent_sites": 1890,
+      "all_children": 15120
+    },
+    {
+      "frame_id": "00238",
+      "target_voxels": 4700,
+      "parent_sites": 1898,
+      "all_children": 15184
+    },
+    {
+      "frame_id": "00239",
+      "target_voxels": 4668,
+      "parent_sites": 1905,
+      "all_children": 15240
+    },
+    {
+      "frame_id": "00240",
+      "target_voxels": 4799,
+      "parent_sites": 1956,
+      "all_children": 15648
+    },
+    {
+      "frame_id": "00241",
+      "target_voxels": 4743,
+      "parent_sites": 1893,
+      "all_children": 15144
+    },
+    {
+      "frame_id": "00242",
+      "target_voxels": 4732,
+      "parent_sites": 1899,
+      "all_children": 15192
+    },
+    {
+      "frame_id": "00243",
+      "target_voxels": 4730,
+      "parent_sites": 1930,
+      "all_children": 15440
+    },
+    {
+      "frame_id": "00244",
+      "target_voxels": 4892,
+      "parent_sites": 1959,
+      "all_children": 15672
+    },
+    {
+      "frame_id": "00245",
+      "target_voxels": 4783,
+      "parent_sites": 1945,
+      "all_children": 15560
+    },
+    {
+      "frame_id": "00246",
+      "target_voxels": 4834,
+      "parent_sites": 1984,
+      "all_children": 15872
+    },
+    {
+      "frame_id": "00247",
+      "target_voxels": 4884,
+      "parent_sites": 1997,
+      "all_children": 15976
+    },
+    {
+      "frame_id": "00248",
+      "target_voxels": 4757,
+      "parent_sites": 1928,
+      "all_children": 15424
+    },
+    {
+      "frame_id": "00249",
+      "target_voxels": 4835,
+      "parent_sites": 1958,
+      "all_children": 15664
+    },
+    {
+      "frame_id": "00250",
+      "target_voxels": 4770,
+      "parent_sites": 1958,
+      "all_children": 15664
+    },
+    {
+      "frame_id": "00251",
+      "target_voxels": 4575,
+      "parent_sites": 1909,
+      "all_children": 15272
+    },
+    {
+      "frame_id": "00252",
+      "target_voxels": 4703,
+      "parent_sites": 1924,
+      "all_children": 15392
+    },
+    {
+      "frame_id": "00253",
+      "target_voxels": 4596,
+      "parent_sites": 1869,
+      "all_children": 14952
+    },
+    {
+      "frame_id": "00254",
+      "target_voxels": 4603,
+      "parent_sites": 1914,
+      "all_children": 15312
+    },
+    {
+      "frame_id": "00255",
+      "target_voxels": 4666,
+      "parent_sites": 1914,
+      "all_children": 15312
+    },
+    {
+      "frame_id": "00256",
+      "target_voxels": 4662,
+      "parent_sites": 1929,
+      "all_children": 15432
+    },
+    {
+      "frame_id": "00257",
+      "target_voxels": 4530,
+      "parent_sites": 1847,
+      "all_children": 14776
+    },
+    {
+      "frame_id": "00258",
+      "target_voxels": 4534,
+      "parent_sites": 1814,
+      "all_children": 14512
+    },
+    {
+      "frame_id": "00259",
+      "target_voxels": 4543,
+      "parent_sites": 1849,
+      "all_children": 14792
+    },
+    {
+      "frame_id": "00260",
+      "target_voxels": 4510,
+      "parent_sites": 1837,
+      "all_children": 14696
+    },
+    {
+      "frame_id": "00261",
+      "target_voxels": 4499,
+      "parent_sites": 1843,
+      "all_children": 14744
+    },
+    {
+      "frame_id": "00262",
+      "target_voxels": 4508,
+      "parent_sites": 1835,
+      "all_children": 14680
+    },
+    {
+      "frame_id": "00263",
+      "target_voxels": 4326,
+      "parent_sites": 1752,
+      "all_children": 14016
+    },
+    {
+      "frame_id": "00264",
+      "target_voxels": 4425,
+      "parent_sites": 1823,
+      "all_children": 14584
+    },
+    {
+      "frame_id": "00265",
+      "target_voxels": 4344,
+      "parent_sites": 1810,
+      "all_children": 14480
+    },
+    {
+      "frame_id": "00266",
+      "target_voxels": 4395,
+      "parent_sites": 1849,
+      "all_children": 14792
+    },
+    {
+      "frame_id": "00267",
+      "target_voxels": 4393,
+      "parent_sites": 1842,
+      "all_children": 14736
+    },
+    {
+      "frame_id": "00268",
+      "target_voxels": 4450,
+      "parent_sites": 1864,
+      "all_children": 14912
+    },
+    {
+      "frame_id": "00269",
+      "target_voxels": 4567,
+      "parent_sites": 1870,
+      "all_children": 14960
+    },
+    {
+      "frame_id": "00270",
+      "target_voxels": 4776,
+      "parent_sites": 1906,
+      "all_children": 15248
+    },
+    {
+      "frame_id": "00271",
+      "target_voxels": 4855,
+      "parent_sites": 1959,
+      "all_children": 15672
+    },
+    {
+      "frame_id": "00272",
+      "target_voxels": 4702,
+      "parent_sites": 1884,
+      "all_children": 15072
+    },
+    {
+      "frame_id": "00273",
+      "target_voxels": 4579,
+      "parent_sites": 1859,
+      "all_children": 14872
+    },
+    {
+      "frame_id": "00274",
+      "target_voxels": 4486,
+      "parent_sites": 1819,
+      "all_children": 14552
+    },
+    {
+      "frame_id": "00275",
+      "target_voxels": 4255,
+      "parent_sites": 1744,
+      "all_children": 13952
+    },
+    {
+      "frame_id": "00276",
+      "target_voxels": 4258,
+      "parent_sites": 1764,
+      "all_children": 14112
+    },
+    {
+      "frame_id": "00277",
+      "target_voxels": 4217,
+      "parent_sites": 1748,
+      "all_children": 13984
+    },
+    {
+      "frame_id": "00278",
+      "target_voxels": 4202,
+      "parent_sites": 1788,
+      "all_children": 14304
+    },
+    {
+      "frame_id": "00279",
+      "target_voxels": 4129,
+      "parent_sites": 1763,
+      "all_children": 14104
+    },
+    {
+      "frame_id": "00280",
+      "target_voxels": 4189,
+      "parent_sites": 1801,
+      "all_children": 14408
+    },
+    {
+      "frame_id": "00281",
+      "target_voxels": 4305,
+      "parent_sites": 1843,
+      "all_children": 14744
+    },
+    {
+      "frame_id": "00282",
+      "target_voxels": 4601,
+      "parent_sites": 1933,
+      "all_children": 15464
+    },
+    {
+      "frame_id": "00283",
+      "target_voxels": 4486,
+      "parent_sites": 1913,
+      "all_children": 15304
+    },
+    {
+      "frame_id": "00284",
+      "target_voxels": 4512,
+      "parent_sites": 1919,
+      "all_children": 15352
+    },
+    {
+      "frame_id": "00285",
+      "target_voxels": 4522,
+      "parent_sites": 1898,
+      "all_children": 15184
+    },
+    {
+      "frame_id": "00286",
+      "target_voxels": 4718,
+      "parent_sites": 1945,
+      "all_children": 15560
+    },
+    {
+      "frame_id": "00287",
+      "target_voxels": 4679,
+      "parent_sites": 1974,
+      "all_children": 15792
+    },
+    {
+      "frame_id": "00288",
+      "target_voxels": 4861,
+      "parent_sites": 1964,
+      "all_children": 15712
+    },
+    {
+      "frame_id": "00289",
+      "target_voxels": 4817,
+      "parent_sites": 1950,
+      "all_children": 15600
+    },
+    {
+      "frame_id": "00290",
+      "target_voxels": 4582,
+      "parent_sites": 1873,
+      "all_children": 14984
+    },
+    {
+      "frame_id": "00291",
+      "target_voxels": 4619,
+      "parent_sites": 1884,
+      "all_children": 15072
+    },
+    {
+      "frame_id": "00292",
+      "target_voxels": 4757,
+      "parent_sites": 1954,
+      "all_children": 15632
+    },
+    {
+      "frame_id": "00293",
+      "target_voxels": 4752,
+      "parent_sites": 1922,
+      "all_children": 15376
+    },
+    {
+      "frame_id": "00294",
+      "target_voxels": 4704,
+      "parent_sites": 1947,
+      "all_children": 15576
+    },
+    {
+      "frame_id": "00295",
+      "target_voxels": 4518,
+      "parent_sites": 1867,
+      "all_children": 14936
+    },
+    {
+      "frame_id": "00296",
+      "target_voxels": 4354,
+      "parent_sites": 1794,
+      "all_children": 14352
+    },
+    {
+      "frame_id": "00297",
+      "target_voxels": 4351,
+      "parent_sites": 1805,
+      "all_children": 14440
+    },
+    {
+      "frame_id": "00298",
+      "target_voxels": 4242,
+      "parent_sites": 1776,
+      "all_children": 14208
+    },
+    {
+      "frame_id": "00299",
+      "target_voxels": 4189,
+      "parent_sites": 1729,
+      "all_children": 13832
+    },
+    {
+      "frame_id": "00300",
+      "target_voxels": 4259,
+      "parent_sites": 1748,
+      "all_children": 13984
+    },
+    {
+      "frame_id": "00301",
+      "target_voxels": 4277,
+      "parent_sites": 1770,
+      "all_children": 14160
+    },
+    {
+      "frame_id": "00302",
+      "target_voxels": 4254,
+      "parent_sites": 1786,
+      "all_children": 14288
+    },
+    {
+      "frame_id": "00303",
+      "target_voxels": 4340,
+      "parent_sites": 1813,
+      "all_children": 14504
+    },
+    {
+      "frame_id": "00304",
+      "target_voxels": 4371,
+      "parent_sites": 1859,
+      "all_children": 14872
+    },
+    {
+      "frame_id": "00305",
+      "target_voxels": 4410,
+      "parent_sites": 1869,
+      "all_children": 14952
+    },
+    {
+      "frame_id": "00306",
+      "target_voxels": 4587,
+      "parent_sites": 1916,
+      "all_children": 15328
+    },
+    {
+      "frame_id": "00307",
+      "target_voxels": 4714,
+      "parent_sites": 1943,
+      "all_children": 15544
+    },
+    {
+      "frame_id": "00308",
+      "target_voxels": 4650,
+      "parent_sites": 1958,
+      "all_children": 15664
+    },
+    {
+      "frame_id": "00309",
+      "target_voxels": 4679,
+      "parent_sites": 1927,
+      "all_children": 15416
+    },
+    {
+      "frame_id": "00310",
+      "target_voxels": 4588,
+      "parent_sites": 1907,
+      "all_children": 15256
+    },
+    {
+      "frame_id": "00311",
+      "target_voxels": 4507,
+      "parent_sites": 1906,
+      "all_children": 15248
+    },
+    {
+      "frame_id": "00312",
+      "target_voxels": 4621,
+      "parent_sites": 1863,
+      "all_children": 14904
+    },
+    {
+      "frame_id": "00313",
+      "target_voxels": 4499,
+      "parent_sites": 1823,
+      "all_children": 14584
+    },
+    {
+      "frame_id": "00314",
+      "target_voxels": 4455,
+      "parent_sites": 1834,
+      "all_children": 14672
+    },
+    {
+      "frame_id": "00315",
+      "target_voxels": 4493,
+      "parent_sites": 1883,
+      "all_children": 15064
+    },
+    {
+      "frame_id": "00316",
+      "target_voxels": 4467,
+      "parent_sites": 1842,
+      "all_children": 14736
+    },
+    {
+      "frame_id": "00317",
+      "target_voxels": 4398,
+      "parent_sites": 1779,
+      "all_children": 14232
+    },
+    {
+      "frame_id": "00318",
+      "target_voxels": 4553,
+      "parent_sites": 1836,
+      "all_children": 14688
+    },
+    {
+      "frame_id": "00319",
+      "target_voxels": 4568,
+      "parent_sites": 1837,
+      "all_children": 14696
+    },
+    {
+      "frame_id": "00320",
+      "target_voxels": 4622,
+      "parent_sites": 1836,
+      "all_children": 14688
+    },
+    {
+      "frame_id": "00321",
+      "target_voxels": 4456,
+      "parent_sites": 1756,
+      "all_children": 14048
+    },
+    {
+      "frame_id": "00322",
+      "target_voxels": 4463,
+      "parent_sites": 1752,
+      "all_children": 14016
+    },
+    {
+      "frame_id": "00323",
+      "target_voxels": 4283,
+      "parent_sites": 1704,
+      "all_children": 13632
+    },
+    {
+      "frame_id": "00324",
+      "target_voxels": 4394,
+      "parent_sites": 1773,
+      "all_children": 14184
+    },
+    {
+      "frame_id": "00325",
+      "target_voxels": 4220,
+      "parent_sites": 1721,
+      "all_children": 13768
+    },
+    {
+      "frame_id": "00326",
+      "target_voxels": 4069,
+      "parent_sites": 1642,
+      "all_children": 13136
+    },
+    {
+      "frame_id": "00327",
+      "target_voxels": 3899,
+      "parent_sites": 1581,
+      "all_children": 12648
+    },
+    {
+      "frame_id": "00328",
+      "target_voxels": 3880,
+      "parent_sites": 1545,
+      "all_children": 12360
+    },
+    {
+      "frame_id": "00329",
+      "target_voxels": 3823,
+      "parent_sites": 1550,
+      "all_children": 12400
+    },
+    {
+      "frame_id": "00330",
+      "target_voxels": 3783,
+      "parent_sites": 1528,
+      "all_children": 12224
+    },
+    {
+      "frame_id": "00331",
+      "target_voxels": 3773,
+      "parent_sites": 1552,
+      "all_children": 12416
+    },
+    {
+      "frame_id": "00332",
+      "target_voxels": 3580,
+      "parent_sites": 1474,
+      "all_children": 11792
+    },
+    {
+      "frame_id": "00333",
+      "target_voxels": 3477,
+      "parent_sites": 1428,
+      "all_children": 11424
+    },
+    {
+      "frame_id": "00334",
+      "target_voxels": 3297,
+      "parent_sites": 1355,
+      "all_children": 10840
+    },
+    {
+      "frame_id": "00335",
+      "target_voxels": 3063,
+      "parent_sites": 1245,
+      "all_children": 9960
+    },
+    {
+      "frame_id": "00336",
+      "target_voxels": 3112,
+      "parent_sites": 1252,
+      "all_children": 10016
+    },
+    {
+      "frame_id": "00337",
+      "target_voxels": 3096,
+      "parent_sites": 1262,
+      "all_children": 10096
+    },
+    {
+      "frame_id": "00338",
+      "target_voxels": 3039,
+      "parent_sites": 1249,
+      "all_children": 9992
+    },
+    {
+      "frame_id": "00339",
+      "target_voxels": 3051,
+      "parent_sites": 1231,
+      "all_children": 9848
+    },
+    {
+      "frame_id": "00340",
+      "target_voxels": 3027,
+      "parent_sites": 1231,
+      "all_children": 9848
+    },
+    {
+      "frame_id": "00341",
+      "target_voxels": 3005,
+      "parent_sites": 1218,
+      "all_children": 9744
+    },
+    {
+      "frame_id": "00342",
+      "target_voxels": 3016,
+      "parent_sites": 1229,
+      "all_children": 9832
+    },
+    {
+      "frame_id": "00343",
+      "target_voxels": 2945,
+      "parent_sites": 1220,
+      "all_children": 9760
+    },
+    {
+      "frame_id": "00344",
+      "target_voxels": 2963,
+      "parent_sites": 1197,
+      "all_children": 9576
+    },
+    {
+      "frame_id": "00345",
+      "target_voxels": 2942,
+      "parent_sites": 1185,
+      "all_children": 9480
+    },
+    {
+      "frame_id": "00346",
+      "target_voxels": 3060,
+      "parent_sites": 1223,
+      "all_children": 9784
+    },
+    {
+      "frame_id": "00347",
+      "target_voxels": 3045,
+      "parent_sites": 1234,
+      "all_children": 9872
+    },
+    {
+      "frame_id": "00348",
+      "target_voxels": 3046,
+      "parent_sites": 1242,
+      "all_children": 9936
+    },
+    {
+      "frame_id": "00349",
+      "target_voxels": 3224,
+      "parent_sites": 1307,
+      "all_children": 10456
+    },
+    {
+      "frame_id": "00350",
+      "target_voxels": 3202,
+      "parent_sites": 1299,
+      "all_children": 10392
+    },
+    {
+      "frame_id": "00351",
+      "target_voxels": 3213,
+      "parent_sites": 1332,
+      "all_children": 10656
+    },
+    {
+      "frame_id": "00352",
+      "target_voxels": 3286,
+      "parent_sites": 1346,
+      "all_children": 10768
+    },
+    {
+      "frame_id": "00353",
+      "target_voxels": 3307,
+      "parent_sites": 1355,
+      "all_children": 10840
+    },
+    {
+      "frame_id": "00354",
+      "target_voxels": 3335,
+      "parent_sites": 1367,
+      "all_children": 10936
+    },
+    {
+      "frame_id": "00355",
+      "target_voxels": 3254,
+      "parent_sites": 1337,
+      "all_children": 10696
+    },
+    {
+      "frame_id": "00356",
+      "target_voxels": 3391,
+      "parent_sites": 1341,
+      "all_children": 10728
+    },
+    {
+      "frame_id": "00357",
+      "target_voxels": 3444,
+      "parent_sites": 1347,
+      "all_children": 10776
+    },
+    {
+      "frame_id": "00358",
+      "target_voxels": 3450,
+      "parent_sites": 1371,
+      "all_children": 10968
+    },
+    {
+      "frame_id": "00359",
+      "target_voxels": 3373,
+      "parent_sites": 1358,
+      "all_children": 10864
+    },
+    {
+      "frame_id": "00360",
+      "target_voxels": 3389,
+      "parent_sites": 1347,
+      "all_children": 10776
+    },
+    {
+      "frame_id": "00361",
+      "target_voxels": 3399,
+      "parent_sites": 1404,
+      "all_children": 11232
+    },
+    {
+      "frame_id": "00362",
+      "target_voxels": 3470,
+      "parent_sites": 1414,
+      "all_children": 11312
+    },
+    {
+      "frame_id": "00363",
+      "target_voxels": 3474,
+      "parent_sites": 1451,
+      "all_children": 11608
+    },
+    {
+      "frame_id": "00364",
+      "target_voxels": 3413,
+      "parent_sites": 1403,
+      "all_children": 11224
+    },
+    {
+      "frame_id": "00365",
+      "target_voxels": 3336,
+      "parent_sites": 1370,
+      "all_children": 10960
+    },
+    {
+      "frame_id": "00366",
+      "target_voxels": 3362,
+      "parent_sites": 1374,
+      "all_children": 10992
+    },
+    {
+      "frame_id": "00367",
+      "target_voxels": 3386,
+      "parent_sites": 1421,
+      "all_children": 11368
+    },
+    {
+      "frame_id": "00368",
+      "target_voxels": 3418,
+      "parent_sites": 1417,
+      "all_children": 11336
+    },
+    {
+      "frame_id": "00369",
+      "target_voxels": 3482,
+      "parent_sites": 1468,
+      "all_children": 11744
+    },
+    {
+      "frame_id": "00370",
+      "target_voxels": 3563,
+      "parent_sites": 1474,
+      "all_children": 11792
+    },
+    {
+      "frame_id": "00371",
+      "target_voxels": 3622,
+      "parent_sites": 1491,
+      "all_children": 11928
+    },
+    {
+      "frame_id": "00372",
+      "target_voxels": 3741,
+      "parent_sites": 1589,
+      "all_children": 12712
+    },
+    {
+      "frame_id": "00373",
+      "target_voxels": 3713,
+      "parent_sites": 1560,
+      "all_children": 12480
+    },
+    {
+      "frame_id": "00374",
+      "target_voxels": 3690,
+      "parent_sites": 1536,
+      "all_children": 12288
+    },
+    {
+      "frame_id": "00375",
+      "target_voxels": 3681,
+      "parent_sites": 1562,
+      "all_children": 12496
+    },
+    {
+      "frame_id": "00376",
+      "target_voxels": 3690,
+      "parent_sites": 1529,
+      "all_children": 12232
+    },
+    {
+      "frame_id": "00377",
+      "target_voxels": 3680,
+      "parent_sites": 1538,
+      "all_children": 12304
+    },
+    {
+      "frame_id": "00378",
+      "target_voxels": 3765,
+      "parent_sites": 1578,
+      "all_children": 12624
+    },
+    {
+      "frame_id": "00379",
+      "target_voxels": 3774,
+      "parent_sites": 1586,
+      "all_children": 12688
+    },
+    {
+      "frame_id": "00380",
+      "target_voxels": 3767,
+      "parent_sites": 1553,
+      "all_children": 12424
+    },
+    {
+      "frame_id": "00381",
+      "target_voxels": 3772,
+      "parent_sites": 1574,
+      "all_children": 12592
+    },
+    {
+      "frame_id": "00382",
+      "target_voxels": 3812,
+      "parent_sites": 1559,
+      "all_children": 12472
+    },
+    {
+      "frame_id": "00383",
+      "target_voxels": 3862,
+      "parent_sites": 1593,
+      "all_children": 12744
+    },
+    {
+      "frame_id": "00384",
+      "target_voxels": 3864,
+      "parent_sites": 1590,
+      "all_children": 12720
+    },
+    {
+      "frame_id": "00385",
+      "target_voxels": 3767,
+      "parent_sites": 1533,
+      "all_children": 12264
+    },
+    {
+      "frame_id": "00386",
+      "target_voxels": 3697,
+      "parent_sites": 1538,
+      "all_children": 12304
+    },
+    {
+      "frame_id": "00387",
+      "target_voxels": 3551,
+      "parent_sites": 1451,
+      "all_children": 11608
+    },
+    {
+      "frame_id": "00388",
+      "target_voxels": 3483,
+      "parent_sites": 1459,
+      "all_children": 11672
+    },
+    {
+      "frame_id": "00389",
+      "target_voxels": 3485,
+      "parent_sites": 1421,
+      "all_children": 11368
+    },
+    {
+      "frame_id": "00390",
+      "target_voxels": 3534,
+      "parent_sites": 1436,
+      "all_children": 11488
+    },
+    {
+      "frame_id": "00391",
+      "target_voxels": 3504,
+      "parent_sites": 1452,
+      "all_children": 11616
+    },
+    {
+      "frame_id": "00392",
+      "target_voxels": 3510,
+      "parent_sites": 1460,
+      "all_children": 11680
+    },
+    {
+      "frame_id": "00393",
+      "target_voxels": 3526,
+      "parent_sites": 1464,
+      "all_children": 11712
+    },
+    {
+      "frame_id": "00394",
+      "target_voxels": 3537,
+      "parent_sites": 1471,
+      "all_children": 11768
+    },
+    {
+      "frame_id": "00395",
+      "target_voxels": 3599,
+      "parent_sites": 1488,
+      "all_children": 11904
+    },
+    {
+      "frame_id": "00396",
+      "target_voxels": 3670,
+      "parent_sites": 1537,
+      "all_children": 12296
+    },
+    {
+      "frame_id": "00397",
+      "target_voxels": 3793,
+      "parent_sites": 1582,
+      "all_children": 12656
+    },
+    {
+      "frame_id": "00398",
+      "target_voxels": 3912,
+      "parent_sites": 1652,
+      "all_children": 13216
+    },
+    {
+      "frame_id": "00399",
+      "target_voxels": 3871,
+      "parent_sites": 1617,
+      "all_children": 12936
+    },
+    {
+      "frame_id": "00400",
+      "target_voxels": 3776,
+      "parent_sites": 1599,
+      "all_children": 12792
+    },
+    {
+      "frame_id": "00401",
+      "target_voxels": 3625,
+      "parent_sites": 1468,
+      "all_children": 11744
+    },
+    {
+      "frame_id": "00402",
+      "target_voxels": 3395,
+      "parent_sites": 1401,
+      "all_children": 11208
+    },
+    {
+      "frame_id": "00403",
+      "target_voxels": 3412,
+      "parent_sites": 1429,
+      "all_children": 11432
+    },
+    {
+      "frame_id": "00404",
+      "target_voxels": 3504,
+      "parent_sites": 1473,
+      "all_children": 11784
+    },
+    {
+      "frame_id": "00405",
+      "target_voxels": 3559,
+      "parent_sites": 1459,
+      "all_children": 11672
+    },
+    {
+      "frame_id": "00406",
+      "target_voxels": 3321,
+      "parent_sites": 1386,
+      "all_children": 11088
+    },
+    {
+      "frame_id": "00407",
+      "target_voxels": 3176,
+      "parent_sites": 1318,
+      "all_children": 10544
+    },
+    {
+      "frame_id": "00408",
+      "target_voxels": 3147,
+      "parent_sites": 1307,
+      "all_children": 10456
+    },
+    {
+      "frame_id": "00409",
+      "target_voxels": 3199,
+      "parent_sites": 1339,
+      "all_children": 10712
+    },
+    {
+      "frame_id": "00410",
+      "target_voxels": 3264,
+      "parent_sites": 1355,
+      "all_children": 10840
+    },
+    {
+      "frame_id": "00411",
+      "target_voxels": 3373,
+      "parent_sites": 1411,
+      "all_children": 11288
+    },
+    {
+      "frame_id": "00412",
+      "target_voxels": 3373,
+      "parent_sites": 1420,
+      "all_children": 11360
+    },
+    {
+      "frame_id": "00413",
+      "target_voxels": 3415,
+      "parent_sites": 1421,
+      "all_children": 11368
+    },
+    {
+      "frame_id": "00414",
+      "target_voxels": 3404,
+      "parent_sites": 1423,
+      "all_children": 11384
+    },
+    {
+      "frame_id": "00415",
+      "target_voxels": 3490,
+      "parent_sites": 1440,
+      "all_children": 11520
+    },
+    {
+      "frame_id": "00416",
+      "target_voxels": 3414,
+      "parent_sites": 1440,
+      "all_children": 11520
+    },
+    {
+      "frame_id": "00417",
+      "target_voxels": 3438,
+      "parent_sites": 1448,
+      "all_children": 11584
+    },
+    {
+      "frame_id": "00418",
+      "target_voxels": 3562,
+      "parent_sites": 1479,
+      "all_children": 11832
+    },
+    {
+      "frame_id": "00419",
+      "target_voxels": 3504,
+      "parent_sites": 1448,
+      "all_children": 11584
+    },
+    {
+      "frame_id": "00420",
+      "target_voxels": 3645,
+      "parent_sites": 1522,
+      "all_children": 12176
+    },
+    {
+      "frame_id": "00421",
+      "target_voxels": 3623,
+      "parent_sites": 1495,
+      "all_children": 11960
+    },
+    {
+      "frame_id": "00422",
+      "target_voxels": 3862,
+      "parent_sites": 1569,
+      "all_children": 12552
+    },
+    {
+      "frame_id": "00423",
+      "target_voxels": 4162,
+      "parent_sites": 1644,
+      "all_children": 13152
+    },
+    {
+      "frame_id": "00424",
+      "target_voxels": 4279,
+      "parent_sites": 1709,
+      "all_children": 13672
+    },
+    {
+      "frame_id": "00425",
+      "target_voxels": 4231,
+      "parent_sites": 1717,
+      "all_children": 13736
+    },
+    {
+      "frame_id": "00426",
+      "target_voxels": 4269,
+      "parent_sites": 1735,
+      "all_children": 13880
+    },
+    {
+      "frame_id": "00427",
+      "target_voxels": 4111,
+      "parent_sites": 1631,
+      "all_children": 13048
+    },
+    {
+      "frame_id": "00428",
+      "target_voxels": 3979,
+      "parent_sites": 1608,
+      "all_children": 12864
+    },
+    {
+      "frame_id": "00429",
+      "target_voxels": 3914,
+      "parent_sites": 1555,
+      "all_children": 12440
+    },
+    {
+      "frame_id": "00430",
+      "target_voxels": 4122,
+      "parent_sites": 1639,
+      "all_children": 13112
+    },
+    {
+      "frame_id": "00431",
+      "target_voxels": 3799,
+      "parent_sites": 1505,
+      "all_children": 12040
+    },
+    {
+      "frame_id": "00432",
+      "target_voxels": 3795,
+      "parent_sites": 1490,
+      "all_children": 11920
+    },
+    {
+      "frame_id": "00433",
+      "target_voxels": 3722,
+      "parent_sites": 1477,
+      "all_children": 11816
+    },
+    {
+      "frame_id": "00434",
+      "target_voxels": 3687,
+      "parent_sites": 1481,
+      "all_children": 11848
+    },
+    {
+      "frame_id": "00435",
+      "target_voxels": 3583,
+      "parent_sites": 1465,
+      "all_children": 11720
+    },
+    {
+      "frame_id": "00436",
+      "target_voxels": 3505,
+      "parent_sites": 1468,
+      "all_children": 11744
+    },
+    {
+      "frame_id": "00437",
+      "target_voxels": 3538,
+      "parent_sites": 1413,
+      "all_children": 11304
+    },
+    {
+      "frame_id": "00438",
+      "target_voxels": 3451,
+      "parent_sites": 1363,
+      "all_children": 10904
+    },
+    {
+      "frame_id": "00439",
+      "target_voxels": 3345,
+      "parent_sites": 1361,
+      "all_children": 10888
+    },
+    {
+      "frame_id": "00440",
+      "target_voxels": 3368,
+      "parent_sites": 1373,
+      "all_children": 10984
+    },
+    {
+      "frame_id": "00441",
+      "target_voxels": 3236,
+      "parent_sites": 1320,
+      "all_children": 10560
+    },
+    {
+      "frame_id": "00442",
+      "target_voxels": 3114,
+      "parent_sites": 1228,
+      "all_children": 9824
+    },
+    {
+      "frame_id": "00443",
+      "target_voxels": 3052,
+      "parent_sites": 1196,
+      "all_children": 9568
+    },
+    {
+      "frame_id": "00444",
+      "target_voxels": 2930,
+      "parent_sites": 1174,
+      "all_children": 9392
+    },
+    {
+      "frame_id": "00445",
+      "target_voxels": 2916,
+      "parent_sites": 1164,
+      "all_children": 9312
+    },
+    {
+      "frame_id": "00446",
+      "target_voxels": 2855,
+      "parent_sites": 1119,
+      "all_children": 8952
+    },
+    {
+      "frame_id": "00447",
+      "target_voxels": 2683,
+      "parent_sites": 1058,
+      "all_children": 8464
+    },
+    {
+      "frame_id": "00448",
+      "target_voxels": 2499,
+      "parent_sites": 983,
+      "all_children": 7864
+    },
+    {
+      "frame_id": "00449",
+      "target_voxels": 2464,
+      "parent_sites": 971,
+      "all_children": 7768
+    },
+    {
+      "frame_id": "00450",
+      "target_voxels": 2556,
+      "parent_sites": 965,
+      "all_children": 7720
+    },
+    {
+      "frame_id": "00451",
+      "target_voxels": 2778,
+      "parent_sites": 1073,
+      "all_children": 8584
+    },
+    {
+      "frame_id": "00452",
+      "target_voxels": 2842,
+      "parent_sites": 1110,
+      "all_children": 8880
+    },
+    {
+      "frame_id": "00453",
+      "target_voxels": 2945,
+      "parent_sites": 1191,
+      "all_children": 9528
+    },
+    {
+      "frame_id": "00454",
+      "target_voxels": 2996,
+      "parent_sites": 1208,
+      "all_children": 9664
+    },
+    {
+      "frame_id": "00455",
+      "target_voxels": 2865,
+      "parent_sites": 1184,
+      "all_children": 9472
+    },
+    {
+      "frame_id": "00456",
+      "target_voxels": 2857,
+      "parent_sites": 1157,
+      "all_children": 9256
+    },
+    {
+      "frame_id": "00457",
+      "target_voxels": 2894,
+      "parent_sites": 1153,
+      "all_children": 9224
+    },
+    {
+      "frame_id": "00458",
+      "target_voxels": 3125,
+      "parent_sites": 1222,
+      "all_children": 9776
+    },
+    {
+      "frame_id": "00459",
+      "target_voxels": 3202,
+      "parent_sites": 1284,
+      "all_children": 10272
+    },
+    {
+      "frame_id": "00460",
+      "target_voxels": 3304,
+      "parent_sites": 1329,
+      "all_children": 10632
+    },
+    {
+      "frame_id": "00461",
+      "target_voxels": 3444,
+      "parent_sites": 1416,
+      "all_children": 11328
+    },
+    {
+      "frame_id": "00462",
+      "target_voxels": 3556,
+      "parent_sites": 1477,
+      "all_children": 11816
+    },
+    {
+      "frame_id": "00463",
+      "target_voxels": 3609,
+      "parent_sites": 1571,
+      "all_children": 12568
+    },
+    {
+      "frame_id": "00464",
+      "target_voxels": 3584,
+      "parent_sites": 1539,
+      "all_children": 12312
+    },
+    {
+      "frame_id": "00465",
+      "target_voxels": 3559,
+      "parent_sites": 1539,
+      "all_children": 12312
+    },
+    {
+      "frame_id": "00466",
+      "target_voxels": 3659,
+      "parent_sites": 1596,
+      "all_children": 12768
+    },
+    {
+      "frame_id": "00467",
+      "target_voxels": 3714,
+      "parent_sites": 1631,
+      "all_children": 13048
+    },
+    {
+      "frame_id": "00468",
+      "target_voxels": 3735,
+      "parent_sites": 1648,
+      "all_children": 13184
+    },
+    {
+      "frame_id": "00469",
+      "target_voxels": 3893,
+      "parent_sites": 1723,
+      "all_children": 13784
+    },
+    {
+      "frame_id": "00470",
+      "target_voxels": 3885,
+      "parent_sites": 1691,
+      "all_children": 13528
+    },
+    {
+      "frame_id": "00471",
+      "target_voxels": 3910,
+      "parent_sites": 1716,
+      "all_children": 13728
+    },
+    {
+      "frame_id": "00472",
+      "target_voxels": 3863,
+      "parent_sites": 1640,
+      "all_children": 13120
+    },
+    {
+      "frame_id": "00473",
+      "target_voxels": 3890,
+      "parent_sites": 1633,
+      "all_children": 13064
+    },
+    {
+      "frame_id": "00474",
+      "target_voxels": 4014,
+      "parent_sites": 1698,
+      "all_children": 13584
+    },
+    {
+      "frame_id": "00475",
+      "target_voxels": 4086,
+      "parent_sites": 1694,
+      "all_children": 13552
+    },
+    {
+      "frame_id": "00476",
+      "target_voxels": 4057,
+      "parent_sites": 1667,
+      "all_children": 13336
+    },
+    {
+      "frame_id": "00477",
+      "target_voxels": 4182,
+      "parent_sites": 1744,
+      "all_children": 13952
+    },
+    {
+      "frame_id": "00478",
+      "target_voxels": 4160,
+      "parent_sites": 1691,
+      "all_children": 13528
+    },
+    {
+      "frame_id": "00479",
+      "target_voxels": 4207,
+      "parent_sites": 1718,
+      "all_children": 13744
+    },
+    {
+      "frame_id": "00480",
+      "target_voxels": 4115,
+      "parent_sites": 1689,
+      "all_children": 13512
+    },
+    {
+      "frame_id": "00481",
+      "target_voxels": 4211,
+      "parent_sites": 1747,
+      "all_children": 13976
+    },
+    {
+      "frame_id": "00482",
+      "target_voxels": 4249,
+      "parent_sites": 1792,
+      "all_children": 14336
+    },
+    {
+      "frame_id": "00483",
+      "target_voxels": 4134,
+      "parent_sites": 1721,
+      "all_children": 13768
+    },
+    {
+      "frame_id": "00484",
+      "target_voxels": 4112,
+      "parent_sites": 1730,
+      "all_children": 13840
+    },
+    {
+      "frame_id": "00485",
+      "target_voxels": 4115,
+      "parent_sites": 1720,
+      "all_children": 13760
+    },
+    {
+      "frame_id": "00486",
+      "target_voxels": 4141,
+      "parent_sites": 1677,
+      "all_children": 13416
+    },
+    {
+      "frame_id": "00487",
+      "target_voxels": 4054,
+      "parent_sites": 1664,
+      "all_children": 13312
+    },
+    {
+      "frame_id": "00488",
+      "target_voxels": 4025,
+      "parent_sites": 1622,
+      "all_children": 12976
+    },
+    {
+      "frame_id": "00489",
+      "target_voxels": 3868,
+      "parent_sites": 1550,
+      "all_children": 12400
+    },
+    {
+      "frame_id": "00490",
+      "target_voxels": 3818,
+      "parent_sites": 1533,
+      "all_children": 12264
+    },
+    {
+      "frame_id": "00491",
+      "target_voxels": 3844,
+      "parent_sites": 1541,
+      "all_children": 12328
+    },
+    {
+      "frame_id": "00492",
+      "target_voxels": 3813,
+      "parent_sites": 1525,
+      "all_children": 12200
+    },
+    {
+      "frame_id": "00493",
+      "target_voxels": 3829,
+      "parent_sites": 1527,
+      "all_children": 12216
+    },
+    {
+      "frame_id": "00494",
+      "target_voxels": 3887,
+      "parent_sites": 1596,
+      "all_children": 12768
+    },
+    {
+      "frame_id": "00495",
+      "target_voxels": 3889,
+      "parent_sites": 1605,
+      "all_children": 12840
+    },
+    {
+      "frame_id": "00496",
+      "target_voxels": 3842,
+      "parent_sites": 1537,
+      "all_children": 12296
+    },
+    {
+      "frame_id": "00497",
+      "target_voxels": 3623,
+      "parent_sites": 1465,
+      "all_children": 11720
+    },
+    {
+      "frame_id": "00498",
+      "target_voxels": 3589,
+      "parent_sites": 1454,
+      "all_children": 11632
+    },
+    {
+      "frame_id": "00499",
+      "target_voxels": 3581,
+      "parent_sites": 1446,
+      "all_children": 11568
+    },
+    {
+      "frame_id": "00500",
+      "target_voxels": 3425,
+      "parent_sites": 1410,
+      "all_children": 11280
+    },
+    {
+      "frame_id": "00501",
+      "target_voxels": 3385,
+      "parent_sites": 1362,
+      "all_children": 10896
+    },
+    {
+      "frame_id": "00502",
+      "target_voxels": 3449,
+      "parent_sites": 1406,
+      "all_children": 11248
+    },
+    {
+      "frame_id": "00503",
+      "target_voxels": 3440,
+      "parent_sites": 1420,
+      "all_children": 11360
+    },
+    {
+      "frame_id": "00504",
+      "target_voxels": 3615,
+      "parent_sites": 1512,
+      "all_children": 12096
+    },
+    {
+      "frame_id": "00505",
+      "target_voxels": 3685,
+      "parent_sites": 1552,
+      "all_children": 12416
+    },
+    {
+      "frame_id": "00506",
+      "target_voxels": 3822,
+      "parent_sites": 1576,
+      "all_children": 12608
+    },
+    {
+      "frame_id": "00507",
+      "target_voxels": 3944,
+      "parent_sites": 1608,
+      "all_children": 12864
+    },
+    {
+      "frame_id": "00508",
+      "target_voxels": 3906,
+      "parent_sites": 1618,
+      "all_children": 12944
+    },
+    {
+      "frame_id": "00509",
+      "target_voxels": 4025,
+      "parent_sites": 1616,
+      "all_children": 12928
+    },
+    {
+      "frame_id": "00510",
+      "target_voxels": 4046,
+      "parent_sites": 1613,
+      "all_children": 12904
+    },
+    {
+      "frame_id": "00511",
+      "target_voxels": 4062,
+      "parent_sites": 1615,
+      "all_children": 12920
+    },
+    {
+      "frame_id": "00512",
+      "target_voxels": 4042,
+      "parent_sites": 1600,
+      "all_children": 12800
+    },
+    {
+      "frame_id": "00513",
+      "target_voxels": 4240,
+      "parent_sites": 1674,
+      "all_children": 13392
+    },
+    {
+      "frame_id": "00514",
+      "target_voxels": 4263,
+      "parent_sites": 1679,
+      "all_children": 13432
+    },
+    {
+      "frame_id": "00515",
+      "target_voxels": 4315,
+      "parent_sites": 1711,
+      "all_children": 13688
+    },
+    {
+      "frame_id": "00516",
+      "target_voxels": 4352,
+      "parent_sites": 1711,
+      "all_children": 13688
+    },
+    {
+      "frame_id": "00517",
+      "target_voxels": 4166,
+      "parent_sites": 1630,
+      "all_children": 13040
+    },
+    {
+      "frame_id": "00518",
+      "target_voxels": 4335,
+      "parent_sites": 1697,
+      "all_children": 13576
+    },
+    {
+      "frame_id": "00519",
+      "target_voxels": 4214,
+      "parent_sites": 1672,
+      "all_children": 13376
+    },
+    {
+      "frame_id": "00520",
+      "target_voxels": 4156,
+      "parent_sites": 1683,
+      "all_children": 13464
+    },
+    {
+      "frame_id": "00521",
+      "target_voxels": 4132,
+      "parent_sites": 1697,
+      "all_children": 13576
+    },
+    {
+      "frame_id": "00522",
+      "target_voxels": 4230,
+      "parent_sites": 1777,
+      "all_children": 14216
+    },
+    {
+      "frame_id": "00523",
+      "target_voxels": 4145,
+      "parent_sites": 1727,
+      "all_children": 13816
+    },
+    {
+      "frame_id": "00524",
+      "target_voxels": 4115,
+      "parent_sites": 1730,
+      "all_children": 13840
+    },
+    {
+      "frame_id": "00525",
+      "target_voxels": 3948,
+      "parent_sites": 1683,
+      "all_children": 13464
+    },
+    {
+      "frame_id": "00526",
+      "target_voxels": 3912,
+      "parent_sites": 1640,
+      "all_children": 13120
+    },
+    {
+      "frame_id": "00527",
+      "target_voxels": 3935,
+      "parent_sites": 1668,
+      "all_children": 13344
+    },
+    {
+      "frame_id": "00528",
+      "target_voxels": 3962,
+      "parent_sites": 1653,
+      "all_children": 13224
+    },
+    {
+      "frame_id": "00529",
+      "target_voxels": 3963,
+      "parent_sites": 1657,
+      "all_children": 13256
+    },
+    {
+      "frame_id": "00530",
+      "target_voxels": 4068,
+      "parent_sites": 1720,
+      "all_children": 13760
+    },
+    {
+      "frame_id": "00531",
+      "target_voxels": 4095,
+      "parent_sites": 1708,
+      "all_children": 13664
+    },
+    {
+      "frame_id": "00532",
+      "target_voxels": 4097,
+      "parent_sites": 1705,
+      "all_children": 13640
+    },
+    {
+      "frame_id": "00533",
+      "target_voxels": 4188,
+      "parent_sites": 1747,
+      "all_children": 13976
+    },
+    {
+      "frame_id": "00534",
+      "target_voxels": 4244,
+      "parent_sites": 1731,
+      "all_children": 13848
+    },
+    {
+      "frame_id": "00535",
+      "target_voxels": 4125,
+      "parent_sites": 1716,
+      "all_children": 13728
+    },
+    {
+      "frame_id": "00536",
+      "target_voxels": 4245,
+      "parent_sites": 1748,
+      "all_children": 13984
+    },
+    {
+      "frame_id": "00537",
+      "target_voxels": 4203,
+      "parent_sites": 1710,
+      "all_children": 13680
+    },
+    {
+      "frame_id": "00538",
+      "target_voxels": 4277,
+      "parent_sites": 1756,
+      "all_children": 14048
+    },
+    {
+      "frame_id": "00539",
+      "target_voxels": 4264,
+      "parent_sites": 1773,
+      "all_children": 14184
+    },
+    {
+      "frame_id": "00540",
+      "target_voxels": 4454,
+      "parent_sites": 1803,
+      "all_children": 14424
+    },
+    {
+      "frame_id": "00541",
+      "target_voxels": 4429,
+      "parent_sites": 1842,
+      "all_children": 14736
+    },
+    {
+      "frame_id": "00542",
+      "target_voxels": 4501,
+      "parent_sites": 1857,
+      "all_children": 14856
+    },
+    {
+      "frame_id": "00543",
+      "target_voxels": 4504,
+      "parent_sites": 1849,
+      "all_children": 14792
+    },
+    {
+      "frame_id": "03575",
+      "target_voxels": 4713,
+      "parent_sites": 1889,
+      "all_children": 15112
+    },
+    {
+      "frame_id": "03576",
+      "target_voxels": 4694,
+      "parent_sites": 1843,
+      "all_children": 14744
+    },
+    {
+      "frame_id": "03577",
+      "target_voxels": 4727,
+      "parent_sites": 1822,
+      "all_children": 14576
+    },
+    {
+      "frame_id": "03578",
+      "target_voxels": 4782,
+      "parent_sites": 1879,
+      "all_children": 15032
+    },
+    {
+      "frame_id": "03579",
+      "target_voxels": 4799,
+      "parent_sites": 1887,
+      "all_children": 15096
+    },
+    {
+      "frame_id": "03580",
+      "target_voxels": 4734,
+      "parent_sites": 1902,
+      "all_children": 15216
+    },
+    {
+      "frame_id": "03581",
+      "target_voxels": 4709,
+      "parent_sites": 1878,
+      "all_children": 15024
+    },
+    {
+      "frame_id": "03582",
+      "target_voxels": 4782,
+      "parent_sites": 1906,
+      "all_children": 15248
+    },
+    {
+      "frame_id": "03583",
+      "target_voxels": 4808,
+      "parent_sites": 1901,
+      "all_children": 15208
+    },
+    {
+      "frame_id": "03584",
+      "target_voxels": 4758,
+      "parent_sites": 1854,
+      "all_children": 14832
+    },
+    {
+      "frame_id": "03585",
+      "target_voxels": 4768,
+      "parent_sites": 1873,
+      "all_children": 14984
+    },
+    {
+      "frame_id": "03586",
+      "target_voxels": 4857,
+      "parent_sites": 1913,
+      "all_children": 15304
+    },
+    {
+      "frame_id": "03587",
+      "target_voxels": 4794,
+      "parent_sites": 1887,
+      "all_children": 15096
+    },
+    {
+      "frame_id": "03588",
+      "target_voxels": 4779,
+      "parent_sites": 1882,
+      "all_children": 15056
+    },
+    {
+      "frame_id": "03589",
+      "target_voxels": 4811,
+      "parent_sites": 1907,
+      "all_children": 15256
+    },
+    {
+      "frame_id": "03590",
+      "target_voxels": 4841,
+      "parent_sites": 1902,
+      "all_children": 15216
+    },
+    {
+      "frame_id": "03591",
+      "target_voxels": 4805,
+      "parent_sites": 1906,
+      "all_children": 15248
+    },
+    {
+      "frame_id": "03592",
+      "target_voxels": 4828,
+      "parent_sites": 1907,
+      "all_children": 15256
+    },
+    {
+      "frame_id": "03593",
+      "target_voxels": 4829,
+      "parent_sites": 1904,
+      "all_children": 15232
+    },
+    {
+      "frame_id": "03594",
+      "target_voxels": 4788,
+      "parent_sites": 1889,
+      "all_children": 15112
+    },
+    {
+      "frame_id": "03595",
+      "target_voxels": 4815,
+      "parent_sites": 1905,
+      "all_children": 15240
+    },
+    {
+      "frame_id": "03596",
+      "target_voxels": 4831,
+      "parent_sites": 1900,
+      "all_children": 15200
+    },
+    {
+      "frame_id": "03597",
+      "target_voxels": 4806,
+      "parent_sites": 1908,
+      "all_children": 15264
+    },
+    {
+      "frame_id": "03598",
+      "target_voxels": 4822,
+      "parent_sites": 1905,
+      "all_children": 15240
+    },
+    {
+      "frame_id": "03599",
+      "target_voxels": 4801,
+      "parent_sites": 1907,
+      "all_children": 15256
+    },
+    {
+      "frame_id": "03600",
+      "target_voxels": 4816,
+      "parent_sites": 1897,
+      "all_children": 15176
+    },
+    {
+      "frame_id": "03601",
+      "target_voxels": 4806,
+      "parent_sites": 1918,
+      "all_children": 15344
+    },
+    {
+      "frame_id": "03602",
+      "target_voxels": 4842,
+      "parent_sites": 1922,
+      "all_children": 15376
+    },
+    {
+      "frame_id": "03603",
+      "target_voxels": 4838,
+      "parent_sites": 1918,
+      "all_children": 15344
+    },
+    {
+      "frame_id": "03604",
+      "target_voxels": 4815,
+      "parent_sites": 1908,
+      "all_children": 15264
+    },
+    {
+      "frame_id": "03605",
+      "target_voxels": 4765,
+      "parent_sites": 1883,
+      "all_children": 15064
+    },
+    {
+      "frame_id": "03606",
+      "target_voxels": 4794,
+      "parent_sites": 1889,
+      "all_children": 15112
+    },
+    {
+      "frame_id": "03607",
+      "target_voxels": 4776,
+      "parent_sites": 1886,
+      "all_children": 15088
+    },
+    {
+      "frame_id": "03608",
+      "target_voxels": 4800,
+      "parent_sites": 1890,
+      "all_children": 15120
+    },
+    {
+      "frame_id": "03609",
+      "target_voxels": 4793,
+      "parent_sites": 1905,
+      "all_children": 15240
+    },
+    {
+      "frame_id": "04652",
+      "target_voxels": 5177,
+      "parent_sites": 2134,
+      "all_children": 17072
+    },
+    {
+      "frame_id": "04653",
+      "target_voxels": 5352,
+      "parent_sites": 2200,
+      "all_children": 17600
+    },
+    {
+      "frame_id": "04654",
+      "target_voxels": 5434,
+      "parent_sites": 2234,
+      "all_children": 17872
+    },
+    {
+      "frame_id": "04655",
+      "target_voxels": 5569,
+      "parent_sites": 2298,
+      "all_children": 18384
+    },
+    {
+      "frame_id": "04656",
+      "target_voxels": 5600,
+      "parent_sites": 2315,
+      "all_children": 18520
+    },
+    {
+      "frame_id": "04657",
+      "target_voxels": 5554,
+      "parent_sites": 2291,
+      "all_children": 18328
+    },
+    {
+      "frame_id": "04658",
+      "target_voxels": 5539,
+      "parent_sites": 2309,
+      "all_children": 18472
+    },
+    {
+      "frame_id": "04659",
+      "target_voxels": 5438,
+      "parent_sites": 2324,
+      "all_children": 18592
+    },
+    {
+      "frame_id": "04660",
+      "target_voxels": 5369,
+      "parent_sites": 2270,
+      "all_children": 18160
+    },
+    {
+      "frame_id": "04661",
+      "target_voxels": 5493,
+      "parent_sites": 2269,
+      "all_children": 18152
+    },
+    {
+      "frame_id": "04662",
+      "target_voxels": 5726,
+      "parent_sites": 2381,
+      "all_children": 19048
+    },
+    {
+      "frame_id": "04663",
+      "target_voxels": 5680,
+      "parent_sites": 2353,
+      "all_children": 18824
+    },
+    {
+      "frame_id": "04664",
+      "target_voxels": 5734,
+      "parent_sites": 2395,
+      "all_children": 19160
+    },
+    {
+      "frame_id": "04665",
+      "target_voxels": 5766,
+      "parent_sites": 2395,
+      "all_children": 19160
+    },
+    {
+      "frame_id": "04666",
+      "target_voxels": 5649,
+      "parent_sites": 2397,
+      "all_children": 19176
+    },
+    {
+      "frame_id": "04667",
+      "target_voxels": 5680,
+      "parent_sites": 2396,
+      "all_children": 19168
+    },
+    {
+      "frame_id": "04668",
+      "target_voxels": 5612,
+      "parent_sites": 2360,
+      "all_children": 18880
+    },
+    {
+      "frame_id": "04669",
+      "target_voxels": 5501,
+      "parent_sites": 2298,
+      "all_children": 18384
+    },
+    {
+      "frame_id": "04670",
+      "target_voxels": 5579,
+      "parent_sites": 2323,
+      "all_children": 18584
+    },
+    {
+      "frame_id": "04671",
+      "target_voxels": 5629,
+      "parent_sites": 2386,
+      "all_children": 19088
+    },
+    {
+      "frame_id": "04672",
+      "target_voxels": 5418,
+      "parent_sites": 2321,
+      "all_children": 18568
+    },
+    {
+      "frame_id": "04673",
+      "target_voxels": 5464,
+      "parent_sites": 2324,
+      "all_children": 18592
+    },
+    {
+      "frame_id": "04674",
+      "target_voxels": 5529,
+      "parent_sites": 2353,
+      "all_children": 18824
+    },
+    {
+      "frame_id": "04675",
+      "target_voxels": 5527,
+      "parent_sites": 2341,
+      "all_children": 18728
+    },
+    {
+      "frame_id": "04676",
+      "target_voxels": 5584,
+      "parent_sites": 2377,
+      "all_children": 19016
+    },
+    {
+      "frame_id": "04677",
+      "target_voxels": 5596,
+      "parent_sites": 2358,
+      "all_children": 18864
+    },
+    {
+      "frame_id": "04678",
+      "target_voxels": 5499,
+      "parent_sites": 2318,
+      "all_children": 18544
+    },
+    {
+      "frame_id": "04679",
+      "target_voxels": 5505,
+      "parent_sites": 2347,
+      "all_children": 18776
+    },
+    {
+      "frame_id": "04680",
+      "target_voxels": 5525,
+      "parent_sites": 2348,
+      "all_children": 18784
+    },
+    {
+      "frame_id": "04681",
+      "target_voxels": 5476,
+      "parent_sites": 2325,
+      "all_children": 18600
+    },
+    {
+      "frame_id": "04682",
+      "target_voxels": 5569,
+      "parent_sites": 2364,
+      "all_children": 18912
+    },
+    {
+      "frame_id": "04683",
+      "target_voxels": 5548,
+      "parent_sites": 2337,
+      "all_children": 18696
+    },
+    {
+      "frame_id": "04684",
+      "target_voxels": 5433,
+      "parent_sites": 2298,
+      "all_children": 18384
+    },
+    {
+      "frame_id": "04685",
+      "target_voxels": 5541,
+      "parent_sites": 2356,
+      "all_children": 18848
+    },
+    {
+      "frame_id": "04686",
+      "target_voxels": 5483,
+      "parent_sites": 2329,
+      "all_children": 18632
+    },
+    {
+      "frame_id": "04687",
+      "target_voxels": 5367,
+      "parent_sites": 2314,
+      "all_children": 18512
+    },
+    {
+      "frame_id": "04688",
+      "target_voxels": 5387,
+      "parent_sites": 2320,
+      "all_children": 18560
+    },
+    {
+      "frame_id": "04689",
+      "target_voxels": 5447,
+      "parent_sites": 2373,
+      "all_children": 18984
+    },
+    {
+      "frame_id": "04690",
+      "target_voxels": 5590,
+      "parent_sites": 2398,
+      "all_children": 19184
+    },
+    {
+      "frame_id": "04691",
+      "target_voxels": 5770,
+      "parent_sites": 2459,
+      "all_children": 19672
+    },
+    {
+      "frame_id": "04692",
+      "target_voxels": 5737,
+      "parent_sites": 2451,
+      "all_children": 19608
+    },
+    {
+      "frame_id": "04693",
+      "target_voxels": 5659,
+      "parent_sites": 2440,
+      "all_children": 19520
+    },
+    {
+      "frame_id": "04694",
+      "target_voxels": 5742,
+      "parent_sites": 2448,
+      "all_children": 19584
+    },
+    {
+      "frame_id": "04695",
+      "target_voxels": 5770,
+      "parent_sites": 2434,
+      "all_children": 19472
+    },
+    {
+      "frame_id": "04696",
+      "target_voxels": 5635,
+      "parent_sites": 2447,
+      "all_children": 19576
+    },
+    {
+      "frame_id": "04697",
+      "target_voxels": 5703,
+      "parent_sites": 2438,
+      "all_children": 19504
+    },
+    {
+      "frame_id": "04698",
+      "target_voxels": 5585,
+      "parent_sites": 2381,
+      "all_children": 19048
+    },
+    {
+      "frame_id": "04699",
+      "target_voxels": 5588,
+      "parent_sites": 2454,
+      "all_children": 19632
+    },
+    {
+      "frame_id": "04700",
+      "target_voxels": 5647,
+      "parent_sites": 2451,
+      "all_children": 19608
+    },
+    {
+      "frame_id": "04701",
+      "target_voxels": 5671,
+      "parent_sites": 2433,
+      "all_children": 19464
+    },
+    {
+      "frame_id": "04702",
+      "target_voxels": 5633,
+      "parent_sites": 2428,
+      "all_children": 19424
+    },
+    {
+      "frame_id": "04703",
+      "target_voxels": 5852,
+      "parent_sites": 2459,
+      "all_children": 19672
+    },
+    {
+      "frame_id": "04704",
+      "target_voxels": 5857,
+      "parent_sites": 2477,
+      "all_children": 19816
+    },
+    {
+      "frame_id": "04705",
+      "target_voxels": 5707,
+      "parent_sites": 2407,
+      "all_children": 19256
+    },
+    {
+      "frame_id": "04706",
+      "target_voxels": 5743,
+      "parent_sites": 2449,
+      "all_children": 19592
+    },
+    {
+      "frame_id": "04707",
+      "target_voxels": 5653,
+      "parent_sites": 2396,
+      "all_children": 19168
+    },
+    {
+      "frame_id": "04708",
+      "target_voxels": 5504,
+      "parent_sites": 2336,
+      "all_children": 18688
+    },
+    {
+      "frame_id": "04709",
+      "target_voxels": 5673,
+      "parent_sites": 2394,
+      "all_children": 19152
+    },
+    {
+      "frame_id": "04710",
+      "target_voxels": 5704,
+      "parent_sites": 2420,
+      "all_children": 19360
+    },
+    {
+      "frame_id": "04711",
+      "target_voxels": 5623,
+      "parent_sites": 2380,
+      "all_children": 19040
+    },
+    {
+      "frame_id": "04712",
+      "target_voxels": 5665,
+      "parent_sites": 2328,
+      "all_children": 18624
+    },
+    {
+      "frame_id": "04713",
+      "target_voxels": 5679,
+      "parent_sites": 2323,
+      "all_children": 18584
+    },
+    {
+      "frame_id": "04714",
+      "target_voxels": 5450,
+      "parent_sites": 2343,
+      "all_children": 18744
+    },
+    {
+      "frame_id": "04715",
+      "target_voxels": 5513,
+      "parent_sites": 2374,
+      "all_children": 18992
+    },
+    {
+      "frame_id": "04716",
+      "target_voxels": 5230,
+      "parent_sites": 2206,
+      "all_children": 17648
+    },
+    {
+      "frame_id": "04717",
+      "target_voxels": 5124,
+      "parent_sites": 2141,
+      "all_children": 17128
+    },
+    {
+      "frame_id": "04718",
+      "target_voxels": 5145,
+      "parent_sites": 2190,
+      "all_children": 17520
+    },
+    {
+      "frame_id": "04719",
+      "target_voxels": 5188,
+      "parent_sites": 2203,
+      "all_children": 17624
+    },
+    {
+      "frame_id": "04720",
+      "target_voxels": 5062,
+      "parent_sites": 2174,
+      "all_children": 17392
+    },
+    {
+      "frame_id": "04721",
+      "target_voxels": 5207,
+      "parent_sites": 2204,
+      "all_children": 17632
+    },
+    {
+      "frame_id": "04722",
+      "target_voxels": 5135,
+      "parent_sites": 2191,
+      "all_children": 17528
+    },
+    {
+      "frame_id": "04723",
+      "target_voxels": 5059,
+      "parent_sites": 2150,
+      "all_children": 17200
+    },
+    {
+      "frame_id": "04724",
+      "target_voxels": 5173,
+      "parent_sites": 2131,
+      "all_children": 17048
+    },
+    {
+      "frame_id": "04725",
+      "target_voxels": 5074,
+      "parent_sites": 2104,
+      "all_children": 16832
+    },
+    {
+      "frame_id": "04726",
+      "target_voxels": 4951,
+      "parent_sites": 2051,
+      "all_children": 16408
+    },
+    {
+      "frame_id": "04727",
+      "target_voxels": 5027,
+      "parent_sites": 2110,
+      "all_children": 16880
+    },
+    {
+      "frame_id": "04728",
+      "target_voxels": 4951,
+      "parent_sites": 2108,
+      "all_children": 16864
+    },
+    {
+      "frame_id": "04729",
+      "target_voxels": 4836,
+      "parent_sites": 2098,
+      "all_children": 16784
+    },
+    {
+      "frame_id": "04730",
+      "target_voxels": 4866,
+      "parent_sites": 2053,
+      "all_children": 16424
+    },
+    {
+      "frame_id": "04731",
+      "target_voxels": 4864,
+      "parent_sites": 2052,
+      "all_children": 16416
+    },
+    {
+      "frame_id": "04732",
+      "target_voxels": 4722,
+      "parent_sites": 1994,
+      "all_children": 15952
+    },
+    {
+      "frame_id": "04733",
+      "target_voxels": 4767,
+      "parent_sites": 2035,
+      "all_children": 16280
+    },
+    {
+      "frame_id": "04734",
+      "target_voxels": 4595,
+      "parent_sites": 1981,
+      "all_children": 15848
+    },
+    {
+      "frame_id": "04735",
+      "target_voxels": 4625,
+      "parent_sites": 1971,
+      "all_children": 15768
+    },
+    {
+      "frame_id": "04736",
+      "target_voxels": 4573,
+      "parent_sites": 1982,
+      "all_children": 15856
+    },
+    {
+      "frame_id": "04737",
+      "target_voxels": 4398,
+      "parent_sites": 1933,
+      "all_children": 15464
+    },
+    {
+      "frame_id": "04738",
+      "target_voxels": 4411,
+      "parent_sites": 1916,
+      "all_children": 15328
+    },
+    {
+      "frame_id": "04739",
+      "target_voxels": 4301,
+      "parent_sites": 1894,
+      "all_children": 15152
+    },
+    {
+      "frame_id": "04740",
+      "target_voxels": 4183,
+      "parent_sites": 1858,
+      "all_children": 14864
+    },
+    {
+      "frame_id": "04741",
+      "target_voxels": 4221,
+      "parent_sites": 1853,
+      "all_children": 14824
+    },
+    {
+      "frame_id": "04742",
+      "target_voxels": 4284,
+      "parent_sites": 1893,
+      "all_children": 15144
+    },
+    {
+      "frame_id": "04743",
+      "target_voxels": 4355,
+      "parent_sites": 1912,
+      "all_children": 15296
+    },
+    {
+      "frame_id": "04744",
+      "target_voxels": 4526,
+      "parent_sites": 1944,
+      "all_children": 15552
+    },
+    {
+      "frame_id": "04745",
+      "target_voxels": 4748,
+      "parent_sites": 2021,
+      "all_children": 16168
+    },
+    {
+      "frame_id": "04746",
+      "target_voxels": 4836,
+      "parent_sites": 2044,
+      "all_children": 16352
+    },
+    {
+      "frame_id": "04747",
+      "target_voxels": 4971,
+      "parent_sites": 2072,
+      "all_children": 16576
+    },
+    {
+      "frame_id": "04748",
+      "target_voxels": 4909,
+      "parent_sites": 2062,
+      "all_children": 16496
+    },
+    {
+      "frame_id": "04749",
+      "target_voxels": 4803,
+      "parent_sites": 2095,
+      "all_children": 16760
+    },
+    {
+      "frame_id": "04750",
+      "target_voxels": 4925,
+      "parent_sites": 2125,
+      "all_children": 17000
+    },
+    {
+      "frame_id": "04751",
+      "target_voxels": 4801,
+      "parent_sites": 2065,
+      "all_children": 16520
+    },
+    {
+      "frame_id": "04752",
+      "target_voxels": 4618,
+      "parent_sites": 1989,
+      "all_children": 15912
+    },
+    {
+      "frame_id": "04753",
+      "target_voxels": 4608,
+      "parent_sites": 1954,
+      "all_children": 15632
+    },
+    {
+      "frame_id": "04754",
+      "target_voxels": 4653,
+      "parent_sites": 2001,
+      "all_children": 16008
+    },
+    {
+      "frame_id": "04755",
+      "target_voxels": 4751,
+      "parent_sites": 2037,
+      "all_children": 16296
+    },
+    {
+      "frame_id": "04756",
+      "target_voxels": 4810,
+      "parent_sites": 2072,
+      "all_children": 16576
+    },
+    {
+      "frame_id": "04757",
+      "target_voxels": 4781,
+      "parent_sites": 2041,
+      "all_children": 16328
+    },
+    {
+      "frame_id": "04758",
+      "target_voxels": 4709,
+      "parent_sites": 2009,
+      "all_children": 16072
+    },
+    {
+      "frame_id": "04759",
+      "target_voxels": 4753,
+      "parent_sites": 2047,
+      "all_children": 16376
+    },
+    {
+      "frame_id": "04760",
+      "target_voxels": 4647,
+      "parent_sites": 1984,
+      "all_children": 15872
+    },
+    {
+      "frame_id": "04761",
+      "target_voxels": 4801,
+      "parent_sites": 2051,
+      "all_children": 16408
+    },
+    {
+      "frame_id": "04762",
+      "target_voxels": 4909,
+      "parent_sites": 2086,
+      "all_children": 16688
+    },
+    {
+      "frame_id": "04763",
+      "target_voxels": 4935,
+      "parent_sites": 2096,
+      "all_children": 16768
+    },
+    {
+      "frame_id": "04764",
+      "target_voxels": 4897,
+      "parent_sites": 2096,
+      "all_children": 16768
+    },
+    {
+      "frame_id": "04765",
+      "target_voxels": 4898,
+      "parent_sites": 2063,
+      "all_children": 16504
+    },
+    {
+      "frame_id": "04766",
+      "target_voxels": 4872,
+      "parent_sites": 2032,
+      "all_children": 16256
+    },
+    {
+      "frame_id": "04767",
+      "target_voxels": 4934,
+      "parent_sites": 2093,
+      "all_children": 16744
+    },
+    {
+      "frame_id": "04768",
+      "target_voxels": 5060,
+      "parent_sites": 2157,
+      "all_children": 17256
+    },
+    {
+      "frame_id": "04769",
+      "target_voxels": 5051,
+      "parent_sites": 2110,
+      "all_children": 16880
+    },
+    {
+      "frame_id": "04770",
+      "target_voxels": 4965,
+      "parent_sites": 2103,
+      "all_children": 16824
+    },
+    {
+      "frame_id": "04771",
+      "target_voxels": 5239,
+      "parent_sites": 2220,
+      "all_children": 17760
+    },
+    {
+      "frame_id": "04772",
+      "target_voxels": 5477,
+      "parent_sites": 2294,
+      "all_children": 18352
+    },
+    {
+      "frame_id": "04773",
+      "target_voxels": 5895,
+      "parent_sites": 2495,
+      "all_children": 19960
+    },
+    {
+      "frame_id": "04774",
+      "target_voxels": 6095,
+      "parent_sites": 2610,
+      "all_children": 20880
+    },
+    {
+      "frame_id": "04775",
+      "target_voxels": 6187,
+      "parent_sites": 2632,
+      "all_children": 21056
+    },
+    {
+      "frame_id": "04776",
+      "target_voxels": 6300,
+      "parent_sites": 2723,
+      "all_children": 21784
+    },
+    {
+      "frame_id": "04777",
+      "target_voxels": 6357,
+      "parent_sites": 2768,
+      "all_children": 22144
+    },
+    {
+      "frame_id": "04778",
+      "target_voxels": 6524,
+      "parent_sites": 2801,
+      "all_children": 22408
+    },
+    {
+      "frame_id": "04779",
+      "target_voxels": 6504,
+      "parent_sites": 2799,
+      "all_children": 22392
+    },
+    {
+      "frame_id": "04780",
+      "target_voxels": 6532,
+      "parent_sites": 2823,
+      "all_children": 22584
+    },
+    {
+      "frame_id": "04781",
+      "target_voxels": 6535,
+      "parent_sites": 2823,
+      "all_children": 22584
+    },
+    {
+      "frame_id": "04782",
+      "target_voxels": 6524,
+      "parent_sites": 2814,
+      "all_children": 22512
+    },
+    {
+      "frame_id": "04783",
+      "target_voxels": 6547,
+      "parent_sites": 2755,
+      "all_children": 22040
+    },
+    {
+      "frame_id": "04784",
+      "target_voxels": 6306,
+      "parent_sites": 2641,
+      "all_children": 21128
+    },
+    {
+      "frame_id": "04785",
+      "target_voxels": 6249,
+      "parent_sites": 2613,
+      "all_children": 20904
+    },
+    {
+      "frame_id": "04786",
+      "target_voxels": 6302,
+      "parent_sites": 2667,
+      "all_children": 21336
+    },
+    {
+      "frame_id": "04787",
+      "target_voxels": 6313,
+      "parent_sites": 2668,
+      "all_children": 21344
+    },
+    {
+      "frame_id": "04788",
+      "target_voxels": 6395,
+      "parent_sites": 2691,
+      "all_children": 21528
+    },
+    {
+      "frame_id": "04789",
+      "target_voxels": 6393,
+      "parent_sites": 2685,
+      "all_children": 21480
+    },
+    {
+      "frame_id": "04790",
+      "target_voxels": 6487,
+      "parent_sites": 2678,
+      "all_children": 21424
+    },
+    {
+      "frame_id": "04791",
+      "target_voxels": 6494,
+      "parent_sites": 2694,
+      "all_children": 21552
+    },
+    {
+      "frame_id": "04792",
+      "target_voxels": 6391,
+      "parent_sites": 2655,
+      "all_children": 21240
+    },
+    {
+      "frame_id": "04793",
+      "target_voxels": 6297,
+      "parent_sites": 2596,
+      "all_children": 20768
+    },
+    {
+      "frame_id": "04794",
+      "target_voxels": 6248,
+      "parent_sites": 2525,
+      "all_children": 20200
+    },
+    {
+      "frame_id": "04795",
+      "target_voxels": 5976,
+      "parent_sites": 2405,
+      "all_children": 19240
+    },
+    {
+      "frame_id": "04796",
+      "target_voxels": 5872,
+      "parent_sites": 2347,
+      "all_children": 18776
+    },
+    {
+      "frame_id": "04797",
+      "target_voxels": 5824,
+      "parent_sites": 2246,
+      "all_children": 17968
+    },
+    {
+      "frame_id": "04798",
+      "target_voxels": 5639,
+      "parent_sites": 2161,
+      "all_children": 17288
+    },
+    {
+      "frame_id": "04799",
+      "target_voxels": 5553,
+      "parent_sites": 2119,
+      "all_children": 16952
+    },
+    {
+      "frame_id": "04800",
+      "target_voxels": 5589,
+      "parent_sites": 2160,
+      "all_children": 17280
+    },
+    {
+      "frame_id": "04801",
+      "target_voxels": 5657,
+      "parent_sites": 2148,
+      "all_children": 17184
+    },
+    {
+      "frame_id": "04802",
+      "target_voxels": 5486,
+      "parent_sites": 2081,
+      "all_children": 16648
+    },
+    {
+      "frame_id": "04803",
+      "target_voxels": 5360,
+      "parent_sites": 2009,
+      "all_children": 16072
+    },
+    {
+      "frame_id": "04804",
+      "target_voxels": 5073,
+      "parent_sites": 1890,
+      "all_children": 15120
+    },
+    {
+      "frame_id": "04805",
+      "target_voxels": 4904,
+      "parent_sites": 1755,
+      "all_children": 14040
+    },
+    {
+      "frame_id": "04806",
+      "target_voxels": 4840,
+      "parent_sites": 1752,
+      "all_children": 14016
+    },
+    {
+      "frame_id": "04807",
+      "target_voxels": 5001,
+      "parent_sites": 1828,
+      "all_children": 14624
+    },
+    {
+      "frame_id": "04808",
+      "target_voxels": 5181,
+      "parent_sites": 1882,
+      "all_children": 15056
+    },
+    {
+      "frame_id": "04809",
+      "target_voxels": 5456,
+      "parent_sites": 2016,
+      "all_children": 16128
+    },
+    {
+      "frame_id": "04810",
+      "target_voxels": 5540,
+      "parent_sites": 2026,
+      "all_children": 16208
+    },
+    {
+      "frame_id": "04811",
+      "target_voxels": 5651,
+      "parent_sites": 2083,
+      "all_children": 16664
+    },
+    {
+      "frame_id": "04812",
+      "target_voxels": 5741,
+      "parent_sites": 2094,
+      "all_children": 16752
+    },
+    {
+      "frame_id": "04813",
+      "target_voxels": 5716,
+      "parent_sites": 2088,
+      "all_children": 16704
+    },
+    {
+      "frame_id": "04814",
+      "target_voxels": 5732,
+      "parent_sites": 2064,
+      "all_children": 16512
+    },
+    {
+      "frame_id": "04815",
+      "target_voxels": 5673,
+      "parent_sites": 2076,
+      "all_children": 16608
+    },
+    {
+      "frame_id": "04816",
+      "target_voxels": 5739,
+      "parent_sites": 2082,
+      "all_children": 16656
+    },
+    {
+      "frame_id": "04817",
+      "target_voxels": 5884,
+      "parent_sites": 2141,
+      "all_children": 17128
+    },
+    {
+      "frame_id": "04818",
+      "target_voxels": 5928,
+      "parent_sites": 2188,
+      "all_children": 17504
+    },
+    {
+      "frame_id": "04819",
+      "target_voxels": 6048,
+      "parent_sites": 2271,
+      "all_children": 18168
+    },
+    {
+      "frame_id": "04820",
+      "target_voxels": 6315,
+      "parent_sites": 2392,
+      "all_children": 19136
+    },
+    {
+      "frame_id": "04821",
+      "target_voxels": 6673,
+      "parent_sites": 2520,
+      "all_children": 20160
+    },
+    {
+      "frame_id": "04822",
+      "target_voxels": 6847,
+      "parent_sites": 2595,
+      "all_children": 20760
+    },
+    {
+      "frame_id": "04823",
+      "target_voxels": 6831,
+      "parent_sites": 2622,
+      "all_children": 20976
+    },
+    {
+      "frame_id": "04824",
+      "target_voxels": 6795,
+      "parent_sites": 2704,
+      "all_children": 21632
+    },
+    {
+      "frame_id": "04825",
+      "target_voxels": 6943,
+      "parent_sites": 2769,
+      "all_children": 22152
+    },
+    {
+      "frame_id": "04826",
+      "target_voxels": 6884,
+      "parent_sites": 2755,
+      "all_children": 22040
+    },
+    {
+      "frame_id": "04827",
+      "target_voxels": 6805,
+      "parent_sites": 2758,
+      "all_children": 22064
+    },
+    {
+      "frame_id": "04828",
+      "target_voxels": 6981,
+      "parent_sites": 2777,
+      "all_children": 22216
+    },
+    {
+      "frame_id": "04829",
+      "target_voxels": 6992,
+      "parent_sites": 2859,
+      "all_children": 22872
+    },
+    {
+      "frame_id": "04830",
+      "target_voxels": 6940,
+      "parent_sites": 2843,
+      "all_children": 22744
+    },
+    {
+      "frame_id": "04831",
+      "target_voxels": 6990,
+      "parent_sites": 2861,
+      "all_children": 22888
+    },
+    {
+      "frame_id": "04832",
+      "target_voxels": 6830,
+      "parent_sites": 2838,
+      "all_children": 22704
+    },
+    {
+      "frame_id": "04833",
+      "target_voxels": 6750,
+      "parent_sites": 2767,
+      "all_children": 22136
+    },
+    {
+      "frame_id": "04834",
+      "target_voxels": 6913,
+      "parent_sites": 2816,
+      "all_children": 22528
+    },
+    {
+      "frame_id": "04835",
+      "target_voxels": 6831,
+      "parent_sites": 2784,
+      "all_children": 22272
+    },
+    {
+      "frame_id": "04836",
+      "target_voxels": 6845,
+      "parent_sites": 2827,
+      "all_children": 22616
+    },
+    {
+      "frame_id": "04837",
+      "target_voxels": 6891,
+      "parent_sites": 2802,
+      "all_children": 22416
+    },
+    {
+      "frame_id": "04838",
+      "target_voxels": 6964,
+      "parent_sites": 2828,
+      "all_children": 22624
+    },
+    {
+      "frame_id": "04839",
+      "target_voxels": 6958,
+      "parent_sites": 2820,
+      "all_children": 22560
+    },
+    {
+      "frame_id": "04840",
+      "target_voxels": 7159,
+      "parent_sites": 2951,
+      "all_children": 23608
+    },
+    {
+      "frame_id": "04841",
+      "target_voxels": 7210,
+      "parent_sites": 2920,
+      "all_children": 23360
+    },
+    {
+      "frame_id": "04842",
+      "target_voxels": 7000,
+      "parent_sites": 2768,
+      "all_children": 22144
+    },
+    {
+      "frame_id": "04843",
+      "target_voxels": 6758,
+      "parent_sites": 2639,
+      "all_children": 21112
+    },
+    {
+      "frame_id": "04844",
+      "target_voxels": 6972,
+      "parent_sites": 2717,
+      "all_children": 21736
+    },
+    {
+      "frame_id": "04845",
+      "target_voxels": 6972,
+      "parent_sites": 2741,
+      "all_children": 21928
+    },
+    {
+      "frame_id": "04846",
+      "target_voxels": 6999,
+      "parent_sites": 2711,
+      "all_children": 21688
+    },
+    {
+      "frame_id": "04847",
+      "target_voxels": 6741,
+      "parent_sites": 2566,
+      "all_children": 20528
+    },
+    {
+      "frame_id": "04848",
+      "target_voxels": 6657,
+      "parent_sites": 2516,
+      "all_children": 20128
+    },
+    {
+      "frame_id": "04849",
+      "target_voxels": 6695,
+      "parent_sites": 2566,
+      "all_children": 20528
+    },
+    {
+      "frame_id": "04850",
+      "target_voxels": 6822,
+      "parent_sites": 2639,
+      "all_children": 21112
+    },
+    {
+      "frame_id": "04851",
+      "target_voxels": 6794,
+      "parent_sites": 2706,
+      "all_children": 21648
+    },
+    {
+      "frame_id": "04852",
+      "target_voxels": 6886,
+      "parent_sites": 2723,
+      "all_children": 21784
+    },
+    {
+      "frame_id": "04853",
+      "target_voxels": 6974,
+      "parent_sites": 2760,
+      "all_children": 22080
+    },
+    {
+      "frame_id": "04854",
+      "target_voxels": 6973,
+      "parent_sites": 2749,
+      "all_children": 21992
+    },
+    {
+      "frame_id": "04855",
+      "target_voxels": 7051,
+      "parent_sites": 2812,
+      "all_children": 22496
+    },
+    {
+      "frame_id": "04856",
+      "target_voxels": 7056,
+      "parent_sites": 2788,
+      "all_children": 22304
+    },
+    {
+      "frame_id": "04857",
+      "target_voxels": 6898,
+      "parent_sites": 2743,
+      "all_children": 21944
+    },
+    {
+      "frame_id": "04858",
+      "target_voxels": 6932,
+      "parent_sites": 2746,
+      "all_children": 21968
+    },
+    {
+      "frame_id": "04859",
+      "target_voxels": 6940,
+      "parent_sites": 2801,
+      "all_children": 22408
+    },
+    {
+      "frame_id": "04860",
+      "target_voxels": 6942,
+      "parent_sites": 2825,
+      "all_children": 22600
+    },
+    {
+      "frame_id": "04861",
+      "target_voxels": 6995,
+      "parent_sites": 2818,
+      "all_children": 22544
+    },
+    {
+      "frame_id": "04862",
+      "target_voxels": 6937,
+      "parent_sites": 2778,
+      "all_children": 22224
+    },
+    {
+      "frame_id": "04863",
+      "target_voxels": 6746,
+      "parent_sites": 2760,
+      "all_children": 22080
+    },
+    {
+      "frame_id": "04864",
+      "target_voxels": 6762,
+      "parent_sites": 2748,
+      "all_children": 21984
+    },
+    {
+      "frame_id": "04865",
+      "target_voxels": 6680,
+      "parent_sites": 2722,
+      "all_children": 21776
+    },
+    {
+      "frame_id": "04866",
+      "target_voxels": 6632,
+      "parent_sites": 2750,
+      "all_children": 22000
+    },
+    {
+      "frame_id": "04867",
+      "target_voxels": 6623,
+      "parent_sites": 2691,
+      "all_children": 21528
+    },
+    {
+      "frame_id": "04868",
+      "target_voxels": 6676,
+      "parent_sites": 2710,
+      "all_children": 21680
+    },
+    {
+      "frame_id": "04869",
+      "target_voxels": 6528,
+      "parent_sites": 2677,
+      "all_children": 21416
+    },
+    {
+      "frame_id": "04870",
+      "target_voxels": 6627,
+      "parent_sites": 2721,
+      "all_children": 21768
+    },
+    {
+      "frame_id": "04871",
+      "target_voxels": 6533,
+      "parent_sites": 2670,
+      "all_children": 21360
+    },
+    {
+      "frame_id": "04872",
+      "target_voxels": 6529,
+      "parent_sites": 2653,
+      "all_children": 21224
+    },
+    {
+      "frame_id": "04873",
+      "target_voxels": 6583,
+      "parent_sites": 2688,
+      "all_children": 21504
+    },
+    {
+      "frame_id": "04874",
+      "target_voxels": 6545,
+      "parent_sites": 2644,
+      "all_children": 21152
+    },
+    {
+      "frame_id": "04875",
+      "target_voxels": 6500,
+      "parent_sites": 2605,
+      "all_children": 20840
+    },
+    {
+      "frame_id": "04876",
+      "target_voxels": 6488,
+      "parent_sites": 2605,
+      "all_children": 20840
+    },
+    {
+      "frame_id": "04877",
+      "target_voxels": 6401,
+      "parent_sites": 2586,
+      "all_children": 20688
+    },
+    {
+      "frame_id": "04878",
+      "target_voxels": 6385,
+      "parent_sites": 2574,
+      "all_children": 20592
+    },
+    {
+      "frame_id": "04879",
+      "target_voxels": 6252,
+      "parent_sites": 2553,
+      "all_children": 20424
+    },
+    {
+      "frame_id": "04880",
+      "target_voxels": 6212,
+      "parent_sites": 2503,
+      "all_children": 20024
+    },
+    {
+      "frame_id": "04881",
+      "target_voxels": 6032,
+      "parent_sites": 2463,
+      "all_children": 19704
+    },
+    {
+      "frame_id": "04882",
+      "target_voxels": 6118,
+      "parent_sites": 2468,
+      "all_children": 19744
+    },
+    {
+      "frame_id": "04883",
+      "target_voxels": 6015,
+      "parent_sites": 2423,
+      "all_children": 19384
+    },
+    {
+      "frame_id": "04884",
+      "target_voxels": 5910,
+      "parent_sites": 2392,
+      "all_children": 19136
+    },
+    {
+      "frame_id": "04885",
+      "target_voxels": 6067,
+      "parent_sites": 2408,
+      "all_children": 19264
+    },
+    {
+      "frame_id": "04886",
+      "target_voxels": 6020,
+      "parent_sites": 2393,
+      "all_children": 19144
+    },
+    {
+      "frame_id": "04887",
+      "target_voxels": 5815,
+      "parent_sites": 2323,
+      "all_children": 18584
+    },
+    {
+      "frame_id": "04888",
+      "target_voxels": 5874,
+      "parent_sites": 2355,
+      "all_children": 18840
+    },
+    {
+      "frame_id": "04889",
+      "target_voxels": 5735,
+      "parent_sites": 2318,
+      "all_children": 18544
+    },
+    {
+      "frame_id": "04890",
+      "target_voxels": 5686,
+      "parent_sites": 2311,
+      "all_children": 18488
+    },
+    {
+      "frame_id": "04891",
+      "target_voxels": 5651,
+      "parent_sites": 2300,
+      "all_children": 18400
+    },
+    {
+      "frame_id": "04892",
+      "target_voxels": 5664,
+      "parent_sites": 2267,
+      "all_children": 18136
+    },
+    {
+      "frame_id": "04893",
+      "target_voxels": 5611,
+      "parent_sites": 2286,
+      "all_children": 18288
+    },
+    {
+      "frame_id": "04894",
+      "target_voxels": 5600,
+      "parent_sites": 2302,
+      "all_children": 18416
+    },
+    {
+      "frame_id": "04895",
+      "target_voxels": 5558,
+      "parent_sites": 2299,
+      "all_children": 18392
+    },
+    {
+      "frame_id": "04896",
+      "target_voxels": 5551,
+      "parent_sites": 2304,
+      "all_children": 18432
+    },
+    {
+      "frame_id": "04897",
+      "target_voxels": 5622,
+      "parent_sites": 2310,
+      "all_children": 18480
+    },
+    {
+      "frame_id": "04898",
+      "target_voxels": 5492,
+      "parent_sites": 2277,
+      "all_children": 18216
+    },
+    {
+      "frame_id": "04899",
+      "target_voxels": 5403,
+      "parent_sites": 2240,
+      "all_children": 17920
+    },
+    {
+      "frame_id": "04900",
+      "target_voxels": 5681,
+      "parent_sites": 2295,
+      "all_children": 18360
+    },
+    {
+      "frame_id": "04901",
+      "target_voxels": 5688,
+      "parent_sites": 2296,
+      "all_children": 18368
+    },
+    {
+      "frame_id": "04902",
+      "target_voxels": 5559,
+      "parent_sites": 2284,
+      "all_children": 18272
+    },
+    {
+      "frame_id": "04903",
+      "target_voxels": 5668,
+      "parent_sites": 2375,
+      "all_children": 19000
+    },
+    {
+      "frame_id": "04904",
+      "target_voxels": 5575,
+      "parent_sites": 2357,
+      "all_children": 18856
+    },
+    {
+      "frame_id": "04905",
+      "target_voxels": 5496,
+      "parent_sites": 2327,
+      "all_children": 18616
+    },
+    {
+      "frame_id": "04906",
+      "target_voxels": 5643,
+      "parent_sites": 2365,
+      "all_children": 18920
+    },
+    {
+      "frame_id": "04907",
+      "target_voxels": 5551,
+      "parent_sites": 2338,
+      "all_children": 18704
+    },
+    {
+      "frame_id": "04908",
+      "target_voxels": 5502,
+      "parent_sites": 2322,
+      "all_children": 18576
+    },
+    {
+      "frame_id": "04909",
+      "target_voxels": 5607,
+      "parent_sites": 2358,
+      "all_children": 18864
+    },
+    {
+      "frame_id": "04910",
+      "target_voxels": 5611,
+      "parent_sites": 2378,
+      "all_children": 19024
+    },
+    {
+      "frame_id": "04911",
+      "target_voxels": 5649,
+      "parent_sites": 2346,
+      "all_children": 18768
+    },
+    {
+      "frame_id": "04912",
+      "target_voxels": 5583,
+      "parent_sites": 2316,
+      "all_children": 18528
+    },
+    {
+      "frame_id": "04913",
+      "target_voxels": 5611,
+      "parent_sites": 2331,
+      "all_children": 18648
+    },
+    {
+      "frame_id": "04914",
+      "target_voxels": 5543,
+      "parent_sites": 2364,
+      "all_children": 18912
+    },
+    {
+      "frame_id": "04915",
+      "target_voxels": 5517,
+      "parent_sites": 2344,
+      "all_children": 18752
+    },
+    {
+      "frame_id": "04916",
+      "target_voxels": 5372,
+      "parent_sites": 2215,
+      "all_children": 17720
+    },
+    {
+      "frame_id": "04917",
+      "target_voxels": 5074,
+      "parent_sites": 2052,
+      "all_children": 16416
+    },
+    {
+      "frame_id": "04918",
+      "target_voxels": 5092,
+      "parent_sites": 2078,
+      "all_children": 16624
+    },
+    {
+      "frame_id": "04919",
+      "target_voxels": 5291,
+      "parent_sites": 2165,
+      "all_children": 17320
+    },
+    {
+      "frame_id": "04920",
+      "target_voxels": 5317,
+      "parent_sites": 2228,
+      "all_children": 17824
+    },
+    {
+      "frame_id": "04921",
+      "target_voxels": 5229,
+      "parent_sites": 2221,
+      "all_children": 17768
+    },
+    {
+      "frame_id": "04922",
+      "target_voxels": 5214,
+      "parent_sites": 2220,
+      "all_children": 17760
+    },
+    {
+      "frame_id": "04923",
+      "target_voxels": 5410,
+      "parent_sites": 2220,
+      "all_children": 17760
+    },
+    {
+      "frame_id": "04924",
+      "target_voxels": 5538,
+      "parent_sites": 2282,
+      "all_children": 18256
+    },
+    {
+      "frame_id": "04925",
+      "target_voxels": 5501,
+      "parent_sites": 2253,
+      "all_children": 18024
+    },
+    {
+      "frame_id": "04926",
+      "target_voxels": 5647,
+      "parent_sites": 2308,
+      "all_children": 18464
+    },
+    {
+      "frame_id": "04927",
+      "target_voxels": 5690,
+      "parent_sites": 2314,
+      "all_children": 18512
+    },
+    {
+      "frame_id": "04928",
+      "target_voxels": 5819,
+      "parent_sites": 2393,
+      "all_children": 19144
+    },
+    {
+      "frame_id": "04929",
+      "target_voxels": 5775,
+      "parent_sites": 2415,
+      "all_children": 19320
+    },
+    {
+      "frame_id": "04930",
+      "target_voxels": 5750,
+      "parent_sites": 2401,
+      "all_children": 19208
+    },
+    {
+      "frame_id": "04931",
+      "target_voxels": 5649,
+      "parent_sites": 2380,
+      "all_children": 19040
+    },
+    {
+      "frame_id": "04932",
+      "target_voxels": 5693,
+      "parent_sites": 2383,
+      "all_children": 19064
+    },
+    {
+      "frame_id": "04933",
+      "target_voxels": 5592,
+      "parent_sites": 2360,
+      "all_children": 18880
+    },
+    {
+      "frame_id": "04934",
+      "target_voxels": 5558,
+      "parent_sites": 2330,
+      "all_children": 18640
+    },
+    {
+      "frame_id": "04935",
+      "target_voxels": 5672,
+      "parent_sites": 2344,
+      "all_children": 18752
+    },
+    {
+      "frame_id": "04936",
+      "target_voxels": 5487,
+      "parent_sites": 2293,
+      "all_children": 18344
+    },
+    {
+      "frame_id": "04937",
+      "target_voxels": 5446,
+      "parent_sites": 2313,
+      "all_children": 18504
+    },
+    {
+      "frame_id": "04938",
+      "target_voxels": 5596,
+      "parent_sites": 2366,
+      "all_children": 18928
+    },
+    {
+      "frame_id": "04939",
+      "target_voxels": 5510,
+      "parent_sites": 2325,
+      "all_children": 18600
+    },
+    {
+      "frame_id": "04940",
+      "target_voxels": 5614,
+      "parent_sites": 2339,
+      "all_children": 18712
+    },
+    {
+      "frame_id": "04941",
+      "target_voxels": 5546,
+      "parent_sites": 2307,
+      "all_children": 18456
+    },
+    {
+      "frame_id": "04942",
+      "target_voxels": 5449,
+      "parent_sites": 2292,
+      "all_children": 18336
+    },
+    {
+      "frame_id": "04943",
+      "target_voxels": 5414,
+      "parent_sites": 2276,
+      "all_children": 18208
+    },
+    {
+      "frame_id": "04944",
+      "target_voxels": 5374,
+      "parent_sites": 2249,
+      "all_children": 17992
+    },
+    {
+      "frame_id": "04945",
+      "target_voxels": 5340,
+      "parent_sites": 2255,
+      "all_children": 18040
+    },
+    {
+      "frame_id": "04946",
+      "target_voxels": 5433,
+      "parent_sites": 2286,
+      "all_children": 18288
+    },
+    {
+      "frame_id": "04947",
+      "target_voxels": 5499,
+      "parent_sites": 2299,
+      "all_children": 18392
+    },
+    {
+      "frame_id": "04948",
+      "target_voxels": 5400,
+      "parent_sites": 2267,
+      "all_children": 18136
+    },
+    {
+      "frame_id": "04949",
+      "target_voxels": 5441,
+      "parent_sites": 2287,
+      "all_children": 18296
+    },
+    {
+      "frame_id": "04950",
+      "target_voxels": 5607,
+      "parent_sites": 2309,
+      "all_children": 18472
+    },
+    {
+      "frame_id": "04951",
+      "target_voxels": 5563,
+      "parent_sites": 2336,
+      "all_children": 18688
+    },
+    {
+      "frame_id": "04952",
+      "target_voxels": 5601,
+      "parent_sites": 2359,
+      "all_children": 18872
+    },
+    {
+      "frame_id": "04953",
+      "target_voxels": 5607,
+      "parent_sites": 2330,
+      "all_children": 18640
+    },
+    {
+      "frame_id": "04954",
+      "target_voxels": 5608,
+      "parent_sites": 2356,
+      "all_children": 18848
+    },
+    {
+      "frame_id": "04955",
+      "target_voxels": 5620,
+      "parent_sites": 2366,
+      "all_children": 18928
+    },
+    {
+      "frame_id": "04956",
+      "target_voxels": 5582,
+      "parent_sites": 2321,
+      "all_children": 18568
+    },
+    {
+      "frame_id": "04957",
+      "target_voxels": 5505,
+      "parent_sites": 2316,
+      "all_children": 18528
+    },
+    {
+      "frame_id": "04958",
+      "target_voxels": 5593,
+      "parent_sites": 2300,
+      "all_children": 18400
+    },
+    {
+      "frame_id": "04959",
+      "target_voxels": 5457,
+      "parent_sites": 2212,
+      "all_children": 17696
+    },
+    {
+      "frame_id": "04960",
+      "target_voxels": 5466,
+      "parent_sites": 2254,
+      "all_children": 18032
+    },
+    {
+      "frame_id": "04961",
+      "target_voxels": 5445,
+      "parent_sites": 2269,
+      "all_children": 18152
+    },
+    {
+      "frame_id": "04962",
+      "target_voxels": 5369,
+      "parent_sites": 2201,
+      "all_children": 17608
+    },
+    {
+      "frame_id": "04963",
+      "target_voxels": 5352,
+      "parent_sites": 2230,
+      "all_children": 17840
+    },
+    {
+      "frame_id": "04964",
+      "target_voxels": 5366,
+      "parent_sites": 2216,
+      "all_children": 17728
+    },
+    {
+      "frame_id": "04965",
+      "target_voxels": 5402,
+      "parent_sites": 2242,
+      "all_children": 17936
+    },
+    {
+      "frame_id": "04966",
+      "target_voxels": 5351,
+      "parent_sites": 2253,
+      "all_children": 18024
+    },
+    {
+      "frame_id": "04967",
+      "target_voxels": 5272,
+      "parent_sites": 2225,
+      "all_children": 17800
+    },
+    {
+      "frame_id": "04968",
+      "target_voxels": 5255,
+      "parent_sites": 2239,
+      "all_children": 17912
+    },
+    {
+      "frame_id": "04969",
+      "target_voxels": 5119,
+      "parent_sites": 2192,
+      "all_children": 17536
+    },
+    {
+      "frame_id": "04970",
+      "target_voxels": 5118,
+      "parent_sites": 2200,
+      "all_children": 17600
+    },
+    {
+      "frame_id": "04971",
+      "target_voxels": 5142,
+      "parent_sites": 2175,
+      "all_children": 17400
+    },
+    {
+      "frame_id": "04972",
+      "target_voxels": 5108,
+      "parent_sites": 2157,
+      "all_children": 17256
+    },
+    {
+      "frame_id": "04973",
+      "target_voxels": 5193,
+      "parent_sites": 2194,
+      "all_children": 17552
+    },
+    {
+      "frame_id": "04974",
+      "target_voxels": 5209,
+      "parent_sites": 2192,
+      "all_children": 17536
+    },
+    {
+      "frame_id": "04975",
+      "target_voxels": 5230,
+      "parent_sites": 2202,
+      "all_children": 17616
+    },
+    {
+      "frame_id": "04976",
+      "target_voxels": 5226,
+      "parent_sites": 2209,
+      "all_children": 17672
+    },
+    {
+      "frame_id": "04977",
+      "target_voxels": 5226,
+      "parent_sites": 2207,
+      "all_children": 17656
+    },
+    {
+      "frame_id": "04978",
+      "target_voxels": 5222,
+      "parent_sites": 2199,
+      "all_children": 17592
+    },
+    {
+      "frame_id": "04979",
+      "target_voxels": 5263,
+      "parent_sites": 2209,
+      "all_children": 17672
+    },
+    {
+      "frame_id": "04980",
+      "target_voxels": 5196,
+      "parent_sites": 2188,
+      "all_children": 17504
+    },
+    {
+      "frame_id": "04981",
+      "target_voxels": 5296,
+      "parent_sites": 2236,
+      "all_children": 17888
+    },
+    {
+      "frame_id": "04982",
+      "target_voxels": 5281,
+      "parent_sites": 2205,
+      "all_children": 17640
+    },
+    {
+      "frame_id": "04983",
+      "target_voxels": 5359,
+      "parent_sites": 2191,
+      "all_children": 17528
+    },
+    {
+      "frame_id": "04984",
+      "target_voxels": 5426,
+      "parent_sites": 2232,
+      "all_children": 17856
+    },
+    {
+      "frame_id": "04985",
+      "target_voxels": 5382,
+      "parent_sites": 2226,
+      "all_children": 17808
+    },
+    {
+      "frame_id": "04986",
+      "target_voxels": 5304,
+      "parent_sites": 2196,
+      "all_children": 17568
+    },
+    {
+      "frame_id": "04987",
+      "target_voxels": 5457,
+      "parent_sites": 2257,
+      "all_children": 18056
+    },
+    {
+      "frame_id": "04988",
+      "target_voxels": 5454,
+      "parent_sites": 2284,
+      "all_children": 18272
+    },
+    {
+      "frame_id": "04989",
+      "target_voxels": 5413,
+      "parent_sites": 2235,
+      "all_children": 17880
+    },
+    {
+      "frame_id": "04990",
+      "target_voxels": 5424,
+      "parent_sites": 2252,
+      "all_children": 18016
+    },
+    {
+      "frame_id": "04991",
+      "target_voxels": 5415,
+      "parent_sites": 2238,
+      "all_children": 17904
+    },
+    {
+      "frame_id": "04992",
+      "target_voxels": 5494,
+      "parent_sites": 2248,
+      "all_children": 17984
+    },
+    {
+      "frame_id": "04993",
+      "target_voxels": 5435,
+      "parent_sites": 2258,
+      "all_children": 18064
+    },
+    {
+      "frame_id": "04994",
+      "target_voxels": 5401,
+      "parent_sites": 2255,
+      "all_children": 18040
+    },
+    {
+      "frame_id": "04995",
+      "target_voxels": 5359,
+      "parent_sites": 2225,
+      "all_children": 17800
+    },
+    {
+      "frame_id": "04996",
+      "target_voxels": 5365,
+      "parent_sites": 2257,
+      "all_children": 18056
+    },
+    {
+      "frame_id": "04997",
+      "target_voxels": 5395,
+      "parent_sites": 2271,
+      "all_children": 18168
+    },
+    {
+      "frame_id": "04998",
+      "target_voxels": 5448,
+      "parent_sites": 2247,
+      "all_children": 17976
+    },
+    {
+      "frame_id": "04999",
+      "target_voxels": 5432,
+      "parent_sites": 2263,
+      "all_children": 18104
+    },
+    {
+      "frame_id": "05000",
+      "target_voxels": 5440,
+      "parent_sites": 2268,
+      "all_children": 18144
+    },
+    {
+      "frame_id": "05001",
+      "target_voxels": 5451,
+      "parent_sites": 2232,
+      "all_children": 17856
+    },
+    {
+      "frame_id": "05002",
+      "target_voxels": 5478,
+      "parent_sites": 2270,
+      "all_children": 18160
+    },
+    {
+      "frame_id": "05003",
+      "target_voxels": 5430,
+      "parent_sites": 2281,
+      "all_children": 18248
+    },
+    {
+      "frame_id": "05004",
+      "target_voxels": 5437,
+      "parent_sites": 2270,
+      "all_children": 18160
+    },
+    {
+      "frame_id": "05005",
+      "target_voxels": 5382,
+      "parent_sites": 2276,
+      "all_children": 18208
+    },
+    {
+      "frame_id": "05006",
+      "target_voxels": 5371,
+      "parent_sites": 2252,
+      "all_children": 18016
+    },
+    {
+      "frame_id": "05007",
+      "target_voxels": 5384,
+      "parent_sites": 2254,
+      "all_children": 18032
+    },
+    {
+      "frame_id": "05008",
+      "target_voxels": 5358,
+      "parent_sites": 2202,
+      "all_children": 17616
+    },
+    {
+      "frame_id": "05009",
+      "target_voxels": 5435,
+      "parent_sites": 2244,
+      "all_children": 17952
+    },
+    {
+      "frame_id": "05010",
+      "target_voxels": 5528,
+      "parent_sites": 2286,
+      "all_children": 18288
+    },
+    {
+      "frame_id": "05011",
+      "target_voxels": 5351,
+      "parent_sites": 2226,
+      "all_children": 17808
+    },
+    {
+      "frame_id": "05012",
+      "target_voxels": 5484,
+      "parent_sites": 2266,
+      "all_children": 18128
+    },
+    {
+      "frame_id": "05013",
+      "target_voxels": 5416,
+      "parent_sites": 2270,
+      "all_children": 18160
+    },
+    {
+      "frame_id": "05014",
+      "target_voxels": 5484,
+      "parent_sites": 2256,
+      "all_children": 18048
+    },
+    {
+      "frame_id": "05015",
+      "target_voxels": 5438,
+      "parent_sites": 2259,
+      "all_children": 18072
+    },
+    {
+      "frame_id": "05016",
+      "target_voxels": 5462,
+      "parent_sites": 2215,
+      "all_children": 17720
+    },
+    {
+      "frame_id": "05017",
+      "target_voxels": 5336,
+      "parent_sites": 2204,
+      "all_children": 17632
+    },
+    {
+      "frame_id": "05018",
+      "target_voxels": 5452,
+      "parent_sites": 2256,
+      "all_children": 18048
+    },
+    {
+      "frame_id": "05019",
+      "target_voxels": 5381,
+      "parent_sites": 2251,
+      "all_children": 18008
+    },
+    {
+      "frame_id": "05020",
+      "target_voxels": 5398,
+      "parent_sites": 2272,
+      "all_children": 18176
+    },
+    {
+      "frame_id": "05021",
+      "target_voxels": 5442,
+      "parent_sites": 2311,
+      "all_children": 18488
+    },
+    {
+      "frame_id": "05022",
+      "target_voxels": 5482,
+      "parent_sites": 2283,
+      "all_children": 18264
+    },
+    {
+      "frame_id": "05023",
+      "target_voxels": 5387,
+      "parent_sites": 2287,
+      "all_children": 18296
+    },
+    {
+      "frame_id": "05024",
+      "target_voxels": 5404,
+      "parent_sites": 2325,
+      "all_children": 18600
+    },
+    {
+      "frame_id": "05025",
+      "target_voxels": 5370,
+      "parent_sites": 2291,
+      "all_children": 18328
+    },
+    {
+      "frame_id": "05026",
+      "target_voxels": 5383,
+      "parent_sites": 2332,
+      "all_children": 18656
+    },
+    {
+      "frame_id": "05027",
+      "target_voxels": 5373,
+      "parent_sites": 2307,
+      "all_children": 18456
+    },
+    {
+      "frame_id": "05028",
+      "target_voxels": 5295,
+      "parent_sites": 2283,
+      "all_children": 18264
+    },
+    {
+      "frame_id": "05029",
+      "target_voxels": 5277,
+      "parent_sites": 2284,
+      "all_children": 18272
+    },
+    {
+      "frame_id": "05030",
+      "target_voxels": 5250,
+      "parent_sites": 2273,
+      "all_children": 18184
+    },
+    {
+      "frame_id": "05031",
+      "target_voxels": 5166,
+      "parent_sites": 2209,
+      "all_children": 17672
+    },
+    {
+      "frame_id": "05032",
+      "target_voxels": 5188,
+      "parent_sites": 2222,
+      "all_children": 17776
+    },
+    {
+      "frame_id": "05033",
+      "target_voxels": 5161,
+      "parent_sites": 2240,
+      "all_children": 17920
+    },
+    {
+      "frame_id": "05034",
+      "target_voxels": 5157,
+      "parent_sites": 2256,
+      "all_children": 18048
+    },
+    {
+      "frame_id": "05035",
+      "target_voxels": 5152,
+      "parent_sites": 2257,
+      "all_children": 18056
+    },
+    {
+      "frame_id": "05036",
+      "target_voxels": 5156,
+      "parent_sites": 2296,
+      "all_children": 18368
+    },
+    {
+      "frame_id": "05037",
+      "target_voxels": 5156,
+      "parent_sites": 2261,
+      "all_children": 18088
+    },
+    {
+      "frame_id": "05038",
+      "target_voxels": 5132,
+      "parent_sites": 2289,
+      "all_children": 18312
+    },
+    {
+      "frame_id": "05039",
+      "target_voxels": 5139,
+      "parent_sites": 2269,
+      "all_children": 18152
+    },
+    {
+      "frame_id": "05040",
+      "target_voxels": 4980,
+      "parent_sites": 2245,
+      "all_children": 17960
+    },
+    {
+      "frame_id": "05041",
+      "target_voxels": 5057,
+      "parent_sites": 2263,
+      "all_children": 18104
+    },
+    {
+      "frame_id": "05042",
+      "target_voxels": 5109,
+      "parent_sites": 2297,
+      "all_children": 18376
+    },
+    {
+      "frame_id": "05043",
+      "target_voxels": 5075,
+      "parent_sites": 2299,
+      "all_children": 18392
+    },
+    {
+      "frame_id": "05044",
+      "target_voxels": 5152,
+      "parent_sites": 2304,
+      "all_children": 18432
+    },
+    {
+      "frame_id": "05045",
+      "target_voxels": 5129,
+      "parent_sites": 2258,
+      "all_children": 18064
+    },
+    {
+      "frame_id": "05046",
+      "target_voxels": 5042,
+      "parent_sites": 2202,
+      "all_children": 17616
+    },
+    {
+      "frame_id": "05047",
+      "target_voxels": 5136,
+      "parent_sites": 2255,
+      "all_children": 18040
+    },
+    {
+      "frame_id": "05048",
+      "target_voxels": 5206,
+      "parent_sites": 2278,
+      "all_children": 18224
+    },
+    {
+      "frame_id": "05049",
+      "target_voxels": 5257,
+      "parent_sites": 2325,
+      "all_children": 18600
+    },
+    {
+      "frame_id": "05050",
+      "target_voxels": 5217,
+      "parent_sites": 2310,
+      "all_children": 18480
+    },
+    {
+      "frame_id": "05051",
+      "target_voxels": 5242,
+      "parent_sites": 2316,
+      "all_children": 18528
+    },
+    {
+      "frame_id": "05052",
+      "target_voxels": 5210,
+      "parent_sites": 2261,
+      "all_children": 18088
+    },
+    {
+      "frame_id": "05053",
+      "target_voxels": 5144,
+      "parent_sites": 2228,
+      "all_children": 17824
+    },
+    {
+      "frame_id": "05054",
+      "target_voxels": 5051,
+      "parent_sites": 2201,
+      "all_children": 17608
+    },
+    {
+      "frame_id": "05055",
+      "target_voxels": 5078,
+      "parent_sites": 2189,
+      "all_children": 17512
+    },
+    {
+      "frame_id": "05056",
+      "target_voxels": 4939,
+      "parent_sites": 2129,
+      "all_children": 17032
+    },
+    {
+      "frame_id": "05057",
+      "target_voxels": 5034,
+      "parent_sites": 2156,
+      "all_children": 17248
+    },
+    {
+      "frame_id": "05058",
+      "target_voxels": 4970,
+      "parent_sites": 2110,
+      "all_children": 16880
+    },
+    {
+      "frame_id": "05059",
+      "target_voxels": 4903,
+      "parent_sites": 2095,
+      "all_children": 16760
+    },
+    {
+      "frame_id": "05060",
+      "target_voxels": 4726,
+      "parent_sites": 2040,
+      "all_children": 16320
+    },
+    {
+      "frame_id": "05061",
+      "target_voxels": 4609,
+      "parent_sites": 1980,
+      "all_children": 15840
+    },
+    {
+      "frame_id": "05062",
+      "target_voxels": 4522,
+      "parent_sites": 1965,
+      "all_children": 15720
+    },
+    {
+      "frame_id": "05063",
+      "target_voxels": 4377,
+      "parent_sites": 1858,
+      "all_children": 14864
+    },
+    {
+      "frame_id": "05064",
+      "target_voxels": 4150,
+      "parent_sites": 1740,
+      "all_children": 13920
+    },
+    {
+      "frame_id": "05065",
+      "target_voxels": 4109,
+      "parent_sites": 1679,
+      "all_children": 13432
+    },
+    {
+      "frame_id": "05066",
+      "target_voxels": 3844,
+      "parent_sites": 1614,
+      "all_children": 12912
+    },
+    {
+      "frame_id": "05067",
+      "target_voxels": 3936,
+      "parent_sites": 1662,
+      "all_children": 13296
+    },
+    {
+      "frame_id": "05068",
+      "target_voxels": 3991,
+      "parent_sites": 1679,
+      "all_children": 13432
+    },
+    {
+      "frame_id": "05069",
+      "target_voxels": 4188,
+      "parent_sites": 1786,
+      "all_children": 14288
+    },
+    {
+      "frame_id": "05070",
+      "target_voxels": 4240,
+      "parent_sites": 1808,
+      "all_children": 14464
+    },
+    {
+      "frame_id": "05071",
+      "target_voxels": 4372,
+      "parent_sites": 1914,
+      "all_children": 15312
+    },
+    {
+      "frame_id": "05072",
+      "target_voxels": 4383,
+      "parent_sites": 1888,
+      "all_children": 15104
+    },
+    {
+      "frame_id": "05073",
+      "target_voxels": 4365,
+      "parent_sites": 1875,
+      "all_children": 15000
+    },
+    {
+      "frame_id": "05074",
+      "target_voxels": 4187,
+      "parent_sites": 1804,
+      "all_children": 14432
+    },
+    {
+      "frame_id": "05075",
+      "target_voxels": 4247,
+      "parent_sites": 1823,
+      "all_children": 14584
+    },
+    {
+      "frame_id": "05076",
+      "target_voxels": 4176,
+      "parent_sites": 1788,
+      "all_children": 14304
+    },
+    {
+      "frame_id": "05077",
+      "target_voxels": 4076,
+      "parent_sites": 1727,
+      "all_children": 13816
+    },
+    {
+      "frame_id": "05078",
+      "target_voxels": 4022,
+      "parent_sites": 1694,
+      "all_children": 13552
+    },
+    {
+      "frame_id": "05079",
+      "target_voxels": 3962,
+      "parent_sites": 1672,
+      "all_children": 13376
+    },
+    {
+      "frame_id": "05080",
+      "target_voxels": 3895,
+      "parent_sites": 1656,
+      "all_children": 13248
+    },
+    {
+      "frame_id": "05081",
+      "target_voxels": 3863,
+      "parent_sites": 1608,
+      "all_children": 12864
+    },
+    {
+      "frame_id": "05082",
+      "target_voxels": 3785,
+      "parent_sites": 1582,
+      "all_children": 12656
+    },
+    {
+      "frame_id": "05083",
+      "target_voxels": 3588,
+      "parent_sites": 1472,
+      "all_children": 11776
+    },
+    {
+      "frame_id": "05084",
+      "target_voxels": 3562,
+      "parent_sites": 1451,
+      "all_children": 11608
+    },
+    {
+      "frame_id": "05085",
+      "target_voxels": 3526,
+      "parent_sites": 1438,
+      "all_children": 11504
+    },
+    {
+      "frame_id": "08198",
+      "target_voxels": 5086,
+      "parent_sites": 1938,
+      "all_children": 15504
+    },
+    {
+      "frame_id": "08199",
+      "target_voxels": 5057,
+      "parent_sites": 1943,
+      "all_children": 15544
+    },
+    {
+      "frame_id": "08200",
+      "target_voxels": 4985,
+      "parent_sites": 1915,
+      "all_children": 15320
+    },
+    {
+      "frame_id": "08201",
+      "target_voxels": 5047,
+      "parent_sites": 1924,
+      "all_children": 15392
+    },
+    {
+      "frame_id": "08202",
+      "target_voxels": 4980,
+      "parent_sites": 1917,
+      "all_children": 15336
+    },
+    {
+      "frame_id": "08203",
+      "target_voxels": 4935,
+      "parent_sites": 1916,
+      "all_children": 15328
+    },
+    {
+      "frame_id": "08204",
+      "target_voxels": 4950,
+      "parent_sites": 1924,
+      "all_children": 15392
+    },
+    {
+      "frame_id": "08205",
+      "target_voxels": 5030,
+      "parent_sites": 1952,
+      "all_children": 15616
+    },
+    {
+      "frame_id": "08206",
+      "target_voxels": 5001,
+      "parent_sites": 1924,
+      "all_children": 15392
+    },
+    {
+      "frame_id": "08207",
+      "target_voxels": 5014,
+      "parent_sites": 1938,
+      "all_children": 15504
+    },
+    {
+      "frame_id": "08208",
+      "target_voxels": 5025,
+      "parent_sites": 1939,
+      "all_children": 15512
+    },
+    {
+      "frame_id": "08209",
+      "target_voxels": 5061,
+      "parent_sites": 1961,
+      "all_children": 15688
+    },
+    {
+      "frame_id": "08210",
+      "target_voxels": 5057,
+      "parent_sites": 1944,
+      "all_children": 15552
+    },
+    {
+      "frame_id": "08211",
+      "target_voxels": 5068,
+      "parent_sites": 1936,
+      "all_children": 15488
+    },
+    {
+      "frame_id": "08212",
+      "target_voxels": 5060,
+      "parent_sites": 1949,
+      "all_children": 15592
+    },
+    {
+      "frame_id": "08213",
+      "target_voxels": 5021,
+      "parent_sites": 1928,
+      "all_children": 15424
+    },
+    {
+      "frame_id": "08214",
+      "target_voxels": 5033,
+      "parent_sites": 1920,
+      "all_children": 15360
+    },
+    {
+      "frame_id": "08215",
+      "target_voxels": 5054,
+      "parent_sites": 1938,
+      "all_children": 15504
+    },
+    {
+      "frame_id": "08216",
+      "target_voxels": 5033,
+      "parent_sites": 1931,
+      "all_children": 15448
+    },
+    {
+      "frame_id": "08217",
+      "target_voxels": 5016,
+      "parent_sites": 1931,
+      "all_children": 15448
+    },
+    {
+      "frame_id": "08218",
+      "target_voxels": 5060,
+      "parent_sites": 1943,
+      "all_children": 15544
+    },
+    {
+      "frame_id": "08219",
+      "target_voxels": 5038,
+      "parent_sites": 1936,
+      "all_children": 15488
+    },
+    {
+      "frame_id": "08220",
+      "target_voxels": 5026,
+      "parent_sites": 1911,
+      "all_children": 15288
+    },
+    {
+      "frame_id": "08221",
+      "target_voxels": 5012,
+      "parent_sites": 1912,
+      "all_children": 15296
+    },
+    {
+      "frame_id": "08222",
+      "target_voxels": 5008,
+      "parent_sites": 1908,
+      "all_children": 15264
+    },
+    {
+      "frame_id": "08223",
+      "target_voxels": 5013,
+      "parent_sites": 1919,
+      "all_children": 15352
+    },
+    {
+      "frame_id": "08224",
+      "target_voxels": 5032,
+      "parent_sites": 1935,
+      "all_children": 15480
+    },
+    {
+      "frame_id": "08225",
+      "target_voxels": 5045,
+      "parent_sites": 1932,
+      "all_children": 15456
+    },
+    {
+      "frame_id": "08226",
+      "target_voxels": 5049,
+      "parent_sites": 1923,
+      "all_children": 15384
+    },
+    {
+      "frame_id": "08227",
+      "target_voxels": 5031,
+      "parent_sites": 1913,
+      "all_children": 15304
+    },
+    {
+      "frame_id": "08228",
+      "target_voxels": 5026,
+      "parent_sites": 1924,
+      "all_children": 15392
+    },
+    {
+      "frame_id": "08229",
+      "target_voxels": 5025,
+      "parent_sites": 1956,
+      "all_children": 15648
+    },
+    {
+      "frame_id": "08230",
+      "target_voxels": 5039,
+      "parent_sites": 1947,
+      "all_children": 15576
+    },
+    {
+      "frame_id": "08231",
+      "target_voxels": 4997,
+      "parent_sites": 1920,
+      "all_children": 15360
+    },
+    {
+      "frame_id": "08232",
+      "target_voxels": 5021,
+      "parent_sites": 1931,
+      "all_children": 15448
+    },
+    {
+      "frame_id": "08233",
+      "target_voxels": 4988,
+      "parent_sites": 1944,
+      "all_children": 15552
+    },
+    {
+      "frame_id": "08234",
+      "target_voxels": 4972,
+      "parent_sites": 1916,
+      "all_children": 15328
+    },
+    {
+      "frame_id": "08235",
+      "target_voxels": 4996,
+      "parent_sites": 1922,
+      "all_children": 15376
+    },
+    {
+      "frame_id": "08236",
+      "target_voxels": 5047,
+      "parent_sites": 1944,
+      "all_children": 15552
+    },
+    {
+      "frame_id": "08237",
+      "target_voxels": 5024,
+      "parent_sites": 1903,
+      "all_children": 15224
+    },
+    {
+      "frame_id": "08238",
+      "target_voxels": 5035,
+      "parent_sites": 1918,
+      "all_children": 15344
+    },
+    {
+      "frame_id": "08239",
+      "target_voxels": 5043,
+      "parent_sites": 1914,
+      "all_children": 15312
+    },
+    {
+      "frame_id": "08240",
+      "target_voxels": 5032,
+      "parent_sites": 1910,
+      "all_children": 15280
+    },
+    {
+      "frame_id": "08241",
+      "target_voxels": 4999,
+      "parent_sites": 1902,
+      "all_children": 15216
+    },
+    {
+      "frame_id": "08242",
+      "target_voxels": 4976,
+      "parent_sites": 1898,
+      "all_children": 15184
+    },
+    {
+      "frame_id": "08243",
+      "target_voxels": 5008,
+      "parent_sites": 1940,
+      "all_children": 15520
+    },
+    {
+      "frame_id": "08244",
+      "target_voxels": 4951,
+      "parent_sites": 1911,
+      "all_children": 15288
+    },
+    {
+      "frame_id": "08245",
+      "target_voxels": 4974,
+      "parent_sites": 1895,
+      "all_children": 15160
+    },
+    {
+      "frame_id": "08246",
+      "target_voxels": 4903,
+      "parent_sites": 1902,
+      "all_children": 15216
+    },
+    {
+      "frame_id": "08247",
+      "target_voxels": 4912,
+      "parent_sites": 1913,
+      "all_children": 15304
+    },
+    {
+      "frame_id": "08248",
+      "target_voxels": 4917,
+      "parent_sites": 1882,
+      "all_children": 15056
+    },
+    {
+      "frame_id": "08249",
+      "target_voxels": 4926,
+      "parent_sites": 1878,
+      "all_children": 15024
+    },
+    {
+      "frame_id": "08250",
+      "target_voxels": 4870,
+      "parent_sites": 1897,
+      "all_children": 15176
+    },
+    {
+      "frame_id": "08251",
+      "target_voxels": 4827,
+      "parent_sites": 1859,
+      "all_children": 14872
+    },
+    {
+      "frame_id": "08252",
+      "target_voxels": 4786,
+      "parent_sites": 1863,
+      "all_children": 14904
+    },
+    {
+      "frame_id": "08253",
+      "target_voxels": 4823,
+      "parent_sites": 1887,
+      "all_children": 15096
+    },
+    {
+      "frame_id": "08254",
+      "target_voxels": 4703,
+      "parent_sites": 1850,
+      "all_children": 14800
+    },
+    {
+      "frame_id": "08255",
+      "target_voxels": 4737,
+      "parent_sites": 1833,
+      "all_children": 14664
+    },
+    {
+      "frame_id": "08256",
+      "target_voxels": 4703,
+      "parent_sites": 1829,
+      "all_children": 14632
+    },
+    {
+      "frame_id": "08257",
+      "target_voxels": 4686,
+      "parent_sites": 1858,
+      "all_children": 14864
+    },
+    {
+      "frame_id": "08258",
+      "target_voxels": 4665,
+      "parent_sites": 1819,
+      "all_children": 14552
+    },
+    {
+      "frame_id": "08259",
+      "target_voxels": 4650,
+      "parent_sites": 1826,
+      "all_children": 14608
+    },
+    {
+      "frame_id": "08260",
+      "target_voxels": 4610,
+      "parent_sites": 1803,
+      "all_children": 14424
+    },
+    {
+      "frame_id": "08261",
+      "target_voxels": 4623,
+      "parent_sites": 1816,
+      "all_children": 14528
+    },
+    {
+      "frame_id": "08262",
+      "target_voxels": 4581,
+      "parent_sites": 1817,
+      "all_children": 14536
+    },
+    {
+      "frame_id": "08263",
+      "target_voxels": 4587,
+      "parent_sites": 1809,
+      "all_children": 14472
+    },
+    {
+      "frame_id": "08264",
+      "target_voxels": 4620,
+      "parent_sites": 1825,
+      "all_children": 14600
+    },
+    {
+      "frame_id": "08265",
+      "target_voxels": 4619,
+      "parent_sites": 1801,
+      "all_children": 14408
+    },
+    {
+      "frame_id": "08266",
+      "target_voxels": 4618,
+      "parent_sites": 1802,
+      "all_children": 14416
+    },
+    {
+      "frame_id": "08267",
+      "target_voxels": 4597,
+      "parent_sites": 1783,
+      "all_children": 14264
+    },
+    {
+      "frame_id": "08268",
+      "target_voxels": 4557,
+      "parent_sites": 1794,
+      "all_children": 14352
+    },
+    {
+      "frame_id": "08269",
+      "target_voxels": 4568,
+      "parent_sites": 1785,
+      "all_children": 14280
+    },
+    {
+      "frame_id": "08270",
+      "target_voxels": 4571,
+      "parent_sites": 1793,
+      "all_children": 14344
+    },
+    {
+      "frame_id": "08271",
+      "target_voxels": 4538,
+      "parent_sites": 1776,
+      "all_children": 14208
+    },
+    {
+      "frame_id": "08272",
+      "target_voxels": 4561,
+      "parent_sites": 1787,
+      "all_children": 14296
+    },
+    {
+      "frame_id": "08273",
+      "target_voxels": 4529,
+      "parent_sites": 1782,
+      "all_children": 14256
+    },
+    {
+      "frame_id": "08274",
+      "target_voxels": 4582,
+      "parent_sites": 1810,
+      "all_children": 14480
+    },
+    {
+      "frame_id": "08275",
+      "target_voxels": 4560,
+      "parent_sites": 1801,
+      "all_children": 14408
+    },
+    {
+      "frame_id": "08276",
+      "target_voxels": 4552,
+      "parent_sites": 1778,
+      "all_children": 14224
+    },
+    {
+      "frame_id": "08277",
+      "target_voxels": 4509,
+      "parent_sites": 1774,
+      "all_children": 14192
+    },
+    {
+      "frame_id": "08278",
+      "target_voxels": 4525,
+      "parent_sites": 1776,
+      "all_children": 14208
+    },
+    {
+      "frame_id": "08279",
+      "target_voxels": 4546,
+      "parent_sites": 1779,
+      "all_children": 14232
+    },
+    {
+      "frame_id": "08280",
+      "target_voxels": 4557,
+      "parent_sites": 1783,
+      "all_children": 14264
+    },
+    {
+      "frame_id": "08281",
+      "target_voxels": 4502,
+      "parent_sites": 1746,
+      "all_children": 13968
+    },
+    {
+      "frame_id": "08282",
+      "target_voxels": 4576,
+      "parent_sites": 1778,
+      "all_children": 14224
+    },
+    {
+      "frame_id": "08283",
+      "target_voxels": 4608,
+      "parent_sites": 1811,
+      "all_children": 14488
+    },
+    {
+      "frame_id": "08284",
+      "target_voxels": 4599,
+      "parent_sites": 1803,
+      "all_children": 14424
+    },
+    {
+      "frame_id": "08285",
+      "target_voxels": 4591,
+      "parent_sites": 1795,
+      "all_children": 14360
+    },
+    {
+      "frame_id": "08286",
+      "target_voxels": 4568,
+      "parent_sites": 1766,
+      "all_children": 14128
+    },
+    {
+      "frame_id": "08287",
+      "target_voxels": 4551,
+      "parent_sites": 1781,
+      "all_children": 14248
+    },
+    {
+      "frame_id": "08288",
+      "target_voxels": 4491,
+      "parent_sites": 1745,
+      "all_children": 13960
+    },
+    {
+      "frame_id": "08289",
+      "target_voxels": 4493,
+      "parent_sites": 1772,
+      "all_children": 14176
+    },
+    {
+      "frame_id": "08290",
+      "target_voxels": 4400,
+      "parent_sites": 1751,
+      "all_children": 14008
+    },
+    {
+      "frame_id": "08291",
+      "target_voxels": 4454,
+      "parent_sites": 1777,
+      "all_children": 14216
+    },
+    {
+      "frame_id": "08292",
+      "target_voxels": 4413,
+      "parent_sites": 1756,
+      "all_children": 14048
+    },
+    {
+      "frame_id": "08293",
+      "target_voxels": 4385,
+      "parent_sites": 1745,
+      "all_children": 13960
+    },
+    {
+      "frame_id": "08294",
+      "target_voxels": 4458,
+      "parent_sites": 1758,
+      "all_children": 14064
+    },
+    {
+      "frame_id": "08295",
+      "target_voxels": 4418,
+      "parent_sites": 1741,
+      "all_children": 13928
+    },
+    {
+      "frame_id": "08296",
+      "target_voxels": 4399,
+      "parent_sites": 1724,
+      "all_children": 13792
+    },
+    {
+      "frame_id": "08297",
+      "target_voxels": 4407,
+      "parent_sites": 1732,
+      "all_children": 13856
+    },
+    {
+      "frame_id": "08298",
+      "target_voxels": 4406,
+      "parent_sites": 1742,
+      "all_children": 13936
+    },
+    {
+      "frame_id": "08299",
+      "target_voxels": 4401,
+      "parent_sites": 1743,
+      "all_children": 13944
+    },
+    {
+      "frame_id": "08300",
+      "target_voxels": 4417,
+      "parent_sites": 1733,
+      "all_children": 13864
+    },
+    {
+      "frame_id": "08301",
+      "target_voxels": 4437,
+      "parent_sites": 1770,
+      "all_children": 14160
+    },
+    {
+      "frame_id": "08302",
+      "target_voxels": 4416,
+      "parent_sites": 1733,
+      "all_children": 13864
+    },
+    {
+      "frame_id": "08303",
+      "target_voxels": 4495,
+      "parent_sites": 1767,
+      "all_children": 14136
+    },
+    {
+      "frame_id": "08304",
+      "target_voxels": 4431,
+      "parent_sites": 1728,
+      "all_children": 13824
+    },
+    {
+      "frame_id": "08305",
+      "target_voxels": 4519,
+      "parent_sites": 1740,
+      "all_children": 13920
+    },
+    {
+      "frame_id": "08306",
+      "target_voxels": 4589,
+      "parent_sites": 1776,
+      "all_children": 14208
+    },
+    {
+      "frame_id": "08307",
+      "target_voxels": 4612,
+      "parent_sites": 1801,
+      "all_children": 14408
+    },
+    {
+      "frame_id": "08308",
+      "target_voxels": 4595,
+      "parent_sites": 1803,
+      "all_children": 14424
+    },
+    {
+      "frame_id": "08309",
+      "target_voxels": 4616,
+      "parent_sites": 1797,
+      "all_children": 14376
+    },
+    {
+      "frame_id": "08310",
+      "target_voxels": 4579,
+      "parent_sites": 1794,
+      "all_children": 14352
+    },
+    {
+      "frame_id": "08311",
+      "target_voxels": 4497,
+      "parent_sites": 1753,
+      "all_children": 14024
+    },
+    {
+      "frame_id": "08312",
+      "target_voxels": 4548,
+      "parent_sites": 1773,
+      "all_children": 14184
+    },
+    {
+      "frame_id": "08313",
+      "target_voxels": 4533,
+      "parent_sites": 1771,
+      "all_children": 14168
+    },
+    {
+      "frame_id": "08314",
+      "target_voxels": 4540,
+      "parent_sites": 1781,
+      "all_children": 14248
+    },
+    {
+      "frame_id": "08315",
+      "target_voxels": 4572,
+      "parent_sites": 1818,
+      "all_children": 14544
+    },
+    {
+      "frame_id": "08316",
+      "target_voxels": 4525,
+      "parent_sites": 1776,
+      "all_children": 14208
+    },
+    {
+      "frame_id": "08317",
+      "target_voxels": 4550,
+      "parent_sites": 1805,
+      "all_children": 14440
+    },
+    {
+      "frame_id": "08318",
+      "target_voxels": 4624,
+      "parent_sites": 1815,
+      "all_children": 14520
+    },
+    {
+      "frame_id": "08319",
+      "target_voxels": 4610,
+      "parent_sites": 1792,
+      "all_children": 14336
+    },
+    {
+      "frame_id": "08320",
+      "target_voxels": 4618,
+      "parent_sites": 1802,
+      "all_children": 14416
+    },
+    {
+      "frame_id": "08321",
+      "target_voxels": 4585,
+      "parent_sites": 1780,
+      "all_children": 14240
+    },
+    {
+      "frame_id": "08322",
+      "target_voxels": 4581,
+      "parent_sites": 1820,
+      "all_children": 14560
+    },
+    {
+      "frame_id": "08323",
+      "target_voxels": 4617,
+      "parent_sites": 1831,
+      "all_children": 14648
+    },
+    {
+      "frame_id": "08324",
+      "target_voxels": 4627,
+      "parent_sites": 1814,
+      "all_children": 14512
+    },
+    {
+      "frame_id": "08325",
+      "target_voxels": 4618,
+      "parent_sites": 1808,
+      "all_children": 14464
+    },
+    {
+      "frame_id": "08326",
+      "target_voxels": 4626,
+      "parent_sites": 1806,
+      "all_children": 14448
+    },
+    {
+      "frame_id": "08327",
+      "target_voxels": 4571,
+      "parent_sites": 1764,
+      "all_children": 14112
+    },
+    {
+      "frame_id": "08328",
+      "target_voxels": 4607,
+      "parent_sites": 1806,
+      "all_children": 14448
+    },
+    {
+      "frame_id": "08329",
+      "target_voxels": 4610,
+      "parent_sites": 1796,
+      "all_children": 14368
+    },
+    {
+      "frame_id": "08330",
+      "target_voxels": 4569,
+      "parent_sites": 1811,
+      "all_children": 14488
+    },
+    {
+      "frame_id": "08331",
+      "target_voxels": 4578,
+      "parent_sites": 1835,
+      "all_children": 14680
+    },
+    {
+      "frame_id": "08332",
+      "target_voxels": 4586,
+      "parent_sites": 1844,
+      "all_children": 14752
+    },
+    {
+      "frame_id": "08333",
+      "target_voxels": 4597,
+      "parent_sites": 1817,
+      "all_children": 14536
+    },
+    {
+      "frame_id": "08334",
+      "target_voxels": 4578,
+      "parent_sites": 1789,
+      "all_children": 14312
+    },
+    {
+      "frame_id": "08335",
+      "target_voxels": 4560,
+      "parent_sites": 1792,
+      "all_children": 14336
+    },
+    {
+      "frame_id": "08336",
+      "target_voxels": 4563,
+      "parent_sites": 1849,
+      "all_children": 14792
+    },
+    {
+      "frame_id": "08337",
+      "target_voxels": 4507,
+      "parent_sites": 1790,
+      "all_children": 14320
+    },
+    {
+      "frame_id": "08338",
+      "target_voxels": 4460,
+      "parent_sites": 1785,
+      "all_children": 14280
+    },
+    {
+      "frame_id": "08339",
+      "target_voxels": 4469,
+      "parent_sites": 1789,
+      "all_children": 14312
+    },
+    {
+      "frame_id": "08340",
+      "target_voxels": 4472,
+      "parent_sites": 1794,
+      "all_children": 14352
+    },
+    {
+      "frame_id": "08341",
+      "target_voxels": 4445,
+      "parent_sites": 1761,
+      "all_children": 14088
+    },
+    {
+      "frame_id": "08342",
+      "target_voxels": 4391,
+      "parent_sites": 1774,
+      "all_children": 14192
+    },
+    {
+      "frame_id": "08343",
+      "target_voxels": 4375,
+      "parent_sites": 1771,
+      "all_children": 14168
+    },
+    {
+      "frame_id": "08344",
+      "target_voxels": 4325,
+      "parent_sites": 1755,
+      "all_children": 14040
+    },
+    {
+      "frame_id": "08345",
+      "target_voxels": 4240,
+      "parent_sites": 1722,
+      "all_children": 13776
+    },
+    {
+      "frame_id": "08346",
+      "target_voxels": 4205,
+      "parent_sites": 1710,
+      "all_children": 13680
+    },
+    {
+      "frame_id": "08347",
+      "target_voxels": 4220,
+      "parent_sites": 1701,
+      "all_children": 13608
+    },
+    {
+      "frame_id": "08348",
+      "target_voxels": 4082,
+      "parent_sites": 1644,
+      "all_children": 13152
+    },
+    {
+      "frame_id": "08349",
+      "target_voxels": 4062,
+      "parent_sites": 1618,
+      "all_children": 12944
+    },
+    {
+      "frame_id": "08350",
+      "target_voxels": 4052,
+      "parent_sites": 1586,
+      "all_children": 12688
+    },
+    {
+      "frame_id": "08351",
+      "target_voxels": 3943,
+      "parent_sites": 1540,
+      "all_children": 12320
+    },
+    {
+      "frame_id": "08352",
+      "target_voxels": 3938,
+      "parent_sites": 1544,
+      "all_children": 12352
+    },
+    {
+      "frame_id": "08353",
+      "target_voxels": 3810,
+      "parent_sites": 1491,
+      "all_children": 11928
+    },
+    {
+      "frame_id": "08354",
+      "target_voxels": 3630,
+      "parent_sites": 1390,
+      "all_children": 11120
+    },
+    {
+      "frame_id": "08355",
+      "target_voxels": 3566,
+      "parent_sites": 1378,
+      "all_children": 11024
+    },
+    {
+      "frame_id": "08356",
+      "target_voxels": 3405,
+      "parent_sites": 1304,
+      "all_children": 10432
+    },
+    {
+      "frame_id": "08357",
+      "target_voxels": 3239,
+      "parent_sites": 1235,
+      "all_children": 9880
+    },
+    {
+      "frame_id": "08358",
+      "target_voxels": 3221,
+      "parent_sites": 1243,
+      "all_children": 9944
+    },
+    {
+      "frame_id": "08359",
+      "target_voxels": 3226,
+      "parent_sites": 1221,
+      "all_children": 9768
+    },
+    {
+      "frame_id": "08360",
+      "target_voxels": 3159,
+      "parent_sites": 1222,
+      "all_children": 9776
+    },
+    {
+      "frame_id": "08361",
+      "target_voxels": 3158,
+      "parent_sites": 1208,
+      "all_children": 9664
+    },
+    {
+      "frame_id": "08362",
+      "target_voxels": 3126,
+      "parent_sites": 1211,
+      "all_children": 9688
+    },
+    {
+      "frame_id": "08363",
+      "target_voxels": 3041,
+      "parent_sites": 1186,
+      "all_children": 9488
+    },
+    {
+      "frame_id": "08364",
+      "target_voxels": 2987,
+      "parent_sites": 1153,
+      "all_children": 9224
+    },
+    {
+      "frame_id": "08365",
+      "target_voxels": 2983,
+      "parent_sites": 1155,
+      "all_children": 9240
+    },
+    {
+      "frame_id": "08366",
+      "target_voxels": 3041,
+      "parent_sites": 1181,
+      "all_children": 9448
+    },
+    {
+      "frame_id": "08367",
+      "target_voxels": 3052,
+      "parent_sites": 1179,
+      "all_children": 9432
+    },
+    {
+      "frame_id": "08368",
+      "target_voxels": 3207,
+      "parent_sites": 1249,
+      "all_children": 9992
+    },
+    {
+      "frame_id": "08369",
+      "target_voxels": 3303,
+      "parent_sites": 1286,
+      "all_children": 10288
+    },
+    {
+      "frame_id": "08370",
+      "target_voxels": 3340,
+      "parent_sites": 1287,
+      "all_children": 10296
+    },
+    {
+      "frame_id": "08371",
+      "target_voxels": 3397,
+      "parent_sites": 1297,
+      "all_children": 10376
+    },
+    {
+      "frame_id": "08372",
+      "target_voxels": 3443,
+      "parent_sites": 1318,
+      "all_children": 10544
+    },
+    {
+      "frame_id": "08373",
+      "target_voxels": 3392,
+      "parent_sites": 1299,
+      "all_children": 10392
+    },
+    {
+      "frame_id": "08374",
+      "target_voxels": 3325,
+      "parent_sites": 1287,
+      "all_children": 10296
+    },
+    {
+      "frame_id": "08375",
+      "target_voxels": 3238,
+      "parent_sites": 1229,
+      "all_children": 9832
+    },
+    {
+      "frame_id": "08376",
+      "target_voxels": 3135,
+      "parent_sites": 1196,
+      "all_children": 9568
+    },
+    {
+      "frame_id": "08377",
+      "target_voxels": 2956,
+      "parent_sites": 1140,
+      "all_children": 9120
+    },
+    {
+      "frame_id": "08378",
+      "target_voxels": 2776,
+      "parent_sites": 1058,
+      "all_children": 8464
+    },
+    {
+      "frame_id": "08379",
+      "target_voxels": 2820,
+      "parent_sites": 1103,
+      "all_children": 8824
+    },
+    {
+      "frame_id": "08380",
+      "target_voxels": 2677,
+      "parent_sites": 1020,
+      "all_children": 8160
+    },
+    {
+      "frame_id": "08381",
+      "target_voxels": 2539,
+      "parent_sites": 962,
+      "all_children": 7696
+    },
+    {
+      "frame_id": "08382",
+      "target_voxels": 2591,
+      "parent_sites": 989,
+      "all_children": 7912
+    },
+    {
+      "frame_id": "08383",
+      "target_voxels": 2523,
+      "parent_sites": 954,
+      "all_children": 7632
+    },
+    {
+      "frame_id": "08384",
+      "target_voxels": 2538,
+      "parent_sites": 970,
+      "all_children": 7760
+    },
+    {
+      "frame_id": "08385",
+      "target_voxels": 2531,
+      "parent_sites": 942,
+      "all_children": 7536
+    },
+    {
+      "frame_id": "08386",
+      "target_voxels": 2556,
+      "parent_sites": 967,
+      "all_children": 7736
+    },
+    {
+      "frame_id": "08387",
+      "target_voxels": 2556,
+      "parent_sites": 945,
+      "all_children": 7560
+    },
+    {
+      "frame_id": "08388",
+      "target_voxels": 2569,
+      "parent_sites": 960,
+      "all_children": 7680
+    },
+    {
+      "frame_id": "08389",
+      "target_voxels": 2638,
+      "parent_sites": 969,
+      "all_children": 7752
+    },
+    {
+      "frame_id": "08390",
+      "target_voxels": 2665,
+      "parent_sites": 979,
+      "all_children": 7832
+    },
+    {
+      "frame_id": "08391",
+      "target_voxels": 2693,
+      "parent_sites": 977,
+      "all_children": 7816
+    },
+    {
+      "frame_id": "08392",
+      "target_voxels": 2712,
+      "parent_sites": 982,
+      "all_children": 7856
+    },
+    {
+      "frame_id": "08393",
+      "target_voxels": 2716,
+      "parent_sites": 998,
+      "all_children": 7984
+    },
+    {
+      "frame_id": "08394",
+      "target_voxels": 2724,
+      "parent_sites": 990,
+      "all_children": 7920
+    },
+    {
+      "frame_id": "08395",
+      "target_voxels": 2731,
+      "parent_sites": 976,
+      "all_children": 7808
+    },
+    {
+      "frame_id": "08396",
+      "target_voxels": 2741,
+      "parent_sites": 967,
+      "all_children": 7736
+    },
+    {
+      "frame_id": "08397",
+      "target_voxels": 2771,
+      "parent_sites": 1017,
+      "all_children": 8136
+    },
+    {
+      "frame_id": "08398",
+      "target_voxels": 2739,
+      "parent_sites": 958,
+      "all_children": 7664
+    },
+    {
+      "frame_id": "08399",
+      "target_voxels": 2758,
+      "parent_sites": 987,
+      "all_children": 7896
+    },
+    {
+      "frame_id": "08400",
+      "target_voxels": 2742,
+      "parent_sites": 981,
+      "all_children": 7848
+    },
+    {
+      "frame_id": "08401",
+      "target_voxels": 2770,
+      "parent_sites": 954,
+      "all_children": 7632
+    },
+    {
+      "frame_id": "08402",
+      "target_voxels": 2783,
+      "parent_sites": 1003,
+      "all_children": 8024
+    },
+    {
+      "frame_id": "08403",
+      "target_voxels": 2747,
+      "parent_sites": 990,
+      "all_children": 7920
+    },
+    {
+      "frame_id": "08404",
+      "target_voxels": 2782,
+      "parent_sites": 1007,
+      "all_children": 8056
+    },
+    {
+      "frame_id": "08405",
+      "target_voxels": 2790,
+      "parent_sites": 1018,
+      "all_children": 8144
+    },
+    {
+      "frame_id": "08406",
+      "target_voxels": 2829,
+      "parent_sites": 977,
+      "all_children": 7816
+    },
+    {
+      "frame_id": "08407",
+      "target_voxels": 2776,
+      "parent_sites": 957,
+      "all_children": 7656
+    },
+    {
+      "frame_id": "08408",
+      "target_voxels": 2793,
+      "parent_sites": 1035,
+      "all_children": 8280
+    },
+    {
+      "frame_id": "08409",
+      "target_voxels": 2769,
+      "parent_sites": 1027,
+      "all_children": 8216
+    },
+    {
+      "frame_id": "08410",
+      "target_voxels": 2847,
+      "parent_sites": 1051,
+      "all_children": 8408
+    },
+    {
+      "frame_id": "08411",
+      "target_voxels": 2832,
+      "parent_sites": 1008,
+      "all_children": 8064
+    },
+    {
+      "frame_id": "08412",
+      "target_voxels": 2860,
+      "parent_sites": 1026,
+      "all_children": 8208
+    },
+    {
+      "frame_id": "08413",
+      "target_voxels": 2886,
+      "parent_sites": 1056,
+      "all_children": 8448
+    },
+    {
+      "frame_id": "08414",
+      "target_voxels": 2863,
+      "parent_sites": 1023,
+      "all_children": 8184
+    },
+    {
+      "frame_id": "08415",
+      "target_voxels": 2965,
+      "parent_sites": 1101,
+      "all_children": 8808
+    },
+    {
+      "frame_id": "08416",
+      "target_voxels": 2968,
+      "parent_sites": 1073,
+      "all_children": 8584
+    },
+    {
+      "frame_id": "08417",
+      "target_voxels": 2995,
+      "parent_sites": 1074,
+      "all_children": 8592
+    },
+    {
+      "frame_id": "08418",
+      "target_voxels": 3148,
+      "parent_sites": 1152,
+      "all_children": 9216
+    },
+    {
+      "frame_id": "08419",
+      "target_voxels": 3100,
+      "parent_sites": 1117,
+      "all_children": 8936
+    },
+    {
+      "frame_id": "08420",
+      "target_voxels": 3169,
+      "parent_sites": 1117,
+      "all_children": 8936
+    },
+    {
+      "frame_id": "08421",
+      "target_voxels": 3235,
+      "parent_sites": 1192,
+      "all_children": 9536
+    },
+    {
+      "frame_id": "08422",
+      "target_voxels": 3252,
+      "parent_sites": 1154,
+      "all_children": 9232
+    },
+    {
+      "frame_id": "08423",
+      "target_voxels": 3369,
+      "parent_sites": 1206,
+      "all_children": 9648
+    },
+    {
+      "frame_id": "08424",
+      "target_voxels": 3505,
+      "parent_sites": 1275,
+      "all_children": 10200
+    },
+    {
+      "frame_id": "08425",
+      "target_voxels": 3562,
+      "parent_sites": 1237,
+      "all_children": 9896
+    },
+    {
+      "frame_id": "08426",
+      "target_voxels": 3525,
+      "parent_sites": 1296,
+      "all_children": 10368
+    },
+    {
+      "frame_id": "08427",
+      "target_voxels": 3817,
+      "parent_sites": 1420,
+      "all_children": 11360
+    },
+    {
+      "frame_id": "08428",
+      "target_voxels": 4152,
+      "parent_sites": 1474,
+      "all_children": 11792
+    },
+    {
+      "frame_id": "08429",
+      "target_voxels": 4713,
+      "parent_sites": 1773,
+      "all_children": 14184
+    },
+    {
+      "frame_id": "08430",
+      "target_voxels": 5733,
+      "parent_sites": 2136,
+      "all_children": 17088
+    },
+    {
+      "frame_id": "08431",
+      "target_voxels": 6390,
+      "parent_sites": 2451,
+      "all_children": 19608
+    },
+    {
+      "frame_id": "08432",
+      "target_voxels": 6658,
+      "parent_sites": 2558,
+      "all_children": 20464
+    },
+    {
+      "frame_id": "08433",
+      "target_voxels": 6891,
+      "parent_sites": 2655,
+      "all_children": 21240
+    },
+    {
+      "frame_id": "08434",
+      "target_voxels": 6797,
+      "parent_sites": 2624,
+      "all_children": 20992
+    },
+    {
+      "frame_id": "08435",
+      "target_voxels": 6788,
+      "parent_sites": 2639,
+      "all_children": 21112
+    },
+    {
+      "frame_id": "08436",
+      "target_voxels": 6787,
+      "parent_sites": 2667,
+      "all_children": 21336
+    },
+    {
+      "frame_id": "08437",
+      "target_voxels": 6764,
+      "parent_sites": 2633,
+      "all_children": 21064
+    },
+    {
+      "frame_id": "08438",
+      "target_voxels": 6838,
+      "parent_sites": 2697,
+      "all_children": 21576
+    },
+    {
+      "frame_id": "08439",
+      "target_voxels": 6831,
+      "parent_sites": 2664,
+      "all_children": 21312
+    },
+    {
+      "frame_id": "08440",
+      "target_voxels": 6857,
+      "parent_sites": 2674,
+      "all_children": 21392
+    },
+    {
+      "frame_id": "08441",
+      "target_voxels": 6796,
+      "parent_sites": 2610,
+      "all_children": 20880
+    },
+    {
+      "frame_id": "08442",
+      "target_voxels": 6787,
+      "parent_sites": 2630,
+      "all_children": 21040
+    },
+    {
+      "frame_id": "08443",
+      "target_voxels": 6711,
+      "parent_sites": 2532,
+      "all_children": 20256
+    },
+    {
+      "frame_id": "08444",
+      "target_voxels": 6627,
+      "parent_sites": 2522,
+      "all_children": 20176
+    },
+    {
+      "frame_id": "08445",
+      "target_voxels": 6683,
+      "parent_sites": 2531,
+      "all_children": 20248
+    },
+    {
+      "frame_id": "08446",
+      "target_voxels": 6640,
+      "parent_sites": 2487,
+      "all_children": 19896
+    },
+    {
+      "frame_id": "08447",
+      "target_voxels": 6624,
+      "parent_sites": 2517,
+      "all_children": 20136
+    },
+    {
+      "frame_id": "08448",
+      "target_voxels": 6691,
+      "parent_sites": 2500,
+      "all_children": 20000
+    },
+    {
+      "frame_id": "08449",
+      "target_voxels": 6615,
+      "parent_sites": 2446,
+      "all_children": 19568
+    },
+    {
+      "frame_id": "08450",
+      "target_voxels": 6639,
+      "parent_sites": 2457,
+      "all_children": 19656
+    },
+    {
+      "frame_id": "08451",
+      "target_voxels": 6635,
+      "parent_sites": 2454,
+      "all_children": 19632
+    },
+    {
+      "frame_id": "08452",
+      "target_voxels": 6579,
+      "parent_sites": 2450,
+      "all_children": 19600
+    },
+    {
+      "frame_id": "08453",
+      "target_voxels": 6660,
+      "parent_sites": 2503,
+      "all_children": 20024
+    },
+    {
+      "frame_id": "08454",
+      "target_voxels": 6623,
+      "parent_sites": 2466,
+      "all_children": 19728
+    },
+    {
+      "frame_id": "08455",
+      "target_voxels": 6571,
+      "parent_sites": 2474,
+      "all_children": 19792
+    },
+    {
+      "frame_id": "08456",
+      "target_voxels": 6475,
+      "parent_sites": 2405,
+      "all_children": 19240
+    },
+    {
+      "frame_id": "08457",
+      "target_voxels": 6405,
+      "parent_sites": 2416,
+      "all_children": 19328
+    },
+    {
+      "frame_id": "08458",
+      "target_voxels": 6421,
+      "parent_sites": 2422,
+      "all_children": 19376
+    },
+    {
+      "frame_id": "08459",
+      "target_voxels": 6305,
+      "parent_sites": 2391,
+      "all_children": 19128
+    },
+    {
+      "frame_id": "08460",
+      "target_voxels": 6214,
+      "parent_sites": 2342,
+      "all_children": 18736
+    },
+    {
+      "frame_id": "08461",
+      "target_voxels": 6148,
+      "parent_sites": 2316,
+      "all_children": 18528
+    },
+    {
+      "frame_id": "08462",
+      "target_voxels": 6173,
+      "parent_sites": 2354,
+      "all_children": 18832
+    },
+    {
+      "frame_id": "08463",
+      "target_voxels": 6221,
+      "parent_sites": 2339,
+      "all_children": 18712
+    },
+    {
+      "frame_id": "08464",
+      "target_voxels": 6277,
+      "parent_sites": 2366,
+      "all_children": 18928
+    },
+    {
+      "frame_id": "08465",
+      "target_voxels": 6255,
+      "parent_sites": 2416,
+      "all_children": 19328
+    },
+    {
+      "frame_id": "08466",
+      "target_voxels": 6173,
+      "parent_sites": 2341,
+      "all_children": 18728
+    },
+    {
+      "frame_id": "08467",
+      "target_voxels": 6193,
+      "parent_sites": 2325,
+      "all_children": 18600
+    },
+    {
+      "frame_id": "08468",
+      "target_voxels": 6019,
+      "parent_sites": 2280,
+      "all_children": 18240
+    },
+    {
+      "frame_id": "08469",
+      "target_voxels": 5872,
+      "parent_sites": 2203,
+      "all_children": 17624
+    },
+    {
+      "frame_id": "08470",
+      "target_voxels": 5821,
+      "parent_sites": 2178,
+      "all_children": 17424
+    },
+    {
+      "frame_id": "08471",
+      "target_voxels": 5634,
+      "parent_sites": 2121,
+      "all_children": 16968
+    },
+    {
+      "frame_id": "08472",
+      "target_voxels": 5344,
+      "parent_sites": 2007,
+      "all_children": 16056
+    },
+    {
+      "frame_id": "08473",
+      "target_voxels": 5090,
+      "parent_sites": 1950,
+      "all_children": 15600
+    },
+    {
+      "frame_id": "08474",
+      "target_voxels": 4994,
+      "parent_sites": 1893,
+      "all_children": 15144
+    },
+    {
+      "frame_id": "08475",
+      "target_voxels": 4666,
+      "parent_sites": 1777,
+      "all_children": 14216
+    },
+    {
+      "frame_id": "08476",
+      "target_voxels": 4434,
+      "parent_sites": 1689,
+      "all_children": 13512
+    },
+    {
+      "frame_id": "08477",
+      "target_voxels": 4232,
+      "parent_sites": 1574,
+      "all_children": 12592
+    },
+    {
+      "frame_id": "08478",
+      "target_voxels": 4083,
+      "parent_sites": 1529,
+      "all_children": 12232
+    },
+    {
+      "frame_id": "08479",
+      "target_voxels": 4018,
+      "parent_sites": 1523,
+      "all_children": 12184
+    },
+    {
+      "frame_id": "08480",
+      "target_voxels": 4067,
+      "parent_sites": 1559,
+      "all_children": 12472
+    }
+  ],
+  "scenarios": {
+    "input_voxels": {
+      "tp": 6238913,
+      "fp": 0,
+      "fn": 0,
+      "predicted": 6238913,
+      "target": 6238913,
+      "iou": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0,
+      "frames": 1296,
+      "macro_iou": 1.0,
+      "empty_union_frames": 0
+    },
+    "all_children_of_clean_parents": {
+      "tp": 6238913,
+      "fp": 13780639,
+      "fn": 0,
+      "predicted": 20019552,
+      "target": 6238913,
+      "iou": 0.31164098976840243,
+      "precision": 0.31164098976840243,
+      "recall": 1.0,
+      "f1": 0.4751925141092596,
+      "frames": 1296,
+      "macro_iou": 0.3126712252100932,
+      "empty_union_frames": 0
+    },
+    "drop_30pct_parents_all_children": {
+      "tp": 4368357,
+      "fp": 9647843,
+      "fn": 1870556,
+      "predicted": 14016200,
+      "target": 6238913,
+      "iou": 0.27496847059273777,
+      "precision": 0.3116648592343146,
+      "recall": 0.700179181854275,
+      "f1": 0.43133375755543796,
+      "frames": 1296,
+      "macro_iou": 0.2756698628540426,
+      "empty_union_frames": 0
+    },
+    "shift_parents_all_children": {
+      "tp": 4040065,
+      "fp": 15979487,
+      "fn": 2198848,
+      "predicted": 20019552,
+      "target": 6238913,
+      "iou": 0.181834200482483,
+      "precision": 0.20180596448911545,
+      "recall": 0.6475591180707281,
+      "f1": 0.3077152453504041,
+      "frames": 1296,
+      "macro_iou": 0.18185850063030057,
+      "empty_union_frames": 0
+    }
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "vod_root": "C:\\Users\\gianl\\Desktop\\Thesis\\View-Of-Delft dataset\\view_of_delft_PUBLIC",
+  "frame_counts": {
+    "train": 5139,
+    "val": 1296,
+    "test": 2247
+  },
+  "unique_ids": {
+    "train": 5139,
+    "val": 1296,
+    "test": 2247
+  },
+  "id_overlap": [],
+  "resolved_path_overlap": [],
+  "raw_hash_overlap": [],
+  "canonical_per_split": 64,
+  "hash_all_raw_files": true,
+  "sampled_canonical_hash_overlap": [],
+  "sampled_near_duplicate_screen": [
+    {
+      "splits": [
+        "train",
+        "val"
+      ],
+      "max_coarse_jaccard": 0.0762170790103751,
+      "frame_ids": [
+        "00607",
+        "00017"
+      ]
+    },
+    {
+      "splits": [
+        "train",
+        "test"
+      ],
+      "max_coarse_jaccard": 0.08678668478260869,
+      "frame_ids": [
+        "00577",
+        "02553"
+      ]
+    },
+    {
+      "splits": [
+        "val",
+        "test"
+      ],
+      "max_coarse_jaccard": 0.07807156560180165,
+      "frame_ids": [
+        "00058",
+        "02558"
+      ]
+    }
+  ],
+  "limitations": "Sequence identities are not inferred from numeric frame IDs. Canonical and near-duplicate checks cover only the stated first N frames per split; near duplicates elsewhere remain untested."
+}

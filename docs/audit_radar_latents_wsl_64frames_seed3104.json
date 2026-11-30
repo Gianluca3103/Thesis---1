@@ -1,0 +1,810 @@
+{
+  "checkpoint": "/home/gianl/pointnetpp_stage2_radar20_gate12_width1024_batch4_recovered_20261113/model/best_iou.ckpt",
+  "checkpoint_sha256": "009058a94d054884ef7280083cdb8b5338b5e9e424f72167590f6d5de249cbf3",
+  "checkpoint_epoch": 233,
+  "split": "val",
+  "manifest_sha256": "c5d373a0cb0fffc7d0cf472c621c9c7ddabe882fc31be49cc0d06486221407e3",
+  "frame_ids": [
+    "00001",
+    "00002",
+    "00003",
+    "00004",
+    "00005",
+    "00006",
+    "00007",
+    "00008",
+    "00009",
+    "00010",
+    "00011",
+    "00012",
+    "00013",
+    "00014",
+    "00015",
+    "00016",
+    "00017",
+    "00018",
+    "00019",
+    "00020",
+    "00021",
+    "00022",
+    "00023",
+    "00024",
+    "00025",
+    "00026",
+    "00027",
+    "00028",
+    "00029",
+    "00030",
+    "00031",
+    "00032",
+    "00033",
+    "00034",
+    "00035",
+    "00036",
+    "00037",
+    "00038",
+    "00039",
+    "00040",
+    "00041",
+    "00042",
+    "00043",
+    "00044",
+    "00045",
+    "00046",
+    "00047",
+    "00048",
+    "00049",
+    "00050",
+    "00051",
+    "00052",
+    "00053",
+    "00054",
+    "00055",
+    "00056",
+    "00057",
+    "00058",
+    "00059",
+    "00060",
+    "00061",
+    "00062",
+    "00063",
+    "00064"
+  ],
+  "seed": 3104,
+  "voxel_origin_xyz": [
+    -51.2,
+    -51.2,
+    -2.0
+  ],
+  "voxel_size_xyz": [
+    0.2,
+    0.2,
+    0.25
+  ],
+  "input_points": 2048,
+  "anchors": 512,
+  "feature_channels": 1024,
+  "original_reference_mismatches": [
+    {
+      "frame_id": "00009",
+      "reference": {
+        "tp": 850,
+        "fp": 61,
+        "fn": 93,
+        "predicted": 911,
+        "target": 943
+      },
+      "original": {
+        "tp": 850,
+        "predicted": 910,
+        "target": 943
+      }
+    },
+    {
+      "frame_id": "00024",
+      "reference": {
+        "tp": 1106,
+        "fp": 82,
+        "fn": 668,
+        "predicted": 1188,
+        "target": 1774
+      },
+      "original": {
+        "tp": 1106,
+        "predicted": 1187,
+        "target": 1774
+      }
+    },
+    {
+      "frame_id": "00037",
+      "reference": {
+        "tp": 1128,
+        "fp": 79,
+        "fn": 805,
+        "predicted": 1207,
+        "target": 1933
+      },
+      "original": {
+        "tp": 1128,
+        "predicted": 1206,
+        "target": 1933
+      }
+    }
+  ],
+  "frame_stats": [
+    {
+      "frame_id": "00001",
+      "input_returns": 72,
+      "target_voxels": 64,
+      "anchor_voxels": 64
+    },
+    {
+      "frame_id": "00002",
+      "input_returns": 193,
+      "target_voxels": 169,
+      "anchor_voxels": 169
+    },
+    {
+      "frame_id": "00003",
+      "input_returns": 297,
+      "target_voxels": 250,
+      "anchor_voxels": 250
+    },
+    {
+      "frame_id": "00004",
+      "input_returns": 438,
+      "target_voxels": 359,
+      "anchor_voxels": 359
+    },
+    {
+      "frame_id": "00005",
+      "input_returns": 601,
+      "target_voxels": 484,
+      "anchor_voxels": 461
+    },
+    {
+      "frame_id": "00006",
+      "input_returns": 757,
+      "target_voxels": 586,
+      "anchor_voxels": 494
+    },
+    {
+      "frame_id": "00007",
+      "input_returns": 934,
+      "target_voxels": 722,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00008",
+      "input_returns": 1122,
+      "target_voxels": 855,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00009",
+      "input_returns": 1254,
+      "target_voxels": 943,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00010",
+      "input_returns": 1368,
+      "target_voxels": 1018,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00011",
+      "input_returns": 1540,
+      "target_voxels": 1135,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00012",
+      "input_returns": 1686,
+      "target_voxels": 1228,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00013",
+      "input_returns": 1806,
+      "target_voxels": 1303,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00014",
+      "input_returns": 1940,
+      "target_voxels": 1382,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00015",
+      "input_returns": 2035,
+      "target_voxels": 1449,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00016",
+      "input_returns": 2133,
+      "target_voxels": 1499,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00017",
+      "input_returns": 2316,
+      "target_voxels": 1643,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00018",
+      "input_returns": 2488,
+      "target_voxels": 1744,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00019",
+      "input_returns": 2608,
+      "target_voxels": 1828,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00020",
+      "input_returns": 2652,
+      "target_voxels": 1891,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00021",
+      "input_returns": 2627,
+      "target_voxels": 1831,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00022",
+      "input_returns": 2598,
+      "target_voxels": 1798,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00023",
+      "input_returns": 2609,
+      "target_voxels": 1795,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00024",
+      "input_returns": 2631,
+      "target_voxels": 1774,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00025",
+      "input_returns": 2600,
+      "target_voxels": 1765,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00026",
+      "input_returns": 2580,
+      "target_voxels": 1752,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00027",
+      "input_returns": 2611,
+      "target_voxels": 1729,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00028",
+      "input_returns": 2668,
+      "target_voxels": 1767,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00029",
+      "input_returns": 2722,
+      "target_voxels": 1791,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00030",
+      "input_returns": 2783,
+      "target_voxels": 1843,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00031",
+      "input_returns": 2791,
+      "target_voxels": 1836,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00032",
+      "input_returns": 2817,
+      "target_voxels": 1858,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00033",
+      "input_returns": 2837,
+      "target_voxels": 1864,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00034",
+      "input_returns": 2833,
+      "target_voxels": 1859,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00035",
+      "input_returns": 2892,
+      "target_voxels": 1899,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00036",
+      "input_returns": 2933,
+      "target_voxels": 1955,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00037",
+      "input_returns": 2956,
+      "target_voxels": 1933,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00038",
+      "input_returns": 3004,
+      "target_voxels": 1972,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00039",
+      "input_returns": 3130,
+      "target_voxels": 2063,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00040",
+      "input_returns": 3118,
+      "target_voxels": 2078,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00041",
+      "input_returns": 3080,
+      "target_voxels": 2061,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00042",
+      "input_returns": 3117,
+      "target_voxels": 2085,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00043",
+      "input_returns": 3095,
+      "target_voxels": 2091,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00044",
+      "input_returns": 3127,
+      "target_voxels": 2074,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00045",
+      "input_returns": 3109,
+      "target_voxels": 2081,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00046",
+      "input_returns": 3081,
+      "target_voxels": 2044,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00047",
+      "input_returns": 3073,
+      "target_voxels": 2003,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00048",
+      "input_returns": 3078,
+      "target_voxels": 2010,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00049",
+      "input_returns": 3042,
+      "target_voxels": 2000,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00050",
+      "input_returns": 3011,
+      "target_voxels": 1950,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00051",
+      "input_returns": 3029,
+      "target_voxels": 1989,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00052",
+      "input_returns": 2985,
+      "target_voxels": 1912,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00053",
+      "input_returns": 2989,
+      "target_voxels": 1901,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00054",
+      "input_returns": 3027,
+      "target_voxels": 1912,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00055",
+      "input_returns": 2987,
+      "target_voxels": 1862,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00056",
+      "input_returns": 2975,
+      "target_voxels": 1870,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00057",
+      "input_returns": 2967,
+      "target_voxels": 1832,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00058",
+      "input_returns": 2912,
+      "target_voxels": 1775,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00059",
+      "input_returns": 2872,
+      "target_voxels": 1701,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00060",
+      "input_returns": 2897,
+      "target_voxels": 1746,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00061",
+      "input_returns": 2909,
+      "target_voxels": 1723,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00062",
+      "input_returns": 2894,
+      "target_voxels": 1703,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00063",
+      "input_returns": 2875,
+      "target_voxels": 1684,
+      "anchor_voxels": 512
+    },
+    {
+      "frame_id": "00064",
+      "input_returns": 2821,
+      "target_voxels": 1610,
+      "anchor_voxels": 512
+    }
+  ],
+  "scenarios": {
+    "trained": {
+      "frames": 64,
+      "tp": 64988,
+      "fp": 4387,
+      "fn": 38345,
+      "predicted": 69375,
+      "target": 103333,
+      "iou": 0.6033048644634237,
+      "precision": 0.936763963963964,
+      "recall": 0.6289181578005091,
+      "f1": 0.7525766032841559,
+      "macro_iou": 0.641862183436733,
+      "empty_union_frames": 0,
+      "delta_iou_pp": 0.0,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 4
+    },
+    "zero_features": {
+      "frames": 64,
+      "tp": 41342,
+      "fp": 54190,
+      "fn": 61991,
+      "predicted": 95532,
+      "target": 103333,
+      "iou": 0.2624505627749599,
+      "precision": 0.43275551647615457,
+      "recall": 0.4000851615650373,
+      "f1": 0.41577954894023583,
+      "macro_iou": 0.2731285065370751,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -34.08543016884638,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 99
+    },
+    "one_features": {
+      "frames": 64,
+      "tp": 7442,
+      "fp": 104236,
+      "fn": 95891,
+      "predicted": 111678,
+      "target": 103333,
+      "iou": 0.0358531379926675,
+      "precision": 0.06663801285839646,
+      "recall": 0.07201958715995858,
+      "f1": 0.06922436526503295,
+      "macro_iou": 0.0346917149771913,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -56.74517264707561,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 2389
+    },
+    "gaussian_standard": {
+      "frames": 64,
+      "tp": 2297,
+      "fp": 121729,
+      "fn": 101036,
+      "predicted": 124026,
+      "target": 103333,
+      "iou": 0.010206076547795718,
+      "precision": 0.018520310257526647,
+      "recall": 0.0222291039648515,
+      "f1": 0.0202059298290369,
+      "macro_iou": 0.009770411356061883,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -59.309878791562795,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 5248
+    },
+    "gaussian_matched": {
+      "frames": 64,
+      "tp": 36567,
+      "fp": 54141,
+      "fn": 66766,
+      "predicted": 90708,
+      "target": 103333,
+      "iou": 0.2322097616114406,
+      "precision": 0.40312872073025535,
+      "recall": 0.3538753350817261,
+      "f1": 0.3768997273772038,
+      "macro_iou": 0.23905643580114555,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -37.10951028519831,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 220
+    },
+    "shuffle_sites": {
+      "frames": 64,
+      "tp": 35050,
+      "fp": 55860,
+      "fn": 68283,
+      "predicted": 90910,
+      "target": 103333,
+      "iou": 0.22017299755642522,
+      "precision": 0.3855461445385546,
+      "recall": 0.3391946425633631,
+      "f1": 0.3608881658541106,
+      "macro_iou": 0.24093258201976367,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -38.313186690699844,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 279
+    },
+    "cross_scene_features": {
+      "frames": 64,
+      "tp": 35385,
+      "fp": 54410,
+      "fn": 67948,
+      "predicted": 89795,
+      "target": 103333,
+      "iou": 0.22432057206975903,
+      "precision": 0.39406425747536056,
+      "recall": 0.3424365885051242,
+      "f1": 0.36644090965577236,
+      "macro_iou": 0.2357838410306255,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -37.898429239366465,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 270
+    },
+    "permute_channels": {
+      "frames": 64,
+      "tp": 38246,
+      "fp": 70135,
+      "fn": 65087,
+      "predicted": 108381,
+      "target": 103333,
+      "iou": 0.22047870500611064,
+      "precision": 0.35288473071848386,
+      "recall": 0.37012377459282125,
+      "f1": 0.361298733196671,
+      "macro_iou": 0.22798047674094135,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -38.2826159457313,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 241
+    },
+    "untrained_encoder": {
+      "frames": 64,
+      "tp": 41122,
+      "fp": 75107,
+      "fn": 62211,
+      "predicted": 116229,
+      "target": 103333,
+      "iou": 0.23045281327056713,
+      "precision": 0.353801546946115,
+      "recall": 0.39795612243910466,
+      "f1": 0.3745821225895191,
+      "macro_iou": 0.24049938422913644,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -37.285205119285656,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 121
+    },
+    "untrained_model": {
+      "frames": 64,
+      "tp": 37236,
+      "fp": 23550,
+      "fn": 66097,
+      "predicted": 60786,
+      "target": 103333,
+      "iou": 0.2934672099493234,
+      "precision": 0.6125752640410621,
+      "recall": 0.36034954951467585,
+      "f1": 0.4537683022684759,
+      "macro_iou": 0.3191128299815956,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -30.98376545141003,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 28
+    },
+    "zero_centers": {
+      "frames": 64,
+      "tp": 133,
+      "fp": 7438,
+      "fn": 103200,
+      "predicted": 7571,
+      "target": 103333,
+      "iou": 0.0012006752669922634,
+      "precision": 0.017567032096156385,
+      "recall": 0.0012871009261320198,
+      "f1": 0.0023984707494770253,
+      "macro_iou": 0.0012279315247601024,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -60.21041891964314,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 0
+    },
+    "shuffle_centers": {
+      "frames": 64,
+      "tp": 35100,
+      "fp": 55617,
+      "fn": 68233,
+      "predicted": 90717,
+      "target": 103333,
+      "iou": 0.2208241585404215,
+      "precision": 0.38691755679751316,
+      "recall": 0.33967851509198416,
+      "f1": 0.3617624323627931,
+      "macro_iou": 0.2416555339567757,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -38.24807059230022,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 248
+    },
+    "anchor_only": {
+      "frames": 64,
+      "tp": 31493,
+      "fp": 0,
+      "fn": 71840,
+      "predicted": 31493,
+      "target": 103333,
+      "iou": 0.3047719508772609,
+      "precision": 1.0,
+      "recall": 0.3047719508772609,
+      "f1": 0.4671650868526842,
+      "macro_iou": 0.3697070117496909,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -29.85329135861628,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 0
+    },
+    "corrupt_10pct": {
+      "frames": 64,
+      "tp": 59495,
+      "fp": 24286,
+      "fn": 43838,
+      "predicted": 83781,
+      "target": 103333,
+      "iou": 0.46619233813146943,
+      "precision": 0.7101252073859228,
+      "recall": 0.5757599218061994,
+      "f1": 0.6359224857573458,
+      "macro_iou": 0.4790772395583069,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -13.711252633195425,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 42
+    },
+    "corrupt_25pct": {
+      "frames": 64,
+      "tp": 55423,
+      "fp": 33972,
+      "fn": 47910,
+      "predicted": 89395,
+      "target": 103333,
+      "iou": 0.40364881104111283,
+      "precision": 0.6199787460148778,
+      "recall": 0.5363533430753002,
+      "f1": 0.575142169274833,
+      "macro_iou": 0.4161748962371305,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -19.965605342231086,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 56
+    },
+    "corrupt_50pct": {
+      "frames": 64,
+      "tp": 49549,
+      "fp": 39314,
+      "fn": 53784,
+      "predicted": 88863,
+      "target": 103333,
+      "iou": 0.3473539576717351,
+      "precision": 0.5575886476936408,
+      "recall": 0.4795079984128981,
+      "f1": 0.5156090657453849,
+      "macro_iou": 0.3599642271954254,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -25.59509067916886,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 85
+    },
+    "corrupt_75pct": {
+      "frames": 64,
+      "tp": 41936,
+      "fp": 40261,
+      "fn": 61397,
+      "predicted": 82197,
+      "target": 103333,
+      "iou": 0.2920456286474365,
+      "precision": 0.510188936335876,
+      "recall": 0.4058335672050555,
+      "f1": 0.4520670511507573,
+      "macro_iou": 0.30566094576829317,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -31.12592358159872,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 107
+    },
+    "corrupt_100pct": {
+      "frames": 64,
+      "tp": 36587,
+      "fp": 53774,
+      "fn": 66746,
+      "predicted": 90361,
+      "target": 103333,
+      "iou": 0.23287950250466244,
+      "precision": 0.40489813083077875,
+      "recall": 0.3540688840931745,
+      "f1": 0.37778144908980144,
+      "macro_iou": 0.2388052738697548,
+      "empty_union_frames": 0,
+      "delta_iou_pp": -37.042536195876124,
+      "out_of_grid_predicted_points_excluded_by_original_metric": 242
+    }
+  }
+}
