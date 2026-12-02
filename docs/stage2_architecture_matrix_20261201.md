@@ -83,6 +83,14 @@ that the decoder recovers missing sites: the prior removed-block audit gave
 smoke runs therefore use radar-selected sites and stop if a candidate cannot
 be decoded.
 
+Run the professor launcher with `smoke` to stop after the 20 small Stage II
+train/validation checks. This uses a separate output directory, trains each
+shared encoder for one epoch on 32 train / 8 validation frames, and caches
+PointNet++ features for only those frames. Stage II accepts a prefix feature
+cache only when its data loader has a frame limit; full training still requires
+the complete split. Smoke mode does not launch the 100-epoch Stage II runs.
+The default `all` mode retains the full benchmark.
+
 The injector footprint is a synthetic oracle. It is not available for
 unknown real-world faults. These results evaluate the prescribed synthetic
 reconstruction area, not deployment-ready fault localization.

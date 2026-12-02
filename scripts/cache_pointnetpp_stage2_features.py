@@ -20,6 +20,15 @@ from scripts.train_pointnetpp_stage2_radar import FixedRadarInput, VERSION as AE
 VERSION = "pointnetpp_radar_anchor_features_stage2_v1"
 
 
+def feature_ids_cover_limit(feature_ids: list[str], full_ids: list[str],
+                            limit: int | None) -> bool:
+    if feature_ids == full_ids:
+        return True
+    return (limit is not None and limit > 0 and
+            limit <= len(feature_ids) <= len(full_ids) and
+            feature_ids == full_ids[:len(feature_ids)])
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:

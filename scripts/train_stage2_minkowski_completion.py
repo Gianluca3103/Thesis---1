@@ -36,7 +36,8 @@ from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
-from scripts.cache_pointnetpp_stage2_features import RadarFeatureCache
+from scripts.cache_pointnetpp_stage2_features import (
+    RadarFeatureCache, feature_ids_cover_limit)
 from scripts.pointnetpp_stage2_radar_data import Stage2RadarFrames
 from scripts.train_stage2_clean_denoiser import _CleanRows, _rows
 
@@ -76,7 +77,8 @@ def _dataset(args, split: str, *, limit: int | None):
     if args.radar_encoder == "pointnet2":
         features = RadarFeatureCache(args.radar_feature_root, split,
                                      sha256(args.radar_checkpoint))
-        if features.feature_channels != 768 or features.manifest["frame_ids"] != ids:
+        if (features.feature_channels != 768 or not feature_ids_cover_limit(
+                features.manifest["frame_ids"], ids, limit)):
             raise ValueError(f"{split} radar features are not width-768 aligned frames")
     else:
         filtered_radar = Stage2RadarFrames(args.radar_cache_root, split)

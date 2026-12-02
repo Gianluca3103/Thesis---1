@@ -3,12 +3,26 @@
 set -euo pipefail
 
 BASE=${BASE:-/mnt/3D10B36523559581/Gianluca}
+MODE=${1:-all}
+[[ "$MODE" == all || "$MODE" == smoke ]] || {
+  echo 'Usage: run_stage2_architecture_matrix_professor.sh [smoke|all]' >&2; exit 2;
+}
 DATA=${DATA:-$BASE/sensor_fusion_outputs/sensor_fusion_outputs}
 REPO=${REPO:-$BASE/sensor_fusion_outputs/Thesis-1-stage2-architecture-matrix}
 PY=${PY:-$BASE/Sensor-Fusion/.venv_model_v2/bin/python}
 VOD=${VOD:-/mnt/3D10B36523559581/View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC}
 CACHE_OUT=${CACHE_OUT:-$DATA/e2e_pointnetpp1024_lpcr_stage2_partial_only_20261124}
-OUT=${OUT:-$DATA/stage2_architecture_matrix_20261201}
+if [[ "$MODE" == smoke ]]; then
+  OUT=${OUT:-$DATA/stage2_architecture_matrix_smoke_20261202}
+  SHARED_EPOCHS=1
+  SHARED_LIMITS=(--train-limit 32 --val-limit 8)
+  AUDIT_FRAMES=8
+else
+  OUT=${OUT:-$DATA/stage2_architecture_matrix_20261201}
+  SHARED_EPOCHS=100
+  SHARED_LIMITS=()
+  AUDIT_FRAMES=64
+fi
 DEPS=${DEPS:-$BASE/stage2-architecture-deps}
 UPSTREAM=${UPSTREAM:-$DEPS/D-PCC}
 WORKERS=${WORKERS:-2}
@@ -61,21 +75,24 @@ require_existing_cache() {
 }
 
 train_target() {
-  "$PY" -u -m scripts.train_lidar_minkowski_ae \
-    --phase cache --vod-root "$VOD" --cache-root "$OUT/clean_voxels" \
-    --output-root "$OUT/target_ae"
+  if [[ "$MODE" == all ]]; then
+    "$PY" -u -m scripts.train_lidar_minkowski_ae \
+      --phase cache --vod-root "$VOD" --cache-root "$OUT/clean_voxels" \
+      --output-root "$OUT/target_ae"
+  fi
   resume=()
   [[ ! -s "$OUT/target_ae/last.ckpt" ]] || resume=(--resume "$OUT/target_ae/last.ckpt")
   "$PY" -u -m scripts.train_lidar_minkowski_ae \
     --phase train --vod-root "$VOD" --cache-root "$OUT/clean_voxels" \
-    --output-root "$OUT/target_ae" --epochs 100 --batch-size 1 \
-    --width 32 --levels 1 --num-workers "$WORKERS" --seed "$SEED" "${resume[@]}" \
+    --output-root "$OUT/target_ae" --epochs "$SHARED_EPOCHS" --batch-size 1 \
+    --width 32 --levels 1 --num-workers "$WORKERS" --seed "$SEED" \
+    "${SHARED_LIMITS[@]}" "${resume[@]}" \
     2>&1 | tee -a "$OUT/target_ae.log"
   [[ -s "$OUT/target_ae/last.ckpt" ]] || exit 1
   "$PY" -u -m scripts.audit_lidar_minkowski_ae \
     --vod-root "$VOD" --cache-root "$OUT/clean_voxels" \
     --checkpoint "$OUT/target_ae/last.ckpt" \
-    --output-json "$OUT/target_ae_audit.json" --frames 64
+    --output-json "$OUT/target_ae_audit.json" --frames "$AUDIT_FRAMES"
   "$PY" -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["target_free_decode_identical"], "Decoder accessed clean target"' \
     "$OUT/target_ae_audit.json"
 }
@@ -83,9 +100,10 @@ train_target() {
 train_radar_pointnet2() {
   "$PY" -u -m scripts.train_pointnetpp_stage2_radar \
     --variant pointnetpp --cache-root "$CACHE_OUT/radar_filtered_cache" \
-    --output-root "$OUT/radar_pointnet2" --epochs 100 --batch-size 4 \
+    --output-root "$OUT/radar_pointnet2" --epochs "$SHARED_EPOCHS" --batch-size 4 \
     --workers "$WORKERS" --input-points 2048 --anchors 512 \
     --width 768 --children 4 --dropout-p 0 --seed "$SEED" \
+    "${SHARED_LIMITS[@]}" \
     2>&1 | tee -a "$OUT/radar_pointnet2.log"
   [[ -s "$OUT/radar_pointnet2/best_iou.ckpt" ]] || exit 1
 }
@@ -96,8 +114,9 @@ train_radar_voxel() {
   "$PY" -u -m models.radar_lidar_crossmodal_v1.train_radar_self_autoencoder \
     --raw-root "$CACHE_OUT/fixed_frames" --cache-root "$OUT/radar_voxel_unused" \
     --stage2-radar-root "$CACHE_OUT/radar_filtered_cache" \
-    --output-root "$OUT/radar_voxel" --epochs 100 --batch-size 8 \
-    --num-workers "$WORKERS" --seed "$SEED" "${resume[@]}" \
+    --output-root "$OUT/radar_voxel" --epochs "$SHARED_EPOCHS" --batch-size 8 \
+    --num-workers "$WORKERS" --seed "$SEED" \
+    "${SHARED_LIMITS[@]}" "${resume[@]}" \
     2>&1 | tee -a "$OUT/radar_voxel.log"
   [[ -s "$OUT/radar_voxel/best.ckpt" ]] || exit 1
 }
@@ -110,18 +129,28 @@ train_faulty_lidar() {
     --cache-root "$OUT/clean_voxels" \
     --source-fault-root "$CACHE_OUT/partial_loss_faults" \
     --decoder-checkpoint "$OUT/target_ae/last.ckpt" \
-    --output-root "$OUT/$name" --epochs 100 --width 128 \
+    --output-root "$OUT/$name" --epochs "$SHARED_EPOCHS" --width 128 \
     --workers "$WORKERS" --distill-weight 0.05 --seed "$SEED" \
+    "${SHARED_LIMITS[@]}" \
     2>&1 | tee -a "$OUT/$name.log"
   [[ -s "$OUT/$name/best.ckpt" ]] || exit 1
 }
 
 cache_point_features() {
   for split in train val test; do
+    limit_args=()
+    if [[ "$MODE" == smoke ]]; then
+      case "$split" in
+        train) limit_args=(--limit 32) ;;
+        val) limit_args=(--limit 8) ;;
+        test) limit_args=(--limit 1) ;;
+      esac
+    fi
     "$PY" -u -m scripts.cache_pointnetpp_stage2_features \
       --radar-cache-root "$CACHE_OUT/radar_filtered_cache" \
       --radar-checkpoint "$OUT/radar_pointnet2/best_iou.ckpt" \
-      --output-root "$OUT/radar_features" --split "$split" --device cuda \
+      --output-root "$OUT/radar_features" --split "$split" \
+      "${limit_args[@]}" --device cuda \
       2>&1 | tee -a "$OUT/radar_features.log"
   done
 }
@@ -216,11 +245,17 @@ train_radar_voxel
 train_faulty_lidar voxelnet faulty_lidar_voxel
 train_faulty_lidar pointnetpp faulty_lidar_pointnet2
 for name in target_ae radar_pointnet2 radar_voxel faulty_lidar_voxel faulty_lidar_pointnet2; do
-  "$PY" -c 'import torch,sys; p=sys.argv[1]; epoch=torch.load(p,map_location="cpu",weights_only=False)["epoch"]; assert epoch==100, f"{p}: expected epoch 100, found {epoch}"' \
-    "$OUT/$name/last.ckpt"
+  "$PY" -c 'import torch,sys; p=sys.argv[1]; expected=int(sys.argv[2]); epoch=torch.load(p,map_location="cpu",weights_only=False)["epoch"]; assert epoch==expected, f"{p}: expected epoch {expected}, found {epoch}"' \
+    "$OUT/$name/last.ckpt" "$SHARED_EPOCHS"
 done
 cache_point_features
-lock_shared
+if [[ "$MODE" == all ]]; then
+  lock_shared
+fi
 "$PY" -m scripts.stage2_architecture_capacity --output "$OUT/capacity.json"
 run_matrix smoke
-run_matrix train
+if [[ "$MODE" == all ]]; then
+  run_matrix train
+else
+  echo "Smoke-only run complete: five shared checkpoints and 20 Stage-II smoke checkpoints in $OUT"
+fi

@@ -11,7 +11,8 @@ from models.radar_lidar_stage2.clean_denoising import batched_hierarchy
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import (
     LATENT_CHANNELS, SparseResidualStage2)
-from scripts.cache_pointnetpp_stage2_features import RadarFeatureCache, VERSION
+from scripts.cache_pointnetpp_stage2_features import (
+    RadarFeatureCache, VERSION, feature_ids_cover_limit)
 from scripts.train_stage2_clean_denoiser import _conditioned_inputs
 
 
@@ -31,6 +32,15 @@ def test_feature_cache_rejects_wrong_encoder_and_preserves_empty_frames(tmp_path
     assert xyz.shape == (0, 3) and features.shape == (0, 1024)
     with pytest.raises(ValueError, match="Incompatible"):
         RadarFeatureCache(tmp_path, "train", "different")
+
+
+def test_smoke_feature_prefix_cannot_enter_full_training():
+    ids = ["00001", "00002", "00003", "00004"]
+    assert feature_ids_cover_limit(ids, ids, None)
+    assert feature_ids_cover_limit(ids[:3], ids, 2)
+    assert not feature_ids_cover_limit(ids[:3], ids, None)
+    assert not feature_ids_cover_limit(ids[:1], ids, 2)
+    assert not feature_ids_cover_limit([ids[1], ids[0], ids[2]], ids, 2)
 
 
 def test_learned_radar_features_reach_sparse_latent():
