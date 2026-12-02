@@ -29,7 +29,14 @@ export TMPDIR="$BASE/rtmp" MAX_JOBS=4 TORCH_CUDA_ARCH_LIST=8.9
 export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1
 
 "$PY" -c 'import torch, MinkowskiEngine; assert torch.version.cuda.startswith("12."); print("PyTorch", torch.__version__, "CUDA", torch.version.cuda)'
-"$PY" -m pip install --target "$DEPS/python" 'spconv-cu120==2.3.6' 'einops==0.8.1'
+"$PY" -m pip install --target "$DEPS/python" \
+  'spconv-cu120==2.3.6' 'einops==0.8.1' 'numpy==1.26.4'
+# SpConv 2.3.6 can raise SIGFPE with NumPy 2. The benchmark dependency folder
+# is isolated from the professor environment, so pin its imported NumPy here.
+if ! "$PY" -c 'import numpy; assert numpy.__version__ == "1.26.4"' >/dev/null 2>&1; then
+  "$PY" -m pip install --target "$DEPS/python" --upgrade --no-deps 'numpy==1.26.4'
+fi
+"$PY" -c 'import numpy; assert numpy.__version__ == "1.26.4"; print("Benchmark NumPy", numpy.__version__)'
 # Mamba 2.2.5 imports the Transformers generation API at package import time.
 # Pin its small Python stack without installing another Torch or NumPy over the
 # professor environment's working CUDA/SciPy builds.
@@ -82,5 +89,5 @@ fi
 "$PY" -c 'import torch, MinkowskiEngine, pointops_cuda, spconv.pytorch, causal_conv1d; from mamba_ssm import Mamba; print("Benchmark CUDA dependencies ready:", torch.cuda.get_device_name())'
 "$PY" -u -m scripts.smoke_stage2_conditioning_encoders
 "$PY" -m scripts.stage2_architecture_capacity --output "$DEPS/capacity_preflight.json"
-"$PY" -u -m scripts.smoke_stage2_architecture_backbones \
+"$PY" -X faulthandler -u -m scripts.smoke_stage2_architecture_backbones \
   --capacity "$DEPS/capacity_preflight.json"

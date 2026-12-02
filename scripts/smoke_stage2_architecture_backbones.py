@@ -38,6 +38,7 @@ def main() -> None:
         device=device, dtype=torch.int32)
     alpha = cosine_alpha_bars(device=device)
     for architecture in args.architectures:
+        print(f"Testing {architecture} on CUDA", flush=True)
         torch.manual_seed(3103)
         model = build_backbone(
             architecture,
