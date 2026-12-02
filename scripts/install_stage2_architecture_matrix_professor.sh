@@ -7,8 +7,12 @@ REPO=${REPO:-$BASE/sensor_fusion_outputs/Thesis-1-stage2-architecture-matrix}
 PY=${PY:-$BASE/Sensor-Fusion/.venv_model_v2/bin/python}
 DEPS=${DEPS:-$BASE/stage2-architecture-deps}
 UPSTREAM=$DEPS/D-PCC
+CAUSAL_SOURCE=$DEPS/causal-conv1d
+MAMBA_SOURCE=$DEPS/mamba
 CUDA_HOME=${CUDA_HOME:-$BASE/cuda-12.1}
 REV=d738f59284e505166d26127dbe21cc71e2fa62c9
+CAUSAL_REV=82867a9d2e6907cc0f637ac6aff318f696838548
+MAMBA_REV=e0761ece1db07e0949dd88b4f4cd440420a19fd9
 
 [[ -x "$PY" && -s "$REPO/scripts/patch_official_dpcc_radar.py" ]] || {
   echo 'Missing professor Python or pinned benchmark source' >&2; exit 1;
@@ -18,7 +22,7 @@ REV=d738f59284e505166d26127dbe21cc71e2fa62c9
 }
 mkdir -p "$DEPS/python" "$BASE/rtmp"
 TORCH_LIB=$("$PY" -c 'import torch; from pathlib import Path; print(Path(torch.__file__).parent / "lib")')
-export CUDA_HOME PATH="$CUDA_HOME/bin:$PATH"
+export CUDA_HOME PATH="$DEPS/python/bin:$CUDA_HOME/bin:$PATH"
 export LD_LIBRARY_PATH="$TORCH_LIB:$CUDA_HOME/lib64:$BASE/stage2-openblas-runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PYTHONPATH="$REPO:$DEPS/python:$UPSTREAM/models:$UPSTREAM/models/pointops${PYTHONPATH:+:$PYTHONPATH}"
 export TMPDIR="$BASE/rtmp" MAX_JOBS=4 TORCH_CUDA_ARCH_LIST=8.9
@@ -32,13 +36,34 @@ export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1
 "$PY" -m pip install --target "$DEPS/python" --no-deps \
   'transformers==4.44.2' 'tokenizers==0.19.1' \
   'huggingface-hub==0.24.7' 'safetensors==0.4.5' 'ninja==1.11.1.1'
+command -v ninja >/dev/null || {
+  echo "Ninja executable missing after installation: $DEPS/python/bin" >&2; exit 1;
+}
 if ! "$PY" -c 'import causal_conv1d' >/dev/null 2>&1; then
+  if [[ ! -d "$CAUSAL_SOURCE/.git" ]]; then
+    git clone https://github.com/Dao-AILab/causal-conv1d.git "$CAUSAL_SOURCE"
+  fi
+  git -C "$CAUSAL_SOURCE" fetch origin "$CAUSAL_REV"
+  git -C "$CAUSAL_SOURCE" checkout --detach "$CAUSAL_REV"
+  [[ $(git -C "$CAUSAL_SOURCE" rev-parse HEAD) == "$CAUSAL_REV" &&
+     -s "$CAUSAL_SOURCE/csrc/causal_conv1d.cpp" ]] || {
+    echo 'Pinned causal-conv1d C++ source is incomplete' >&2; exit 1;
+  }
   CAUSAL_CONV1D_FORCE_BUILD=TRUE "$PY" -m pip install --target "$DEPS/python" \
-    --no-build-isolation --no-deps 'causal-conv1d==1.5.0.post8'
+    --upgrade --no-build-isolation --no-deps "$CAUSAL_SOURCE"
 fi
 if ! "$PY" -c 'from mamba_ssm import Mamba' >/dev/null 2>&1; then
+  if [[ ! -d "$MAMBA_SOURCE/.git" ]]; then
+    git clone https://github.com/state-spaces/mamba.git "$MAMBA_SOURCE"
+  fi
+  git -C "$MAMBA_SOURCE" fetch origin "$MAMBA_REV"
+  git -C "$MAMBA_SOURCE" checkout --detach "$MAMBA_REV"
+  [[ $(git -C "$MAMBA_SOURCE" rev-parse HEAD) == "$MAMBA_REV" &&
+     -s "$MAMBA_SOURCE/csrc/selective_scan/selective_scan.cpp" ]] || {
+    echo 'Pinned Mamba C++ source is incomplete' >&2; exit 1;
+  }
   MAMBA_FORCE_BUILD=TRUE "$PY" -m pip install --target "$DEPS/python" \
-    --no-build-isolation --no-deps 'mamba-ssm==2.2.5'
+    --upgrade --no-build-isolation --no-deps "$MAMBA_SOURCE"
 fi
 
 if [[ ! -d "$UPSTREAM/.git" ]]; then
