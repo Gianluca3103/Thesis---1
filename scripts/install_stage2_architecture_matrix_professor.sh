@@ -36,7 +36,7 @@ export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1
 "$PY" -m pip install --target "$DEPS/python" --no-deps \
   'transformers==4.44.2' 'tokenizers==0.19.1' \
   'huggingface-hub==0.24.7' 'safetensors==0.4.5' \
-  'PyYAML==6.0.2' 'ninja==1.11.1.1'
+  'PyYAML==6.0.2' 'regex==2024.7.24' 'ninja==1.11.1.1'
 command -v ninja >/dev/null || {
   echo "Ninja executable missing after installation: $DEPS/python/bin" >&2; exit 1;
 }
