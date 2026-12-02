@@ -193,8 +193,10 @@ run_matrix() {
         "$OUT/capacity.json" "$architecture")
       width_args=()
       [[ -z "$width" ]] || width_args=(--backbone-width "$width")
-      "$PY" -m scripts.stage2_architecture_matrix --shared "$OUT/shared.json" \
-        --output-root "$OUT" --verify
+      if [[ "$MODE" == all ]]; then
+        "$PY" -m scripts.stage2_architecture_matrix --shared "$OUT/shared.json" \
+          --output-root "$OUT" --verify
+      fi
       common=(--vod-root "$VOD" --data-cache-root "$CACHE_OUT/fixed_frames"
         --support-cache-root "$CACHE_OUT/radar_support12vox_1p6m"
         --faulty-root "$CACHE_OUT/partial_loss_faults"
