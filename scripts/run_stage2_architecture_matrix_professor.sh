@@ -17,11 +17,13 @@ if [[ "$MODE" == smoke ]]; then
   SHARED_EPOCHS=1
   SHARED_LIMITS=(--train-limit 32 --val-limit 8)
   AUDIT_FRAMES=8
+  EARLY_STOP_PATIENCE=0
 else
   OUT=${OUT:-$DATA/stage2_architecture_matrix_20261201}
   SHARED_EPOCHS=100
   SHARED_LIMITS=()
   AUDIT_FRAMES=64
+  EARLY_STOP_PATIENCE=${EARLY_STOP_PATIENCE:-15}
 fi
 DEPS=${DEPS:-$BASE/stage2-architecture-deps}
 UPSTREAM=${UPSTREAM:-$DEPS/D-PCC}
@@ -86,6 +88,7 @@ train_target() {
     --phase train --vod-root "$VOD" --cache-root "$OUT/clean_voxels" \
     --output-root "$OUT/target_ae" --epochs "$SHARED_EPOCHS" --batch-size 1 \
     --width 32 --levels 1 --num-workers "$WORKERS" --seed "$SEED" \
+    --early-stop-patience "$EARLY_STOP_PATIENCE" \
     "${SHARED_LIMITS[@]}" "${resume[@]}" \
     2>&1 | tee -a "$OUT/target_ae.log"
   [[ -s "$OUT/target_ae/last.ckpt" ]] || exit 1
@@ -103,6 +106,7 @@ train_radar_pointnet2() {
     --output-root "$OUT/radar_pointnet2" --epochs "$SHARED_EPOCHS" --batch-size 4 \
     --workers "$WORKERS" --input-points 2048 --anchors 512 \
     --width 768 --children 4 --dropout-p 0 --seed "$SEED" \
+    --early-stop-patience "$EARLY_STOP_PATIENCE" \
     "${SHARED_LIMITS[@]}" \
     2>&1 | tee -a "$OUT/radar_pointnet2.log"
   [[ -s "$OUT/radar_pointnet2/best_iou.ckpt" ]] || exit 1
@@ -116,6 +120,7 @@ train_radar_voxel() {
     --stage2-radar-root "$CACHE_OUT/radar_filtered_cache" \
     --output-root "$OUT/radar_voxel" --epochs "$SHARED_EPOCHS" --batch-size 8 \
     --num-workers "$WORKERS" --seed "$SEED" \
+    --early-stop-patience "$EARLY_STOP_PATIENCE" \
     "${SHARED_LIMITS[@]}" "${resume[@]}" \
     2>&1 | tee -a "$OUT/radar_voxel.log"
   [[ -s "$OUT/radar_voxel/best.ckpt" ]] || exit 1
@@ -131,6 +136,7 @@ train_faulty_lidar() {
     --decoder-checkpoint "$OUT/target_ae/last.ckpt" \
     --output-root "$OUT/$name" --epochs "$SHARED_EPOCHS" --width 128 \
     --workers "$WORKERS" --distill-weight 0.05 --seed "$SEED" \
+    --early-stop-patience "$EARLY_STOP_PATIENCE" \
     "${SHARED_LIMITS[@]}" \
     2>&1 | tee -a "$OUT/$name.log"
   [[ -s "$OUT/$name/best.ckpt" ]] || exit 1
@@ -157,7 +163,8 @@ cache_point_features() {
 
 lock_shared() {
   "$PY" -m scripts.write_stage2_architecture_shared \
-    --cache-out "$CACHE_OUT" --output-root "$OUT" --seed "$SEED"
+    --cache-out "$CACHE_OUT" --output-root "$OUT" --seed "$SEED" \
+    --early-stop-patience "$EARLY_STOP_PATIENCE"
   if [[ -s "$OUT/shared_assets.json" ]]; then
     "$PY" -m scripts.stage2_architecture_matrix --shared "$OUT/shared.json" \
       --output-root "$OUT" --verify
@@ -223,15 +230,16 @@ run_matrix() {
       else
         if [[ -s "$OUT/$id/selected_val_test.json" &&
               -s "$OUT/$id/last.ckpt" ]] &&
-           "$PY" -c 'import torch,sys; assert torch.load(sys.argv[1],map_location="cpu",weights_only=False)["epoch"]==100' \
-             "$OUT/$id/last.ckpt"; then
-          echo "$id already completed 100 epochs and final evaluation"
+           "$PY" -c 'import torch,sys; s=torch.load(sys.argv[1],map_location="cpu",weights_only=False); e=s.get("early_stop",{}); assert s["epoch"]==100 or (e.get("stopped") and e.get("patience")==int(sys.argv[2]))' \
+             "$OUT/$id/last.ckpt" "$EARLY_STOP_PATIENCE"; then
+          echo "$id already completed training and final evaluation"
           continue
         fi
         resume=()
         [[ ! -s "$OUT/$id/last.ckpt" ]] || resume=(--resume "$OUT/$id/last.ckpt")
         "$PY" -u -m scripts.train_stage2_minkowski_completion \
           "${common[@]}" --output-root "$OUT/$id" --epochs 100 \
+          --early-stop-patience "$EARLY_STOP_PATIENCE" \
           "${resume[@]}" 2>&1 | tee -a "$OUT/$id.log"
       fi
     done
@@ -239,16 +247,19 @@ run_matrix() {
 }
 
 require_existing_cache
+source_revision_args=()
+[[ -z "${SOURCE_REV:-}" ]] || source_revision_args=(--source-revision "$SOURCE_REV")
 "$PY" -m scripts.record_stage2_architecture_environment \
-  --output "$OUT/environment.json" --repository "$REPO" --pointops "$UPSTREAM"
+  --output "$OUT/environment.json" --repository "$REPO" --pointops "$UPSTREAM" \
+  "${source_revision_args[@]}"
 train_target
 train_radar_pointnet2
 train_radar_voxel
 train_faulty_lidar voxelnet faulty_lidar_voxel
 train_faulty_lidar pointnetpp faulty_lidar_pointnet2
 for name in target_ae radar_pointnet2 radar_voxel faulty_lidar_voxel faulty_lidar_pointnet2; do
-  "$PY" -c 'import torch,sys; p=sys.argv[1]; expected=int(sys.argv[2]); epoch=torch.load(p,map_location="cpu",weights_only=False)["epoch"]; assert epoch==expected, f"{p}: expected epoch {expected}, found {epoch}"' \
-    "$OUT/$name/last.ckpt" "$SHARED_EPOCHS"
+  "$PY" -c 'import torch,sys; p=sys.argv[1]; expected=int(sys.argv[2]); patience=int(sys.argv[3]); s=torch.load(p,map_location="cpu",weights_only=False); e=s.get("early_stop",{}); assert s["epoch"]==expected or (e.get("stopped") and e.get("patience")==patience), f"{p}: checkpoint stopped before epoch {expected} without meeting patience {patience}"' \
+    "$OUT/$name/last.ckpt" "$SHARED_EPOCHS" "$EARLY_STOP_PATIENCE"
 done
 cache_point_features
 if [[ "$MODE" == all ]]; then

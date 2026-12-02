@@ -28,6 +28,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repository", type=Path, required=True)
+    parser.add_argument("--source-revision", help="Pinned downloaded source revision")
     parser.add_argument("--pointops", type=Path, required=True)
     args = parser.parse_args()
     record = {
@@ -38,7 +39,7 @@ def main() -> None:
         "spconv_cu120": _version("spconv-cu120"),
         "mamba_ssm": _version("mamba-ssm"),
         "causal_conv1d": _version("causal-conv1d"),
-        "benchmark_git_revision": _revision(args.repository),
+        "benchmark_git_revision": (args.source_revision or _revision(args.repository)),
         "pointops_git_revision": _revision(args.pointops),
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

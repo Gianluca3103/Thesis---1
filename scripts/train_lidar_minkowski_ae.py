@@ -17,6 +17,8 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from scripts.validation_early_stop import advance, message, restore
+
 from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _inside, _keys, _targets_at
 from models.lidar_minkowski_ae_data import CleanVoxelFrames, summarize_counts
 from models.radar_lidar_stage2.sparse_geometry import GRID
@@ -113,6 +115,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--early-stop-patience", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--width", type=int, default=32)
@@ -177,6 +180,7 @@ def main() -> None:
     if history.exists() and args.resume is None:
         parser.error("Existing run needs --resume or a new --output-root")
     first, best = 1, -1.0
+    saved = None
     if args.resume is not None:
         saved = torch.load(args.resume, map_location="cpu", weights_only=False)
         if any(saved.get(key) != value for key, value in identity.items()):
@@ -184,22 +188,29 @@ def main() -> None:
         model.load_state_dict(saved["model_state"])
         optimizer.load_state_dict(saved["optimizer"])
         first, best = int(saved["epoch"]) + 1, float(saved["best_val_iou"])
+    early_stop = restore(saved, args.early_stop_patience)
     print(f"Minkowski LiDAR AE: {sum(p.numel() for p in model.parameters()):,} "
           f"parameters, {len(train)} train / {len(val)} val frames, "
           f"width={args.width}, downsampling={2**args.levels}x", flush=True)
     for epoch in range(first, args.epochs + 1):
+        if early_stop["stopped"]:
+            print(message(early_stop), flush=True)
+            break
         training = _run(model, train_loader, device, optimizer=optimizer,
                         threshold=args.threshold, label=f"LiDAR AE train {epoch:03d}")
         validation = _run(model, val_loader, device, optimizer=None,
                           threshold=args.threshold, label=f"LiDAR AE val {epoch:03d}")
         improved = validation["exact_iou"] > best
         best = max(best, validation["exact_iou"])
+        early_stop = advance(early_stop, validation["loss"], epoch)
         record = {"epoch": epoch, "train": training, "val": validation,
-                  "best_val_iou": best, "threshold": args.threshold}
+                  "best_val_iou": best, "threshold": args.threshold,
+                  "early_stop": early_stop}
         with history.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record) + "\n")
         saved = {**identity, "epoch": epoch, "best_val_iou": best,
-                 "model_state": model.state_dict(), "optimizer": optimizer.state_dict()}
+                 "model_state": model.state_dict(), "optimizer": optimizer.state_dict(),
+                 "early_stop": early_stop}
         _save(args.output_root / "last.ckpt", saved)
         if improved:
             _save(args.output_root / "best.ckpt", saved)
@@ -209,6 +220,9 @@ def main() -> None:
               f"val_F1={validation['exact_f1']:.2%} "
               f"candidate_recall_ceiling={validation['candidate_recall_ceiling']:.2%} "
               f"best_IoU={best:.2%}", flush=True)
+        if early_stop["stopped"]:
+            print(message(early_stop), flush=True)
+            break
     print(f"Checkpoints and history: {args.output_root}", flush=True)
 
 

@@ -91,6 +91,14 @@ cache only when its data loader has a frame limit; full training still requires
 the complete split. Smoke mode does not launch the 100-epoch Stage II runs.
 The default `all` mode retains the full benchmark.
 
+In `all` mode, each of the five shared models and 20 Stage II denoisers trains
+for at most 100 epochs. Strictly lower validation loss resets a 15-epoch
+patience counter; 15 consecutive epochs without a lower value stop that model.
+The counter is saved in `last.ckpt` and survives a restart. Stage II uses its
+every-epoch validation noise MSE for this decision; the other models use their
+every-epoch validation training loss. Existing IoU/F1 checkpoint selection
+and final validation/test evaluation remain unchanged.
+
 The injector footprint is a synthetic oracle. It is not available for
 unknown real-world faults. These results evaluate the prescribed synthetic
 reconstruction area, not deployment-ready fault localization.

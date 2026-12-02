@@ -18,6 +18,8 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from scripts.validation_early_stop import advance, message, restore
+
 from models.lidar_encoder_ablation import LidarLatentEncoder
 from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _inside, _keys, _targets_at
 from models.lidar_minkowski_ae_data import CleanVoxelFrames
@@ -224,6 +226,7 @@ def main() -> None:
     parser.add_argument("--decoder-checkpoint", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--early-stop-patience", type=int, default=0)
     parser.add_argument("--width", type=int, default=128)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--lr", type=float, default=3e-4)
@@ -268,6 +271,7 @@ def main() -> None:
         optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                       weight_decay=1e-4)
         first, best = 1, -1.0
+        saved = None
         if last.exists():
             saved = torch.load(last, map_location="cpu", weights_only=False)
             if any(saved.get(key) != value for key, value in identity.items()):
@@ -277,10 +281,14 @@ def main() -> None:
             first, best = int(saved["epoch"]) + 1, float(saved["best_iou"])
         elif (args.output_root / "history.jsonl").exists():
             raise ValueError("History exists without a resume checkpoint")
+        early_stop = restore(saved, args.early_stop_patience)
         print(f"{args.variant} LiDAR encoder: {sum(p.numel() for p in model.parameters()):,} "
               f"trainable parameters; frozen decoder SHA-256 {identity['decoder_sha256']}",
               flush=True)
         for epoch in range(first, args.epochs + 1):
+            if early_stop["stopped"]:
+                print(message(early_stop), flush=True)
+                break
             training = _run(model, teacher, train, device, args, split="train",
                             epoch=epoch, optimizer=optimizer)
             validation = _run(model, teacher, val, device, args, split="val",
@@ -288,13 +296,16 @@ def main() -> None:
             score = validation["decoded"]["iou"]
             improved = score > best
             best = max(best, score)
+            early_stop = advance(early_stop, validation["loss"], epoch)
             record = {"epoch": epoch, "train": training, "val": validation,
-                      "best_val_decoded_iou": best, "threshold": 0.5}
+                      "best_val_decoded_iou": best, "threshold": 0.5,
+                      "early_stop": early_stop}
             with (args.output_root / "history.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record) + "\n")
             saved = {**identity, "epoch": epoch, "best_iou": best,
                      "model_state": model.state_dict(),
-                     "optimizer": optimizer.state_dict()}
+                     "optimizer": optimizer.state_dict(),
+                     "early_stop": early_stop}
             _save(last, saved)
             if improved:
                 _save(best_path, saved)
@@ -303,6 +314,9 @@ def main() -> None:
                   f"clean_reconstruction_IoU={score:.2%} "
                   f"candidate_ceiling={validation['candidate_recall_ceiling']:.2%} "
                   f"best={best:.2%}", flush=True)
+            if early_stop["stopped"]:
+                print(message(early_stop), flush=True)
+                break
         return
     if not best_path.is_file():
         parser.error("Train first; best.ckpt is missing")

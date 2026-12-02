@@ -32,6 +32,7 @@ SHARED_KEYS = (
     "faulty_lidar_pointnet2_checkpoint", "fixed_cache", "support_cache",
     "fault_cache", "fault_regions", "radar_cache", "diffusion",
     "latent_scale", "seed", "epochs", "batch_size", "learning_rate",
+    "early_stop_patience",
 )
 
 
@@ -135,7 +136,8 @@ def lock_assets(shared: dict) -> dict:
             "diffusion": shared["diffusion"],
             "latent_scale": shared["latent_scale"],
             "training": {key: shared[key] for key in
-                         ("seed", "epochs", "batch_size", "learning_rate")}}
+                         ("seed", "epochs", "batch_size", "learning_rate",
+                          "early_stop_patience")}}
 
 
 def verify_lock(lock: dict) -> None:

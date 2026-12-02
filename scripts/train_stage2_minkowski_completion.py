@@ -20,6 +20,8 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from scripts.validation_early_stop import advance, message, restore
+
 from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _keys
 from models.radar_lidar_crossmodal_v1.pipeline_data import paired_dataset
 from models.radar_lidar_crossmodal_v1.radar_pruner_cache import RadarSupportCache, identity as support_identity
@@ -533,6 +535,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--epochs", type=int, default=75)
+    parser.add_argument("--early-stop-patience", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--lr", type=float, default=2e-4)
@@ -616,6 +619,7 @@ def main() -> None:
     args.output_root.mkdir(parents=True, exist_ok=True)
     first, best = 1, -1.0
     checkpoint = args.checkpoint if args.phase == "evaluate" else args.resume
+    saved = None
     if checkpoint is not None:
         saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
         if saved.get("identity") != identity:
@@ -629,6 +633,8 @@ def main() -> None:
         parser.error("Evaluation requires --checkpoint")
     elif (args.output_root / "last.ckpt").exists():
         parser.error("Existing checkpoint needs --resume or a new output directory")
+    early_stop = restore(saved if args.phase == "train" else None,
+                         args.early_stop_patience if args.phase == "train" else 0)
     val_loader, n_val = _build_loader(args, "val", limit=args.val_limit,
                                       batch_size=args.batch_size)
     if args.phase == "train":
@@ -638,6 +644,9 @@ def main() -> None:
               f"trainable parameters; {n_train} train / {n_val} val frames; "
               "frozen audited LiDAR decoder; radar width 768", flush=True)
         for epoch in range(first, args.epochs + 1):
+            if early_stop["stopped"]:
+                print(message(early_stop), flush=True)
+                break
             started = time.perf_counter()
             torch.cuda.reset_peak_memory_stats(device)
             train = _epoch(train_loader, autoencoder, model, optimizer,
@@ -646,6 +655,7 @@ def main() -> None:
             val = _epoch(val_loader, autoencoder, model, None,
                          alpha_bars, device, args, epoch, label="val",
                          conditioner=conditioner)
+            early_stop = advance(early_stop, val["noise_mse"], epoch)
             full = None
             if epoch == 1 or epoch % args.reconstruction_val_every == 0 or epoch == args.epochs:
                 full = _evaluate(val_loader, autoencoder, model, alpha_bars,
@@ -660,6 +670,7 @@ def main() -> None:
                 improved = False
             record = {"epoch": epoch, "train": train, "val": val,
                       "reconstruction": full, "best_full_exact_iou": best,
+                      "early_stop": early_stop,
                       "epoch_seconds": time.perf_counter() - started,
                       "peak_cuda_gib": (torch.cuda.max_memory_allocated(device) /
                                         1024 ** 3),
@@ -668,7 +679,7 @@ def main() -> None:
                 stream.write(json.dumps(record) + "\n")
             payload = {"identity": identity, "epoch": epoch,
                        "model": model.state_dict(), "optimizer": optimizer.state_dict(),
-                       "best_val_iou": best}
+                       "best_val_iou": best, "early_stop": early_stop}
             _atomic_save(args.output_root / "last.ckpt", payload)
             if improved:
                 _atomic_save(args.output_root / "best_iou.ckpt", payload)
@@ -687,6 +698,9 @@ def main() -> None:
                          f"full_IoU@0.2m={scene['faulty']['iou_0p2m']:.2%}->"
                          f"{scene['completed']['iou_0p2m']:.2%}")
             print(text, flush=True)
+            if early_stop["stopped"]:
+                print(message(early_stop), flush=True)
+                break
         checkpoint = args.output_root / "best_iou.ckpt"
         if not checkpoint.is_file():
             raise RuntimeError("Training did not produce a best IoU checkpoint")

@@ -12,7 +12,7 @@ from models.radar_lidar_stage2.benchmark_backbones import (
 )
 
 
-WIDTHS = (64, 80, 96, 112, 128, 144, 160, 176, 192, 224,
+WIDTHS = (64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 240,
           256, 288, 320, 384, 448, 512)
 
 
@@ -43,6 +43,10 @@ def main() -> None:
             "capacity_difference_fraction": (parameters - baseline) / baseline,
             "within_ten_percent": abs(parameters - baseline) <= baseline * 0.1,
         }
+    outside = [name for name, row in report.items()
+               if not row["within_ten_percent"]]
+    if outside:
+        raise ValueError(f"Architectures outside 10% capacity tolerance: {outside}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if args.output.exists() and json.loads(args.output.read_text(encoding="utf-8")) != report:
         raise ValueError("Capacity choices changed after benchmark preparation")

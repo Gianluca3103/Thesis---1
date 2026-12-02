@@ -12,6 +12,7 @@ def main() -> None:
     parser.add_argument("--cache-out", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=3103)
+    parser.add_argument("--early-stop-patience", type=int, default=0)
     args = parser.parse_args()
     cache, output = args.cache_out.resolve(), args.output_root.resolve()
     shared = {
@@ -30,6 +31,7 @@ def main() -> None:
                       "validation_steps": 64, "bce_weight": 0},
         "latent_scale": 4.0, "seed": args.seed, "epochs": 100,
         "batch_size": 4, "learning_rate": 0.0002,
+        "early_stop_patience": args.early_stop_patience,
     }
     output.mkdir(parents=True, exist_ok=True)
     path = output / "shared.json"

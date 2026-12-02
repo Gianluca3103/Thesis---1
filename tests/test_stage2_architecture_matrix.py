@@ -18,7 +18,7 @@ class MatrixTests(unittest.TestCase):
         self.shared = {key: str(self.root / key) for key in SHARED_KEYS}
         self.shared.update(diffusion={"steps": 1000}, latent_scale=4,
                            seed=3103, epochs=100, batch_size=4,
-                           learning_rate=0.0002)
+                           learning_rate=0.0002, early_stop_patience=15)
         for key in SHARED_KEYS[:5]:
             Path(self.shared[key]).write_bytes(b"checkpoint")
         for split in ("train", "val", "test"):

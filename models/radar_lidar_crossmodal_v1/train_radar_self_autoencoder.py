@@ -12,6 +12,8 @@ import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from scripts.validation_early_stop import advance, message, restore
+
 from .filtered_radar_cache import FilteredRadarCache
 from .radar_self_autoencoder import (
     SLOTS, RadarSelfAutoencoder, collate_filtered_radar, decoded_points,
@@ -117,6 +119,7 @@ def main() -> None:
                         help="Omit to initialize the radar encoder and decoder from scratch")
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--early-stop-patience", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
@@ -197,6 +200,7 @@ def main() -> None:
     if history.exists() and args.resume is None:
         parser.error("Existing radar self-reconstruction history requires --resume")
     start, best = 1, -1.0
+    saved = None
     if args.resume is not None:
         saved = torch.load(args.resume, map_location="cpu", weights_only=False)
         if saved.get("identity") != identity:
@@ -205,23 +209,29 @@ def main() -> None:
         optimizer.load_state_dict(saved["optimizer"])
         start, best = int(saved["epoch"]) + 1, float(saved["best_point_f1_0p2m"])
         print(f"Resuming radar self-autoencoder at epoch {start}", flush=True)
+    early_stop = restore(saved, args.early_stop_patience)
     for epoch in range(start, args.epochs + 1):
+        if early_stop["stopped"]:
+            print(message(early_stop), flush=True)
+            break
         training = _epoch(model, loaders["train"], optimizer, args.device,
                           threshold=args.threshold, name=f"Radar self AE train {epoch:03d}")
         with torch.no_grad():
             validation = _epoch(model, loaders["val"], None, args.device,
                                 threshold=args.threshold, name=f"Radar self AE val {epoch:03d}")
+        early_stop = advance(early_stop, validation["total_loss"], epoch)
         score = validation["point_f1_0p2m"]
         improved = score > best
         if improved:
             best = score
         record = {"epoch": epoch, "train": training, "val": validation,
-                  "best_point_f1_0p2m": best}
+                  "best_point_f1_0p2m": best, "early_stop": early_stop}
         with history.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record) + "\n")
         checkpoint = {"identity": identity, "epoch": epoch,
                       "model": model.state_dict(), "optimizer": optimizer.state_dict(),
-                      "best_point_f1_0p2m": best, "record": record}
+                      "best_point_f1_0p2m": best, "record": record,
+                      "early_stop": early_stop}
         _save(args.output_root / "last.ckpt", checkpoint)
         if improved:
             _save(args.output_root / "best.ckpt", checkpoint)
@@ -233,6 +243,9 @@ def main() -> None:
               f"{validation['point_recall_0p2m']:.2%} "
               f"point_ceiling={validation['point_ceiling']:.2%} "
               f"best_F1={best:.2%}", flush=True)
+        if early_stop["stopped"]:
+            print(message(early_stop), flush=True)
+            break
     print(f"Best checkpoint: {args.output_root / 'best.ckpt'}", flush=True)
 
 

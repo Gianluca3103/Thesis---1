@@ -14,6 +14,8 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
+from scripts.validation_early_stop import advance, message, restore
+
 from scripts.official_dpcc_radar_data import reconstruction_counts, summarize_counts
 from scripts.pointnetpp_stage2_radar_data import (
     Stage2RadarFrames, Stage2RadarScale, VERSION as CACHE_VERSION,
@@ -146,6 +148,7 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--split", choices=("val", "test"), default="val")
     parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--early-stop-patience", type=int, default=0)
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--input-points", type=int, default=2048)
@@ -241,11 +244,15 @@ def main() -> None:
         best_iou, best_f1 = saved["best_iou"], saved["best_f1"]
         start = saved["epoch"] + 1
         print(f"Resuming at epoch {start}", flush=True)
+    early_stop = restore(saved, args.early_stop_patience)
     train_loader = make_loader(train, scale, args.input_points,
                                args.batch_size, args.workers, training=True)
     val_loader = make_loader(val, scale, args.input_points,
                              args.batch_size, args.workers, training=False)
     for epoch in range(start, args.epochs + 1):
+        if early_stop["stopped"]:
+            print(message(early_stop), flush=True)
+            break
         model.train()
         totals = {name: 0.0 for name in ("total", "chamfer", "close", "feature")}
         trained = 0
@@ -270,19 +277,22 @@ def main() -> None:
         validation = evaluate(model, val_loader, scale,
                               f"{args.variant} Stage-II radar val {epoch:03d}")
         scheduler.step(validation["total_loss"])
+        early_stop = advance(early_stop, validation["total_loss"], epoch)
         training = {f"{name}_loss": total / trained for name, total in totals.items()}
         improved_iou = validation["voxel_iou"] > best_iou
         improved_f1 = validation["point_f1_0p2m"] > best_f1
         best_iou = max(best_iou, validation["voxel_iou"])
         best_f1 = max(best_f1, validation["point_f1_0p2m"])
         row = {"epoch": epoch, "train": training, "val": validation,
-               "learning_rate": optimizer.param_groups[0]["lr"]}
+               "learning_rate": optimizer.param_groups[0]["lr"],
+               "early_stop": early_stop}
         with (args.output_root / "history.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row) + "\n")
         checkpoint = {"epoch": epoch, "identity": identity,
                       "model": model.state_dict(), "optimizer": optimizer.state_dict(),
                       "scheduler": scheduler.state_dict(),
-                      "best_iou": best_iou, "best_f1": best_f1}
+                      "best_iou": best_iou, "best_f1": best_f1,
+                      "early_stop": early_stop}
         save_checkpoint(last_path, checkpoint)
         if improved_iou:
             save_checkpoint(args.output_root / "best_iou.ckpt", checkpoint)
@@ -294,6 +304,9 @@ def main() -> None:
               f"point_F1@0.2m={validation['point_f1_0p2m']:.2%} "
               f"Chamfer={validation['chamfer_squared_m2']:.5f}m2 "
               f"lr={optimizer.param_groups[0]['lr']:.2g}", flush=True)
+        if early_stop["stopped"]:
+            print(message(early_stop), flush=True)
+            break
 
 
 if __name__ == "__main__":
