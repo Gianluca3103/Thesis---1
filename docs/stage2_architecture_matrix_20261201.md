@@ -62,11 +62,11 @@ The upstream revisions inspected while designing these adapters were LiDiff
 `ad8172ae963a2067a8c7d938f890bce3b7e46642` (Apache-2.0), and TFDM
 `12786418b49ce97ddf802c7edb40dbd64c0621f4` (no visible repository
 license). The actual Mamba CUDA package is pinned to `mamba-ssm==2.2.5`, with
-`causal-conv1d==1.5.0.post8`; the PointNet++ operators use D-PCC revision
+`causal-conv1d==1.5.2`; the PointNet++ operators use D-PCC revision
 `d738f59284e505166d26127dbe21cc71e2fa62c9`. The adaptations are not
 claims of exact reproduction of the published systems.
 The installer builds causal-conv1d from its complete GitHub source at
-`82867a9d2e6907cc0f637ac6aff318f696838548` and Mamba from
+`69e6dadc28b169a4c49cb86b586f64ee90242c70` and Mamba from
 `e0761ece1db07e0949dd88b4f4cd440420a19fd9`; the PyPI causal-conv1d
 source archive omits a C++ source file required for local compilation.
 
