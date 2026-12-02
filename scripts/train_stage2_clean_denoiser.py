@@ -72,15 +72,22 @@ class _CleanRows:
                  faulty_root: Path | None = None, split: str | None = None,
                  *, include_full_clean: bool = False,
                  fault_regions: FaultRegionCache | None = None,
-                 radar_features=None):
+                 radar_features=None, filtered_radar=None):
         self.dataset = dataset
         self.cache = cache
         self.limit = len(dataset) if limit is None else min(len(dataset), limit)
         self.faulty_root = faulty_root
         self.split = split
+        self.fault_kinds = (json.loads((faulty_root / split / "manifest.json")
+                                       .read_text(encoding="utf-8")).get("frame_faults", {})
+                            if faulty_root is not None else {})
         self.include_full_clean = include_full_clean
         self.fault_regions = fault_regions
         self.radar_features = radar_features
+        self.filtered_radar = filtered_radar
+        self.filtered_index = ({frame_id: index for index, frame_id in
+                                enumerate(filtered_radar.ids)}
+                               if filtered_radar is not None else None)
 
     def __len__(self) -> int:
         return self.limit
@@ -98,6 +105,7 @@ class _CleanRows:
             result["full_clean_xyz"] = row["clean_lidar"][:, :3]
         if self.faulty_root is not None:
             result.update({"radar": row["radar"],
+                           "fault_kind": self.fault_kinds.get(row["frame_id"]),
                            "faulty_xyz": load_faulty(
                                self.faulty_root, self.split, row["frame_id"]),
                            "support_mask": mask})
@@ -105,6 +113,9 @@ class _CleanRows:
             xyz, features = self.radar_features.get(row["frame_id"])
             result.update({"learned_radar_xyz": xyz,
                            "learned_radar_features": features})
+        if self.filtered_radar is not None:
+            result["filtered_radar"] = self.filtered_radar.load(
+                self.filtered_index[row["frame_id"]])
         return result
 
 

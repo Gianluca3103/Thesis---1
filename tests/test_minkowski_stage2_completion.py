@@ -108,6 +108,29 @@ class MinkowskiCompletionSitesTest(unittest.TestCase):
         self.assertIsNone(prepared[7])
         self.assertEqual(prepared[1].tolist(), [[0, 2, 2, 0]])
 
+    def test_structural_inference_does_not_use_clean_target_encoder(self):
+        class NoCleanEncoder:
+            def encode(self, occupied):
+                raise AssertionError("Inference tried to encode clean LiDAR")
+
+        class FakeConditioner:
+            def __call__(self, rows, parents, faulty_xyz):
+                self.asserted = faulty_xyz[0].shape
+                return (torch.ones((len(parents), 768)),
+                        torch.ones((len(parents), 64)),
+                        torch.ones(len(parents), dtype=torch.bool))
+
+        row = {"fine_zyx": torch.tensor([[1, 2, 3]]),
+               "faulty_xyz": torch.tensor([[0.7, -15.5, -1.6]]),
+               "full_clean_xyz": object()}
+        conditioner = FakeConditioner()
+        prepared = _prepare([row], NoCleanEncoder(), torch.device("cpu"),
+                            training_target=False, conditioner=conditioner)
+        self.assertEqual(conditioner.asserted, (1, 3))
+        self.assertIsNone(prepared[2])
+        self.assertIsNone(prepared[7])
+        self.assertEqual(prepared[6].shape, (1, 768))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,115 @@
+"""Frozen structural conditioning at the same radar-selected latent sites.
+
+Every branch reads measured radar or surviving faulty LiDAR only. The clean
+LiDAR target encoder and reconstruction decoder live in the shared trainer.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from models.lidar_encoder_ablation import LidarLatentEncoder
+from models.radar_lidar_crossmodal_v1.encoder import GRID as RADAR_GRID
+from models.radar_lidar_crossmodal_v1.radar_self_autoencoder import RadarSelfAutoencoder
+
+from .minkowski_completion import (
+    RADAR_CHANNELS, gather_codes, radar_anchor_features, voxelize_bxyz,
+)
+from .sparse_geometry import GRID
+
+
+def _read_model(path: Path) -> dict:
+    if not Path(path).is_file():
+        raise FileNotFoundError(f"Missing frozen conditioning checkpoint: {path}")
+    return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def _interpolate(query_xyz: torch.Tensor, source_xyz: torch.Tensor,
+                 source_features: torch.Tensor, *, chunk=2048) -> torch.Tensor:
+    output = source_features.new_zeros((len(query_xyz), source_features.shape[1]))
+    if not len(source_xyz) or not len(query_xyz):
+        return output
+    k = min(3, len(source_xyz))
+    for indices in torch.arange(len(query_xyz), device=query_xyz.device).split(chunk):
+        distances, nearest = torch.cdist(query_xyz[indices], source_xyz).topk(
+            k, largest=False)
+        weights = distances.clamp_min(0.05).reciprocal()
+        weights /= weights.sum(1, keepdim=True)
+        output[indices] = (source_features[nearest] * weights[..., None]).sum(1)
+    return output
+
+
+class FrozenConditioning(nn.Module):
+    def __init__(self, *, radar_variant: str, lidar_variant: str,
+                 radar_checkpoint: Path, lidar_checkpoint: Path,
+                 device: torch.device):
+        super().__init__()
+        if radar_variant not in ("voxel", "pointnet2") or lidar_variant not in (
+                "voxel", "pointnet2"):
+            raise ValueError("Unknown structural conditioning variant")
+        self.radar_variant, self.lidar_variant = radar_variant, lidar_variant
+        if radar_variant == "voxel":
+            saved = _read_model(radar_checkpoint)
+            if not saved.get("identity", {}).get("stage2_cropped_radar"):
+                raise ValueError("Radar voxel AE was not trained on the Stage-II radar crop")
+            self.radar_model = RadarSelfAutoencoder(None)
+            self.radar_model.load_state_dict(saved["model"], strict=True)
+            self.radar_model.to(device).eval().requires_grad_(False)
+        else:
+            self.radar_model = None
+        saved = _read_model(lidar_checkpoint)
+        expected = "voxelnet" if lidar_variant == "voxel" else "pointnetpp"
+        if saved.get("variant") != expected or "source_fault_manifest_sha256" not in saved:
+            raise ValueError("LiDAR structural checkpoint was not trained faulty-to-faulty")
+        self.lidar_model = LidarLatentEncoder(expected, saved["width"])
+        self.lidar_model.load_state_dict(saved["model_state"], strict=True)
+        self.lidar_model.to(device).eval().requires_grad_(False)
+
+    @torch.no_grad()
+    def forward(self, rows: list[dict], parents: torch.Tensor,
+                faulty_xyz: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor,
+                                                       torch.Tensor]:
+        device = parents.device
+        clouds = [xyz.to(device=device, dtype=torch.float32)
+                  for xyz in faulty_xyz]
+        combined = torch.cat(clouds)
+        batch = torch.cat([torch.full((len(xyz),), i, device=device,
+                                      dtype=torch.long)
+                           for i, xyz in enumerate(clouds)])
+        fine = voxelize_bxyz(combined, batch)
+        source_sites, source_features = self.lidar_model(fine)
+        lidar, present = gather_codes(source_sites, source_features, parents)
+        if self.radar_variant == "pointnet2":
+            anchors = [(row["learned_radar_xyz"].to(device),
+                        row["learned_radar_features"].to(device))
+                       for row in rows]
+            radar = radar_anchor_features(parents, anchors)
+        else:
+            radar = lidar.new_zeros((len(parents), RADAR_CHANNELS))
+            minimum = lidar.new_tensor(GRID.minimum_xyz)
+            size = lidar.new_tensor(GRID.voxel_xyz)
+            for frame, row in enumerate(rows):
+                selected = torch.where(parents[:, 0] == frame)[0]
+                if not len(selected):
+                    continue
+                returns = row["filtered_radar"].to(device=device,
+                                                   dtype=torch.float32)
+                if not len(returns):
+                    continue
+                sites = self.radar_model.encoder(
+                    returns[None], torch.ones((1, len(returns)),
+                                                 device=device, dtype=torch.bool))
+                if not len(sites.coords):
+                    continue
+                source_xyz = sites.centers_xyz(RADAR_GRID)
+                query_xyz = minimum + (parents[selected, 1:].to(lidar.dtype) + 1) * size
+                values = _interpolate(query_xyz, source_xyz, sites.features)
+                radar[selected] = F.pad(values, (0, RADAR_CHANNELS - values.shape[1]))
+        if radar.shape != (len(parents), RADAR_CHANNELS) or lidar.shape != (
+                len(parents), 64):
+            raise RuntimeError("Structural features are not aligned to shared sites")
+        return radar, lidar, present

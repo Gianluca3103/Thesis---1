@@ -21,6 +21,7 @@ from tqdm import tqdm
 from models.lidar_encoder_ablation import LidarLatentEncoder
 from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _inside, _keys, _targets_at
 from models.lidar_minkowski_ae_data import CleanVoxelFrames
+from models.lidar_faulty_ae_data import FaultyVoxelFrames
 from models.radar_lidar_stage2.completion_eval import overlap_counts, rates, voxel_centers
 from models.radar_lidar_stage2.minkowski_completion import decode_codes, gather_codes
 from models.radar_lidar_stage2.sparse_geometry import GRID
@@ -200,10 +201,15 @@ def _load_teacher(path: Path, device: torch.device):
 def _identity(args, train: CleanVoxelFrames, val: CleanVoxelFrames) -> dict:
     def digest(data):
         return hashlib.sha256("\n".join(f.frame_id for f in data.frames).encode()).hexdigest()
-    return {"version": VERSION, "variant": args.variant, "width": args.width,
+    identity = {"version": VERSION, "variant": args.variant, "width": args.width,
             "distill_weight": args.distill_weight, "seed": args.seed,
             "grid": asdict(GRID), "decoder_sha256": _sha256(args.decoder_checkpoint),
             "train_ids_sha256": digest(train), "val_ids_sha256": digest(val)}
+    if args.source_fault_root is not None:
+        identity["source_fault_manifest_sha256"] = {
+            split: _sha256(args.source_fault_root / split / "manifest.json")
+            for split in ("train", "val")}
+    return identity
 
 
 def main() -> None:
@@ -213,6 +219,8 @@ def main() -> None:
     parser.add_argument("--variant", choices=("pointnetpp", "voxelnet"), required=True)
     parser.add_argument("--vod-root", type=Path, required=True)
     parser.add_argument("--cache-root", type=Path, required=True)
+    parser.add_argument("--source-fault-root", type=Path,
+                        help="Train the structural encoder on frozen faulty-to-faulty frames")
     parser.add_argument("--decoder-checkpoint", type=Path, required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=100)
@@ -224,12 +232,18 @@ def main() -> None:
     parser.add_argument("--train-limit", type=int)
     parser.add_argument("--val-limit", type=int)
     args = parser.parse_args()
+    def dataset(split, limit=None):
+        if args.source_fault_root is not None:
+            return FaultyVoxelFrames(args.vod_root, split,
+                                     fault_root=args.source_fault_root, limit=limit)
+        return CleanVoxelFrames(args.vod_root, split,
+                                cache_root=args.cache_root, limit=limit)
     if (args.epochs < 1 or args.width < 16 or args.width % 2 or args.workers < 0
             or args.lr <= 0 or args.distill_weight < 0):
         parser.error("Invalid training settings")
     if args.phase == "cache":
         for split in ("train", "val", "test"):
-            data = CleanVoxelFrames(args.vod_root, split, cache_root=args.cache_root)
+            data = dataset(split)
             for index in tqdm(range(len(data)), desc=f"Cache LiDAR {split}", unit="frame"):
                 data[index]
             print(f"Cached {split}: {len(data)} frames", flush=True)
@@ -244,10 +258,8 @@ def main() -> None:
     device = torch.device("cuda")
     teacher = _load_teacher(args.decoder_checkpoint, device)
     model = LidarLatentEncoder(args.variant, args.width).to(device)
-    train = CleanVoxelFrames(args.vod_root, "train", cache_root=args.cache_root,
-                             limit=args.train_limit)
-    val = CleanVoxelFrames(args.vod_root, "val", cache_root=args.cache_root,
-                           limit=args.val_limit)
+    train = dataset("train", args.train_limit)
+    val = dataset("val", args.val_limit)
     identity = _identity(args, train, val)
     args.output_root.mkdir(parents=True, exist_ok=True)
     last = args.output_root / "last.ckpt"
@@ -311,7 +323,7 @@ def main() -> None:
             best_threshold = threshold
         print(f"threshold={threshold:.2f} val_reconstruction_IoU="
               f"{result['decoded']['iou']:.2%}", flush=True)
-    test = CleanVoxelFrames(args.vod_root, "test", cache_root=args.cache_root)
+    test = dataset("test")
     report = {"variant": args.variant, "checkpoint_epoch": saved["epoch"],
               "trainable_parameters": sum(p.numel() for p in model.parameters()),
               "decoder_sha256": identity["decoder_sha256"],

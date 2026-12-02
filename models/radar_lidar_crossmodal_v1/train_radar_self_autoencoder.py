@@ -111,7 +111,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw-root", type=Path, required=True)
     parser.add_argument("--cache-root", type=Path, required=True)
-    parser.add_argument("--encoder-checkpoint", type=Path, required=True)
+    parser.add_argument("--stage2-radar-root", type=Path,
+                        help="Use the same cropped, density-filtered radar as Stage II")
+    parser.add_argument("--encoder-checkpoint", type=Path,
+                        help="Omit to initialize the radar encoder and decoder from scratch")
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch-size", type=int, default=8)
@@ -123,16 +126,41 @@ def main() -> None:
     parser.add_argument("--val-limit", type=int)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--device", default="cuda")
+    parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
     if (args.epochs < 1 or args.batch_size < 1 or args.num_workers < 0
             or args.slots < 1 or not 0 < args.threshold < 1):
         parser.error("Invalid training, slot, or threshold setting")
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("CUDA is required for the MinkowskiEngine generative decoder")
-    if not args.encoder_checkpoint.is_file():
+    if args.encoder_checkpoint is not None and not args.encoder_checkpoint.is_file():
         parser.error(f"Missing filtered-radar encoder: {args.encoder_checkpoint}")
-    train = FilteredRadarCache(args.cache_root, args.raw_root, "train")
-    val = FilteredRadarCache(args.cache_root, args.raw_root, "val")
+    torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.seed)
+    if args.stage2_radar_root is None:
+        train = FilteredRadarCache(args.cache_root, args.raw_root, "train")
+        val = FilteredRadarCache(args.cache_root, args.raw_root, "val")
+    else:
+        from scripts.pointnetpp_stage2_radar_data import Stage2RadarFrames
+
+        class CroppedRadarFrames:
+            def __init__(self, split):
+                self.frames = Stage2RadarFrames(args.stage2_radar_root, split)
+                self.frame_ids = list(self.frames.ids)
+
+            def check_complete(self):
+                return None  # Stage2RadarFrames checks every file on construction.
+
+            def __len__(self):
+                return len(self.frame_ids)
+
+            def __getitem__(self, index):
+                return {"frame_id": self.frame_ids[index],
+                        "points": self.frames.load(index)}
+
+        train = CroppedRadarFrames("train")
+        val = CroppedRadarFrames("val")
     train.check_complete()
     val.check_complete()
     if args.train_limit is not None:
@@ -149,13 +177,17 @@ def main() -> None:
     }
     identity = {
         "version": VERSION,
-        "encoder_checkpoint_sha256": _sha256(args.encoder_checkpoint),
+        "encoder_checkpoint_sha256": (_sha256(args.encoder_checkpoint)
+                                       if args.encoder_checkpoint is not None else None),
         "filtered_manifest_sha256": {
-            split: _sha256(args.cache_root / split / "manifest.json")
+            split: _sha256((args.stage2_radar_root or args.cache_root) /
+                           split / "manifest.json")
             for split in ("train", "val")},
+        "stage2_cropped_radar": args.stage2_radar_root is not None,
         "slots": args.slots, "batch_size": args.batch_size,
         "learning_rate": args.learning_rate, "threshold": args.threshold,
         "train_limit": args.train_limit, "val_limit": args.val_limit,
+        "seed": args.seed,
     }
     model = RadarSelfAutoencoder(args.encoder_checkpoint, slots=args.slots).to(args.device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate,

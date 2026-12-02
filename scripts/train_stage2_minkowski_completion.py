@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import time
 
 import torch
 from torch.nn import functional as F
@@ -23,16 +24,20 @@ from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _keys
 from models.radar_lidar_crossmodal_v1.pipeline_data import paired_dataset
 from models.radar_lidar_crossmodal_v1.radar_pruner_cache import RadarSupportCache, identity as support_identity
 from models.radar_lidar_stage2.clean_selected_metrics import (
-    completion_summary, empty_accumulator, full_frame_voxels, summarize)
+    add_frame, completion_summary, empty_accumulator, full_frame_voxels,
+    summarize)
 from models.radar_lidar_stage2.eligible_occupancy_metrics import occupancy_counts
 from models.radar_lidar_stage2.fault_region import FaultRegionCache, cache_identity
 from models.radar_lidar_stage2.minkowski_completion import (
     SparseLatentDenoiser, decode_codes, gather_codes, gather_logits,
     radar_anchor_features, radar_parent_sites, voxelize_bxyz)
+from models.radar_lidar_stage2.benchmark_backbones import ARCHITECTURES, build_backbone
+from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
 from scripts.cache_pointnetpp_stage2_features import RadarFeatureCache
+from scripts.pointnetpp_stage2_radar_data import Stage2RadarFrames
 from scripts.train_stage2_clean_denoiser import _CleanRows, _rows
 
 
@@ -66,13 +71,20 @@ def _dataset(args, split: str, *, limit: int | None):
                        args.data_cache_root / split / "manifest.json"))
     if regions.regions is None:
         raise FileNotFoundError(f"Missing {split} injector footprints")
-    features = RadarFeatureCache(args.radar_feature_root, split,
-                                 sha256(args.radar_checkpoint))
-    if features.feature_channels != 768 or features.manifest["frame_ids"] != ids:
-        raise ValueError(f"{split} radar features are not width-768 aligned frames")
+    features = None
+    filtered_radar = None
+    if args.radar_encoder == "pointnet2":
+        features = RadarFeatureCache(args.radar_feature_root, split,
+                                     sha256(args.radar_checkpoint))
+        if features.feature_channels != 768 or features.manifest["frame_ids"] != ids:
+            raise ValueError(f"{split} radar features are not width-768 aligned frames")
+    else:
+        filtered_radar = Stage2RadarFrames(args.radar_cache_root, split)
+        if filtered_radar.ids != ids:
+            raise ValueError(f"{split} filtered radar does not match fixed frames")
     return _CleanRows(base, support, limit, args.faulty_root, split,
                       include_full_clean=True, fault_regions=regions,
-                      radar_features=features)
+                      radar_features=features, filtered_radar=filtered_radar)
 
 
 def _clouds(rows: list[dict], name: str, device: torch.device):
@@ -85,7 +97,7 @@ def _clouds(rows: list[dict], name: str, device: torch.device):
 
 
 def _prepare(rows: list[dict], autoencoder, device: torch.device,
-             *, training_target: bool):
+             *, training_target: bool, conditioner=None):
     fine, parents = radar_parent_sites(
         [torch.as_tensor(row["fine_zyx"]) for row in rows], device)
     if not len(fine):
@@ -94,9 +106,13 @@ def _prepare(rows: list[dict], autoencoder, device: torch.device,
     if not len(faulty):
         raise RuntimeError("This trial requires nonempty faulty LiDAR")
     with torch.no_grad():
-        faulty_latent = autoencoder.encode(faulty)
-        condition, faulty_present = gather_codes(
-            faulty_latent.C, faulty_latent.F, parents)
+        if conditioner is None:
+            faulty_latent = autoencoder.encode(faulty)
+            condition, faulty_present = gather_codes(
+                faulty_latent.C, faulty_latent.F, parents)
+        else:
+            radar, condition, faulty_present = conditioner(
+                rows, parents, [row["faulty_xyz"] for row in rows])
         if training_target:
             clean = _clouds(rows, "full_clean_xyz", device)
             if not len(clean):
@@ -107,10 +123,11 @@ def _prepare(rows: list[dict], autoencoder, device: torch.device,
             clean_at_gate = torch.isin(_keys(fine), _keys(clean))
         else:
             target = clean_present = clean_at_gate = None
-    anchors = [(row["learned_radar_xyz"].to(device, non_blocking=True),
-                row["learned_radar_features"].to(device, non_blocking=True))
-               for row in rows]
-    radar = radar_anchor_features(parents, anchors)
+    if conditioner is None:
+        anchors = [(row["learned_radar_xyz"].to(device, non_blocking=True),
+                    row["learned_radar_features"].to(device, non_blocking=True))
+                   for row in rows]
+        radar = radar_anchor_features(parents, anchors)
     observed_at_gate = torch.isin(_keys(fine), _keys(faulty))
     return (fine, parents, target, clean_present, condition, faulty_present,
             radar, clean_at_gate, observed_at_gate)
@@ -148,11 +165,13 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
 
 def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             rollout_steps, gradient_steps, seed, generated_bce,
-            deterministic_noise: bool):
-    prepared = _prepare(rows, autoencoder, device, training_target=True)
+            deterministic_noise: bool, conditioner=None,
+            diagnostics: bool = False):
+    prepared = _prepare(rows, autoencoder, device, training_target=True,
+                        conditioner=conditioner)
     if prepared is None:
         return None
-    (fine, parents, target, _, faulty, faulty_present, radar,
+    (fine, parents, target, clean_present, faulty, faulty_present, radar,
      clean_at_gate, observed_at_gate) = prepared
     generator = None
     if deterministic_noise:
@@ -183,14 +202,43 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
         if bool(allowed.any()):
             bce = F.binary_cross_entropy_with_logits(
                 gate_logits[allowed], clean_at_gate[allowed].float())
-    return mse, bce
+    detail = None
+    if diagnostics:
+        site_error = (predicted.detach() - epsilon).square().mean(1)
+        site_time = batch_time[parents[:, 0].long()]
+        bins = torch.div(site_time, 200, rounding_mode="floor").clamp(max=4)
+        detail = {"timestep_error": torch.bincount(
+                      bins, weights=site_error, minlength=5).cpu().tolist(),
+                  "timestep_sites": torch.bincount(bins, minlength=5).cpu().tolist(),
+                  "occupied_error": float(site_error[clean_present].sum()),
+                  "occupied_sites": int(clean_present.sum()),
+                  "empty_error": float(site_error[~clean_present].sum()),
+                  "empty_sites": int((~clean_present).sum()),
+                  "by_fault": {}}
+        for frame, row in enumerate(rows):
+            selected = parents[:, 0] == frame
+            fault = row.get("fault_kind") or "unknown"
+            value = detail["by_fault"].setdefault(fault, [0.0, 0])
+            value[0] += float(site_error[selected].sum())
+            value[1] += int(selected.sum())
+    return mse, bce, detail
 
 
 def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
-           epoch, *, label):
+           epoch, *, label, conditioner=None):
     model.train(optimizer is not None)
+    # Reset the sampler for this epoch. Resuming at epoch N then sees exactly
+    # the same frames, batches, timesteps and Gaussian noise
+    # as an uninterrupted run, independent of backbone initialization.
+    if args.configuration_id is not None and optimizer is not None:
+        loader.generator.manual_seed(args.seed + epoch)
     total = mse_total = bce_total = frames = 0
-    for rows in tqdm(loader, desc=f"Minkowski Stage II {label} {epoch:03d}",
+    detail_total = {"timestep_error": [0.0] * 5,
+                    "timestep_sites": [0] * 5,
+                    "occupied_error": 0.0, "occupied_sites": 0,
+                    "empty_error": 0.0, "empty_sites": 0,
+                    "by_fault": {}}
+    for rows in tqdm(loader, desc=f"Stage II {args.architecture} {label} {epoch:03d}",
                      unit="batch", dynamic_ncols=True):
         if optimizer is not None:
             optimizer.zero_grad(set_to_none=True)
@@ -201,11 +249,14 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
                 rollout_steps=args.rollout_steps,
                 gradient_steps=args.gradient_steps if optimizer is not None else 0,
                 seed=args.seed + epoch if optimizer is not None else args.seed,
-                generated_bce=optimizer is not None,
-                deterministic_noise=optimizer is None)
+                generated_bce=optimizer is not None and args.bce_weight > 0,
+                deterministic_noise=(optimizer is None or
+                                     args.configuration_id is not None),
+                conditioner=conditioner,
+                diagnostics=optimizer is None)
             if result is None:
                 continue
-            mse, bce = result
+            mse, bce, detail = result
             loss = mse + args.bce_weight * bce
             if not torch.isfinite(loss):
                 raise RuntimeError(f"Nonfinite Stage II loss on {rows[0]['frame_id']}")
@@ -217,11 +268,32 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         mse_total += float(mse.detach()) * len(rows)
         bce_total += float(bce.detach()) * len(rows)
         total += float(loss.detach()) * len(rows)
+        if detail is not None:
+            for name in ("timestep_error", "timestep_sites"):
+                detail_total[name] = [a + b for a, b in
+                                      zip(detail_total[name], detail[name])]
+            for name in ("occupied_error", "occupied_sites", "empty_error", "empty_sites"):
+                detail_total[name] += detail[name]
+            for name, value in detail["by_fault"].items():
+                target = detail_total["by_fault"].setdefault(name, [0.0, 0])
+                target[0] += value[0]
+                target[1] += value[1]
     if frames == 0:
         raise RuntimeError(f"No radar-gated partial-loss frames in {label}")
-    return {"frames": frames, "noise_mse": mse_total / max(frames, 1),
+    result = {"frames": frames, "noise_mse": mse_total / max(frames, 1),
             "generated_bce": bce_total / max(frames, 1),
             "total_loss": total / max(frames, 1)}
+    if optimizer is None:
+        result["noise_by_timestep"] = [
+            error / max(sites, 1) for error, sites in
+            zip(detail_total["timestep_error"], detail_total["timestep_sites"])]
+        result["noise_occupied_mse"] = (detail_total["occupied_error"] /
+                                        max(detail_total["occupied_sites"], 1))
+        result["noise_empty_mse"] = (detail_total["empty_error"] /
+                                     max(detail_total["empty_sites"], 1))
+        result["noise_by_fault"] = {key: value[0] / max(value[1], 1)
+                                    for key, value in detail_total["by_fault"].items()}
+    return result
 
 
 def _to_bzyx(coords: torch.Tensor) -> torch.Tensor:
@@ -240,7 +312,8 @@ def _add_occupancy_counts(accumulator: dict, predicted: torch.Tensor,
 
 
 def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
-              *, threshold: float | None, split: str) -> dict:
+              *, threshold: float | None, split: str, conditioner=None,
+              compute_chamfer: bool = False) -> dict:
     """Score all frames, or collect exact full-scene threshold counts."""
     model.eval()
     if threshold is not None:
@@ -248,6 +321,9 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
         faulty_total = empty_accumulator()
         completed_total = empty_accumulator()
         bce_sum = bce_sites = 0
+        by_fault = {}
+        sample_seconds = conditioning_seconds = 0.0
+        latent_squared = latent_absolute = latent_cosine = latent_values = latent_sites = 0
     else:
         bins = {name: {"all": torch.zeros(1001, dtype=torch.long),
                        "true": torch.zeros(1001, dtype=torch.long),
@@ -255,11 +331,17 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                        "target": 0, "frames": 0}
                 for name in ("calibration", "heldout")}
     with torch.no_grad():
-        for rows in tqdm(loader, desc=f"Minkowski Stage II {split}"
+        for rows in tqdm(loader, desc=f"Stage II {args.architecture} {split}"
                          + (" sweep" if threshold is None else " metrics"),
                          unit="batch", dynamic_ncols=True):
+            if compute_chamfer:
+                torch.cuda.synchronize(device)
+                phase_start = time.perf_counter()
             prepared = _prepare(rows, autoencoder, device,
-                                training_target=False)
+                                training_target=False, conditioner=conditioner)
+            if compute_chamfer:
+                torch.cuda.synchronize(device)
+                conditioning_seconds += time.perf_counter() - phase_start
             if prepared is None:
                 fine = torch.empty((0, 4), dtype=torch.int32, device=device)
                 probability = torch.empty(0, dtype=torch.float32, device=device)
@@ -268,10 +350,15 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
             else:
                 (fine, parents, _, _, faulty, present, radar,
                  _, observed_at_gate) = prepared
+                if compute_chamfer:
+                    phase_start = time.perf_counter()
                 x0 = _sample(model, parents, faulty / args.latent_scale, present,
                              radar, alpha_bars, [row["frame_id"] for row in rows],
                              steps=args.validation_steps, seed=args.seed,
                              gradient_steps=0)
+                if compute_chamfer:
+                    torch.cuda.synchronize(device)
+                    sample_seconds += time.perf_counter() - phase_start
                 decoded = decode_codes(autoencoder, parents, x0 * args.latent_scale)
                 gate_logits = gather_logits(decoded.coordinates, decoded.logits,
                                             fine)
@@ -281,6 +368,17 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                 # Ground truth enters only after all model scores are fixed.
                 clean = _clouds(rows, "full_clean_xyz", device)
                 clean_at_gate = torch.isin(_keys(fine), _keys(clean))
+                if compute_chamfer:
+                    reference = autoencoder.encode(clean)
+                    clean_codes, _ = gather_codes(reference.C, reference.F,
+                                                  parents)
+                    errors = x0 * args.latent_scale - clean_codes
+                    latent_squared += float(errors.square().sum())
+                    latent_absolute += float(errors.abs().sum())
+                    latent_cosine += float(F.cosine_similarity(
+                        x0, clean_codes, dim=1, eps=1e-8).sum())
+                    latent_values += errors.numel()
+                    latent_sites += len(parents)
                 if threshold is not None:
                     allowed = ~observed_at_gate
                     if bool(allowed.any()):
@@ -315,16 +413,42 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                     continue
                 predicted = _to_bzyx(local[local_prob >= threshold])
                 target = _to_bzyx(local[local_truth])
-                _add_occupancy_counts(missing, predicted, target)
+                add_counts = add_frame if compute_chamfer else _add_occupancy_counts
+                add_counts(missing, predicted, target)
                 clean, faulty_scene, completed = full_frame_voxels(
                     row["full_clean_xyz"], row["faulty_xyz"], predicted)
-                _add_occupancy_counts(faulty_total, faulty_scene, clean)
-                _add_occupancy_counts(completed_total, completed, clean)
+                add_counts(faulty_total, faulty_scene, clean)
+                add_counts(completed_total, completed, clean)
+                if compute_chamfer:
+                    group = by_fault.setdefault(row["fault_kind"],
+                        {name: empty_accumulator() for name in
+                         ("missing", "faulty", "completed")})
+                    add_frame(group["missing"], predicted, target)
+                    add_frame(group["faulty"], faulty_scene, clean)
+                    add_frame(group["completed"], completed, clean)
     if threshold is not None:
-        return {"split": split, "threshold": threshold,
+        result = {"split": split, "threshold": threshold,
                 "validation_generated_bce": bce_sum / max(bce_sites, 1),
                 "missing_cell_additions": summarize(missing),
                 "full_scene": completion_summary(faulty_total, completed_total)}
+        if compute_chamfer:
+            result["by_fault"] = {key: {
+                "missing_cell_additions": summarize(value["missing"]),
+                "full_scene": completion_summary(value["faulty"],
+                                                 value["completed"])}
+                for key, value in by_fault.items()}
+            result["latent"] = {
+                "mse": latent_squared / max(latent_values, 1),
+                "mae": latent_absolute / max(latent_values, 1),
+                "mean_cosine_similarity": latent_cosine / max(latent_sites, 1)}
+            result["timing"] = {
+                "conditioning_seconds_per_frame": conditioning_seconds /
+                    max(missing["frames"], 1),
+                "sampling_seconds_per_frame": sample_seconds /
+                    max(missing["frames"], 1),
+                "seconds_per_diffusion_step": sample_seconds /
+                    max(missing["frames"] * args.validation_steps, 1)}
+        return result
     return _select_threshold(bins)
 
 
@@ -374,7 +498,8 @@ def _build_loader(args, split, *, limit, batch_size):
     dataset = _dataset(args, split, limit=limit)
     return DataLoader(dataset, batch_size=batch_size, shuffle=split == "train",
                       num_workers=args.workers, collate_fn=_rows,
-                      pin_memory=True, persistent_workers=args.workers > 0), len(dataset)
+                      pin_memory=True, persistent_workers=args.workers > 0,
+                      generator=torch.Generator().manual_seed(args.seed)), len(dataset)
 
 
 def main() -> None:
@@ -385,8 +510,20 @@ def main() -> None:
     parser.add_argument("--faulty-root", type=Path, required=True)
     parser.add_argument("--fault-region-root", type=Path, required=True)
     parser.add_argument("--radar-feature-root", type=Path, required=True)
+    parser.add_argument("--radar-cache-root", type=Path,
+                        help="Frozen density-filtered radar frames for voxel conditioning")
     parser.add_argument("--radar-checkpoint", type=Path, required=True)
     parser.add_argument("--lidar-checkpoint", type=Path, required=True)
+    parser.add_argument("--faulty-lidar-checkpoint", type=Path)
+    parser.add_argument("--architecture", choices=ARCHITECTURES,
+                        default="minkowski_unet")
+    parser.add_argument("--backbone-width", type=int)
+    parser.add_argument("--radar-encoder", choices=("voxel", "pointnet2"),
+                        default="pointnet2")
+    parser.add_argument("--faulty-lidar-encoder",
+                        choices=("minkowski", "voxel", "pointnet2"),
+                        default="minkowski")
+    parser.add_argument("--configuration-id")
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--phase", choices=("train", "evaluate"), default="train")
     parser.add_argument("--skip-final-evaluation", action="store_true",
@@ -417,6 +554,14 @@ def main() -> None:
         parser.error("Invalid training, rollout, or validation settings")
     if not torch.cuda.is_available():
         parser.error("CUDA and MinkowskiEngine are required")
+    if args.radar_encoder == "voxel" and args.radar_cache_root is None:
+        parser.error("Voxel radar conditioning requires --radar-cache-root")
+    if (args.faulty_lidar_encoder != "minkowski" and
+            args.faulty_lidar_checkpoint is None):
+        parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
+    if args.configuration_id is not None and (
+            args.faulty_lidar_encoder == "minkowski" or args.bce_weight != 0):
+        parser.error("Architecture matrix requires a structural LiDAR encoder and pure MSE")
     device = torch.device("cuda")
     torch.manual_seed(args.seed)
     torch.cuda.manual_seed_all(args.seed)
@@ -428,13 +573,29 @@ def main() -> None:
     autoencoder = SparseVoxelAutoencoder(width=32, levels=1).to(device)
     autoencoder.load_state_dict(saved_ae["model_state"])
     autoencoder.eval().requires_grad_(False)
-    model = SparseLatentDenoiser().to(device)
+    model = build_backbone(args.architecture, width=args.backbone_width).to(device)
+    conditioner = None
+    if args.faulty_lidar_encoder != "minkowski":
+        conditioner = FrozenConditioning(
+            radar_variant=args.radar_encoder,
+            lidar_variant=args.faulty_lidar_encoder,
+            radar_checkpoint=args.radar_checkpoint,
+            lidar_checkpoint=args.faulty_lidar_checkpoint,
+            device=device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                   weight_decay=0.01)
     alpha_bars = cosine_alpha_bars(device=device)
     identity = {"revision": REVISION, "grid": asdict(GRID),
+                "configuration_id": args.configuration_id,
+                "architecture": args.architecture,
+                "backbone_width": args.backbone_width,
+                "radar_encoder": args.radar_encoder,
+                "faulty_lidar_encoder": args.faulty_lidar_encoder,
                 "lidar_checkpoint_sha256": sha256(args.lidar_checkpoint),
                 "radar_checkpoint_sha256": sha256(args.radar_checkpoint),
+                "faulty_lidar_checkpoint_sha256": (
+                    sha256(args.faulty_lidar_checkpoint)
+                    if args.faulty_lidar_checkpoint else None),
                 "radar_width": 768, "gate": "12 distinct radar voxels within 1.6 m, partial-loss injector interior",
                 "latent_sites": "radar-gate stride-2 parents, independent of clean/faulty LiDAR",
                 "training": {key: getattr(args, key) for key in (
@@ -446,7 +607,9 @@ def main() -> None:
                                           ("support", args.support_cache_root),
                                           ("faulty", args.faulty_root),
                                           ("regions", args.fault_region_root),
-                                          ("radar_features", args.radar_feature_root))}
+                                          (("radar_features", args.radar_feature_root)
+                                           if args.radar_encoder == "pointnet2" else
+                                           ("filtered_radar", args.radar_cache_root)))}
                               for split in ("train", "val", "test")}}
     args.output_root.mkdir(parents=True, exist_ok=True)
     first, best = 1, -1.0
@@ -469,25 +632,36 @@ def main() -> None:
     if args.phase == "train":
         train_loader, n_train = _build_loader(args, "train", limit=args.train_limit,
                                               batch_size=args.batch_size)
-        print(f"Minkowski Stage II: {sum(p.numel() for p in model.parameters()):,} "
+        print(f"Stage II {args.architecture}: {sum(p.numel() for p in model.parameters()):,} "
               f"trainable parameters; {n_train} train / {n_val} val frames; "
               "frozen audited LiDAR decoder; radar width 768", flush=True)
         for epoch in range(first, args.epochs + 1):
+            started = time.perf_counter()
+            torch.cuda.reset_peak_memory_stats(device)
             train = _epoch(train_loader, autoencoder, model, optimizer,
-                           alpha_bars, device, args, epoch, label="train")
+                           alpha_bars, device, args, epoch, label="train",
+                           conditioner=conditioner)
             val = _epoch(val_loader, autoencoder, model, None,
-                         alpha_bars, device, args, epoch, label="val")
+                         alpha_bars, device, args, epoch, label="val",
+                         conditioner=conditioner)
             full = None
             if epoch == 1 or epoch % args.reconstruction_val_every == 0 or epoch == args.epochs:
                 full = _evaluate(val_loader, autoencoder, model, alpha_bars,
-                                 device, args, threshold=0.5, split="val")
-                current = full["full_scene"]["completed"]["iou"]
+                                 device, args, threshold=0.5, split="val",
+                                 conditioner=conditioner)
+                current = (full["missing_cell_additions"]["iou_0p2m"]
+                           if args.configuration_id is not None else
+                           full["full_scene"]["completed"]["iou"])
                 improved = current > best
                 best = max(best, current)
             else:
                 improved = False
             record = {"epoch": epoch, "train": train, "val": val,
-                      "reconstruction": full, "best_full_exact_iou": best}
+                      "reconstruction": full, "best_full_exact_iou": best,
+                      "epoch_seconds": time.perf_counter() - started,
+                      "peak_cuda_gib": (torch.cuda.max_memory_allocated(device) /
+                                        1024 ** 3),
+                      "trainable_parameters": sum(p.numel() for p in model.parameters())}
             with (args.output_root / "history.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record) + "\n")
             payload = {"identity": identity, "epoch": epoch,
@@ -522,17 +696,29 @@ def main() -> None:
             return
     print("Selecting threshold once on validation calibration frames.", flush=True)
     sweep = _evaluate(val_loader, autoencoder, model, alpha_bars, device,
-                      args, threshold=None, split="val")
+                      args, threshold=None, split="val", conditioner=conditioner)
     (args.output_root / "threshold_sweep.json").write_text(
         json.dumps(sweep, indent=2) + "\n", encoding="utf-8")
-    selected = sweep["threshold"]
-    reports = {"checkpoint": str(checkpoint), "checkpoint_sha256": sha256(checkpoint),
+    # The matrix's primary comparison uses one fixed threshold for everyone;
+    # per-model calibration is reported only as a secondary sensitivity result.
+    selected = 0.5 if args.configuration_id is not None else sweep["threshold"]
+    reports = {"checkpoint": str(checkpoint),
+               "checkpoint_epoch": int(torch.load(
+                   checkpoint, map_location="cpu", weights_only=False)["epoch"]),
+               "checkpoint_sha256": sha256(checkpoint),
+               "primary_threshold": selected,
+               "checkpoint_selection_metric": (
+                   "validation_missing_cell_iou_0p2m_at_0p5"
+                   if args.configuration_id is not None else
+                   "validation_full_exact_iou_at_0p5"),
                "threshold_sweep": sweep}
     for split in ("val", "test"):
         loader = val_loader if split == "val" else _build_loader(
             args, "test", limit=None, batch_size=args.batch_size)[0]
         reports[split] = _evaluate(loader, autoencoder, model, alpha_bars,
-                                   device, args, threshold=selected, split=split)
+                                   device, args, threshold=selected, split=split,
+                                   conditioner=conditioner,
+                                   compute_chamfer=True)
         scene = reports[split]["full_scene"]
         print(f"{split}: full exact IoU {scene['faulty']['iou']:.2%} -> "
               f"{scene['completed']['iou']:.2%}; missing exact IoU "

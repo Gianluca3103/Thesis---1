@@ -82,6 +82,7 @@ def main() -> None:
                             limit=args.frames)
     totals = {name: {"tp": 0, "predicted": 0, "target": 0}
               for name in ("clean_to_clean", "zero_latent_features",
+                           "random_latent_features", "false_candidate_sites",
                            "block_masked_to_clean")}
     candidate_counts = {"tp": 0, "predicted": 0, "target": 0}
     removed_tp = removed_target = fine_sites = latent_sites = 0
@@ -114,6 +115,34 @@ def main() -> None:
                                         threshold=args.threshold)
             _add(totals["zero_latent_features"],
                  _counts(_selected(zero_decoded, args.threshold), fine))
+            generator = torch.Generator(device="cuda").manual_seed(3103 + index)
+            random_latent = ME.SparseTensor(
+                features=torch.randn(latent.F.shape, device="cuda",
+                                     generator=generator),
+                coordinates=latent.C, tensor_stride=latent.tensor_stride)
+            random_decoded = model.decode(random_latent, fine_targets=None,
+                                          threshold=args.threshold)
+            _add(totals["random_latent_features"],
+                 _counts(_selected(random_decoded, args.threshold), fine))
+
+            shifted = latent.C.clone()
+            shifted[:, 1] += 2
+            extra = shifted[_inside(shifted) &
+                            ~torch.isin(_keys(shifted), _keys(latent.C))][:128]
+            if len(extra):
+                with_extra = ME.SparseTensor(
+                    features=torch.cat((latent.F,
+                                        torch.zeros((len(extra), latent.F.shape[1]),
+                                                    device="cuda"))),
+                    coordinates=torch.cat((latent.C, extra)),
+                    tensor_stride=latent.tensor_stride)
+                extra_decoded = model.decode(with_extra, fine_targets=None,
+                                             threshold=args.threshold)
+                _add(totals["false_candidate_sites"],
+                     _counts(_selected(extra_decoded, args.threshold), fine))
+            else:
+                _add(totals["false_candidate_sites"],
+                     _counts(_selected(decoded, args.threshold), fine))
 
             surviving, removed, removed_count = remove_coarse_blocks(
                 row["cells"], fraction=args.removed_block_fraction,
@@ -149,6 +178,7 @@ def main() -> None:
         "metrics": {name: summarize_counts(counts)
                     for name, counts in totals.items()},
         "target_free_decode_identical": True,
+        "coordinate_only_same_as_zero_features": True,
     }
     history = args.checkpoint.parent / "history.jsonl"
     if history.is_file():

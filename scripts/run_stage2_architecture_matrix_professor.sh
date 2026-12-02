@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# One frozen target AE, four frozen conditioning encoders, and 20 epsilon models.
+set -euo pipefail
+
+BASE=${BASE:-/mnt/3D10B36523559581/Gianluca}
+DATA=${DATA:-$BASE/sensor_fusion_outputs/sensor_fusion_outputs}
+REPO=${REPO:-$BASE/sensor_fusion_outputs/Thesis-1-stage2-architecture-matrix}
+PY=${PY:-$BASE/Sensor-Fusion/.venv_model_v2/bin/python}
+VOD=${VOD:-/mnt/3D10B36523559581/View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC}
+CACHE_OUT=${CACHE_OUT:-$DATA/e2e_pointnetpp1024_lpcr_stage2_partial_only_20261124}
+OUT=${OUT:-$DATA/stage2_architecture_matrix_20261201}
+DEPS=${DEPS:-$BASE/stage2-architecture-deps}
+UPSTREAM=${UPSTREAM:-$DEPS/D-PCC}
+WORKERS=${WORKERS:-2}
+STAGE2_BATCH=${STAGE2_BATCH:-4}
+SEED=${SEED:-3103}
+
+[[ -x "$PY" && -d "$VOD" && -s "$REPO/scripts/train_stage2_minkowski_completion.py" ]] || {
+  echo 'Missing professor Python, VoD, or pinned Stage-II source' >&2; exit 1;
+}
+mkdir -p "$OUT" "$BASE/rtmp"
+TORCH_LIB=$("$PY" -c 'import torch; from pathlib import Path; print(Path(torch.__file__).parent / "lib")')
+export LD_LIBRARY_PATH="$TORCH_LIB:$BASE/stage2-openblas-runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONPATH="$REPO:$DEPS/python:$UPSTREAM/models:$UPSTREAM/models/pointops${PYTHONPATH:+:$PYTHONPATH}"
+export TMPDIR="$BASE/rtmp" OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 CROSSMODAL_GPU_NEIGHBORS=0
+cd "$REPO"
+
+report_status() {
+  if [[ -s "$OUT/shared_assets.json" && -s "$OUT/capacity.json" ]]; then
+    "$PY" -m scripts.report_stage2_architecture_matrix --output-root "$OUT" || true
+  fi
+}
+trap report_status EXIT
+
+require_existing_cache() {
+  for split in train val test; do
+    for folder in fixed_frames radar_support12vox_1p6m partial_loss_faults radar_filtered_cache; do
+      [[ -s "$CACHE_OUT/$folder/$split/manifest.json" ]] || {
+        echo "Missing immutable $folder/$split cache. Run the existing partial-only cache preparation first: $CACHE_OUT" >&2
+        exit 1
+      }
+    done
+  done
+  # Footprints are deterministic metadata of the already-cached partial-loss
+  # injector. Build them only when absent; this never creates a fault sample.
+  if [[ ! -s "$CACHE_OUT/fault_regions/train/regions.json" ||
+        ! -s "$CACHE_OUT/fault_regions/val/regions.json" ||
+        ! -s "$CACHE_OUT/fault_regions/test/regions.json" ]]; then
+    "$PY" -u -m scripts.cache_stage2_fault_regions \
+      --vod-root "$VOD" --data-cache-root "$CACHE_OUT/fixed_frames" \
+      --faulty-root "$CACHE_OUT/partial_loss_faults" \
+      --output-root "$CACHE_OUT/fault_regions" --split all
+  fi
+  for split in train val test; do
+    [[ -s "$CACHE_OUT/fault_regions/$split/manifest.json" &&
+       -s "$CACHE_OUT/fault_regions/$split/regions.json" ]] || {
+      echo "Missing frozen injector footprint for $split" >&2; exit 1;
+    }
+  done
+  "$PY" -c 'import torch, MinkowskiEngine, pointops_cuda, spconv.pytorch; from mamba_ssm import Mamba; print("All CUDA backbones available:", torch.cuda.get_device_name())'
+}
+
+train_target() {
+  "$PY" -u -m scripts.train_lidar_minkowski_ae \
+    --phase cache --vod-root "$VOD" --cache-root "$OUT/clean_voxels" \
+    --output-root "$OUT/target_ae"
+  resume=()
+  [[ ! -s "$OUT/target_ae/last.ckpt" ]] || resume=(--resume "$OUT/target_ae/last.ckpt")
+  "$PY" -u -m scripts.train_lidar_minkowski_ae \
+    --phase train --vod-root "$VOD" --cache-root "$OUT/clean_voxels" \
+    --output-root "$OUT/target_ae" --epochs 100 --batch-size 1 \
+    --width 32 --levels 1 --num-workers "$WORKERS" --seed "$SEED" "${resume[@]}" \
+    2>&1 | tee -a "$OUT/target_ae.log"
+  [[ -s "$OUT/target_ae/last.ckpt" ]] || exit 1
+  "$PY" -u -m scripts.audit_lidar_minkowski_ae \
+    --vod-root "$VOD" --cache-root "$OUT/clean_voxels" \
+    --checkpoint "$OUT/target_ae/last.ckpt" \
+    --output-json "$OUT/target_ae_audit.json" --frames 64
+  "$PY" -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["target_free_decode_identical"], "Decoder accessed clean target"' \
+    "$OUT/target_ae_audit.json"
+}
+
+train_radar_pointnet2() {
+  "$PY" -u -m scripts.train_pointnetpp_stage2_radar \
+    --variant pointnetpp --cache-root "$CACHE_OUT/radar_filtered_cache" \
+    --output-root "$OUT/radar_pointnet2" --epochs 100 --batch-size 4 \
+    --workers "$WORKERS" --input-points 2048 --anchors 512 \
+    --width 768 --children 4 --dropout-p 0 --seed "$SEED" \
+    2>&1 | tee -a "$OUT/radar_pointnet2.log"
+  [[ -s "$OUT/radar_pointnet2/best_iou.ckpt" ]] || exit 1
+}
+
+train_radar_voxel() {
+  resume=()
+  [[ ! -s "$OUT/radar_voxel/last.ckpt" ]] || resume=(--resume "$OUT/radar_voxel/last.ckpt")
+  "$PY" -u -m models.radar_lidar_crossmodal_v1.train_radar_self_autoencoder \
+    --raw-root "$CACHE_OUT/fixed_frames" --cache-root "$OUT/radar_voxel_unused" \
+    --stage2-radar-root "$CACHE_OUT/radar_filtered_cache" \
+    --output-root "$OUT/radar_voxel" --epochs 100 --batch-size 8 \
+    --num-workers "$WORKERS" --seed "$SEED" "${resume[@]}" \
+    2>&1 | tee -a "$OUT/radar_voxel.log"
+  [[ -s "$OUT/radar_voxel/best.ckpt" ]] || exit 1
+}
+
+train_faulty_lidar() {
+  local variant=$1
+  local name=$2
+  "$PY" -u -m scripts.train_lidar_encoder_ablation \
+    --phase train --variant "$variant" --vod-root "$VOD" \
+    --cache-root "$OUT/clean_voxels" \
+    --source-fault-root "$CACHE_OUT/partial_loss_faults" \
+    --decoder-checkpoint "$OUT/target_ae/last.ckpt" \
+    --output-root "$OUT/$name" --epochs 100 --width 128 \
+    --workers "$WORKERS" --distill-weight 0.05 --seed "$SEED" \
+    2>&1 | tee -a "$OUT/$name.log"
+  [[ -s "$OUT/$name/best.ckpt" ]] || exit 1
+}
+
+cache_point_features() {
+  for split in train val test; do
+    "$PY" -u -m scripts.cache_pointnetpp_stage2_features \
+      --radar-cache-root "$CACHE_OUT/radar_filtered_cache" \
+      --radar-checkpoint "$OUT/radar_pointnet2/best_iou.ckpt" \
+      --output-root "$OUT/radar_features" --split "$split" --device cuda \
+      2>&1 | tee -a "$OUT/radar_features.log"
+  done
+}
+
+lock_shared() {
+  "$PY" -m scripts.write_stage2_architecture_shared \
+    --cache-out "$CACHE_OUT" --output-root "$OUT" --seed "$SEED"
+  if [[ -s "$OUT/shared_assets.json" ]]; then
+    "$PY" -m scripts.stage2_architecture_matrix --shared "$OUT/shared.json" \
+      --output-root "$OUT" --verify
+  else
+    "$PY" -m scripts.stage2_architecture_matrix --shared "$OUT/shared.json" \
+      --output-root "$OUT"
+  fi
+}
+
+run_matrix() {
+  local mode=$1
+  local id architecture radar lidar radar_ckpt lidar_ckpt width
+  for letter in A B C D E; do
+    case "$letter" in
+      A) architecture=minkowski_unet ;;
+      B) architecture=spconv_unet ;;
+      C) architecture=trellis_transformer ;;
+      D) architecture=voxel_mamba ;;
+      E) architecture=tfdm_mamba ;;
+    esac
+    for number in 1 2 3 4; do
+      id="$letter$number"
+      case "$number" in
+        1) radar=voxel; lidar=voxel ;;
+        2) radar=pointnet2; lidar=voxel ;;
+        3) radar=voxel; lidar=pointnet2 ;;
+        4) radar=pointnet2; lidar=pointnet2 ;;
+      esac
+      radar_ckpt="$OUT/radar_${radar}/best.ckpt"
+      [[ "$radar" != pointnet2 ]] || radar_ckpt="$OUT/radar_pointnet2/best_iou.ckpt"
+      lidar_ckpt="$OUT/faulty_lidar_${lidar}/best.ckpt"
+      width=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]]["width"] or "")' \
+        "$OUT/capacity.json" "$architecture")
+      width_args=()
+      [[ -z "$width" ]] || width_args=(--backbone-width "$width")
+      "$PY" -m scripts.stage2_architecture_matrix --shared "$OUT/shared.json" \
+        --output-root "$OUT" --verify
+      common=(--vod-root "$VOD" --data-cache-root "$CACHE_OUT/fixed_frames"
+        --support-cache-root "$CACHE_OUT/radar_support12vox_1p6m"
+        --faulty-root "$CACHE_OUT/partial_loss_faults"
+        --fault-region-root "$CACHE_OUT/fault_regions"
+        --radar-cache-root "$CACHE_OUT/radar_filtered_cache"
+        --radar-feature-root "$OUT/radar_features"
+        --radar-checkpoint "$radar_ckpt"
+        --lidar-checkpoint "$OUT/target_ae/last.ckpt"
+        --faulty-lidar-checkpoint "$lidar_ckpt"
+        --architecture "$architecture" --radar-encoder "$radar"
+        "${width_args[@]}"
+        --faulty-lidar-encoder "$lidar" --configuration-id "$id"
+        --batch-size "$STAGE2_BATCH" --workers "$WORKERS"
+        --bce-weight 0 --latent-scale 4 --lr 0.0002 --seed "$SEED"
+        --validation-steps 64 --reconstruction-val-every 5)
+      if [[ "$mode" == smoke ]]; then
+        if [[ ! -s "$OUT/$id/smoke/last.ckpt" ]]; then
+          "$PY" -u -m scripts.train_stage2_minkowski_completion \
+            "${common[@]}" --output-root "$OUT/$id/smoke" \
+            --epochs 1 --train-limit 8 --val-limit 4 --validation-steps 4 \
+            --calibration-frames 2 --skip-final-evaluation \
+            2>&1 | tee "$OUT/$id-smoke.log"
+        fi
+      else
+        if [[ -s "$OUT/$id/selected_val_test.json" &&
+              -s "$OUT/$id/last.ckpt" ]] &&
+           "$PY" -c 'import torch,sys; assert torch.load(sys.argv[1],map_location="cpu",weights_only=False)["epoch"]==100' \
+             "$OUT/$id/last.ckpt"; then
+          echo "$id already completed 100 epochs and final evaluation"
+          continue
+        fi
+        resume=()
+        [[ ! -s "$OUT/$id/last.ckpt" ]] || resume=(--resume "$OUT/$id/last.ckpt")
+        "$PY" -u -m scripts.train_stage2_minkowski_completion \
+          "${common[@]}" --output-root "$OUT/$id" --epochs 100 \
+          "${resume[@]}" 2>&1 | tee -a "$OUT/$id.log"
+      fi
+    done
+  done
+}
+
+require_existing_cache
+"$PY" -m scripts.record_stage2_architecture_environment \
+  --output "$OUT/environment.json" --repository "$REPO" --pointops "$UPSTREAM"
+train_target
+train_radar_pointnet2
+train_radar_voxel
+train_faulty_lidar voxelnet faulty_lidar_voxel
+train_faulty_lidar pointnetpp faulty_lidar_pointnet2
+for name in target_ae radar_pointnet2 radar_voxel faulty_lidar_voxel faulty_lidar_pointnet2; do
+  "$PY" -c 'import torch,sys; p=sys.argv[1]; epoch=torch.load(p,map_location="cpu",weights_only=False)["epoch"]; assert epoch==100, f"{p}: expected epoch 100, found {epoch}"' \
+    "$OUT/$name/last.ckpt"
+done
+cache_point_features
+lock_shared
+"$PY" -m scripts.stage2_architecture_capacity --output "$OUT/capacity.json"
+run_matrix smoke
+run_matrix train

@@ -155,6 +155,7 @@ def main() -> None:
     parser.add_argument("--children", type=int, default=4)
     parser.add_argument("--train-limit", type=int)
     parser.add_argument("--val-limit", type=int)
+    parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
     if (args.epochs < 1 or args.batch_size < 1 or args.workers < 0 or
             args.input_points < args.anchors or args.anchors < 4 or
@@ -164,10 +165,10 @@ def main() -> None:
     if not torch.cuda.is_available():
         parser.error("CUDA is required for radar autoencoder training")
     args.output_root.mkdir(parents=True, exist_ok=True)
-    random.seed(3103)
-    np.random.seed(3103)
-    torch.manual_seed(3103)
-    torch.cuda.manual_seed_all(3103)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
 
     if args.phase == "evaluate":
         if args.checkpoint is None:
@@ -219,6 +220,8 @@ def main() -> None:
         identity["variant"] = args.variant
     if args.dropout_p:
         identity["dropout_p"] = args.dropout_p
+    if args.seed != 3103:
+        identity["seed"] = args.seed
     if saved and saved["identity"] != identity:
         raise ValueError("Checkpoint identity differs; use a separate output directory")
     save_json(args.output_root / "run_identity.json", identity)
