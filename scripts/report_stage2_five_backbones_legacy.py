@@ -28,6 +28,9 @@ def rows(output_root: Path) -> list[dict]:
                     row["train_noise_mse"] = record["train"]["noise_mse"]
                     row["val_noise_mse"] = record["val"]["noise_mse"]
                     row["train_generated_bce"] = record["train"]["generated_bce"]
+                    if "train_lr" in record:
+                        row["train_lr"] = record["train_lr"]
+                        row["next_lr"] = record["next_lr"]
                     break
         for split in ("val", "test"):
             scene = report[split]["full_scene"]

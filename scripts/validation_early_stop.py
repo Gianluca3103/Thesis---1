@@ -33,6 +33,22 @@ def advance(state: dict, validation_loss: float, epoch: int) -> dict:
     return updated
 
 
+def halve_lr_on_plateau(optimizer, state: dict, patience: int) -> bool:
+    """Halve the next epoch's LR after each exact patience-sized bad run.
+
+    The optimizer's parameter groups and this early-stop state are both saved
+    in the training checkpoint, so a resumed run applies each reduction once.
+    """
+    if patience < 0:
+        raise ValueError("LR halving patience must be nonnegative")
+    bad = state["bad_epochs"]
+    if not patience or not bad or bad % patience or state["stopped"]:
+        return False
+    for group in optimizer.param_groups:
+        group["lr"] *= 0.5
+    return True
+
+
 def message(state: dict) -> str:
     return (f"Stopped after {state['bad_epochs']} epochs without lower validation "
             f"loss; best loss {state['best_loss']:.6f} at epoch "

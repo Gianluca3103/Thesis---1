@@ -20,7 +20,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from scripts.validation_early_stop import advance, message, restore
+from scripts.validation_early_stop import advance, halve_lr_on_plateau, message, restore
 
 from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _keys
 from models.radar_lidar_crossmodal_v1.pipeline_data import paired_dataset
@@ -536,6 +536,8 @@ def main() -> None:
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--epochs", type=int, default=75)
     parser.add_argument("--early-stop-patience", type=int, default=0)
+    parser.add_argument("--lr-halving-patience", type=int, default=0,
+                        help="Halve AdamW LR after this many consecutive epochs without lower validation noise MSE; 0 disables")
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--lr", type=float, default=2e-4)
@@ -551,6 +553,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
     if (args.batch_size < 1 or args.workers < 0 or args.epochs < 1 or
+            args.lr_halving_patience < 0 or
             args.lr <= 0 or args.bce_weight < 0 or args.latent_scale <= 0 or
             not 2 <= args.rollout_steps <= 1000 or
             not 1 <= args.gradient_steps <= args.rollout_steps or
@@ -616,6 +619,9 @@ def main() -> None:
                                            if args.radar_encoder == "pointnet2" else
                                            ("filtered_radar", args.radar_cache_root)))}
                               for split in ("train", "val", "test")}}
+    # Preserve compatibility with already-running fixed-LR checkpoints.
+    if args.lr_halving_patience:
+        identity["training"]["lr_halving_patience"] = args.lr_halving_patience
     args.output_root.mkdir(parents=True, exist_ok=True)
     first, best = 1, -1.0
     checkpoint = args.checkpoint if args.phase == "evaluate" else args.resume
@@ -648,6 +654,7 @@ def main() -> None:
                 print(message(early_stop), flush=True)
                 break
             started = time.perf_counter()
+            train_lr = optimizer.param_groups[0]["lr"]
             torch.cuda.reset_peak_memory_stats(device)
             train = _epoch(train_loader, autoencoder, model, optimizer,
                            alpha_bars, device, args, epoch, label="train",
@@ -656,6 +663,8 @@ def main() -> None:
                          alpha_bars, device, args, epoch, label="val",
                          conditioner=conditioner)
             early_stop = advance(early_stop, val["noise_mse"], epoch)
+            lr_halved = halve_lr_on_plateau(
+                optimizer, early_stop, args.lr_halving_patience)
             full = None
             if epoch == 1 or epoch % args.reconstruction_val_every == 0 or epoch == args.epochs:
                 full = _evaluate(val_loader, autoencoder, model, alpha_bars,
@@ -670,6 +679,9 @@ def main() -> None:
                 improved = False
             record = {"epoch": epoch, "train": train, "val": val,
                       "reconstruction": full, "best_full_exact_iou": best,
+                      "train_lr": train_lr,
+                      "next_lr": optimizer.param_groups[0]["lr"],
+                      "lr_halved": lr_halved,
                       "early_stop": early_stop,
                       "epoch_seconds": time.perf_counter() - started,
                       "peak_cuda_gib": (torch.cuda.max_memory_allocated(device) /
@@ -685,7 +697,10 @@ def main() -> None:
                 _atomic_save(args.output_root / "best_iou.ckpt", payload)
             text = (f"Epoch {epoch:03d}: train_MSE={train['noise_mse']:.4f} "
                     f"train_BCE={train['generated_bce']:.4f} "
-                    f"val_MSE={val['noise_mse']:.4f}")
+                    f"val_MSE={val['noise_mse']:.4f} "
+                    f"lr={train_lr:.2e}")
+            if lr_halved:
+                text += f" next_lr={optimizer.param_groups[0]['lr']:.2e}"
             if full is not None:
                 scene = full["full_scene"]
                 missing = full["missing_cell_additions"]

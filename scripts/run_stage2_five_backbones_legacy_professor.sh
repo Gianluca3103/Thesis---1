@@ -14,7 +14,7 @@ REPO=${REPO:-$BASE/sensor_fusion_outputs/Thesis-1-stage2-architecture-matrix}
 PY=${PY:-$BASE/Sensor-Fusion/.venv_model_v2/bin/python}
 VOD=${VOD:-/mnt/3D10B36523559581/View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC}
 SOURCE_OUT=${SOURCE_OUT:-$DATA/stage2_minkowski_pointnet768_partial_only_20261125}
-OUT=${OUT:-$DATA/stage2_five_backbones_minkowski_pointnet768_bce1_20261203}
+OUT=${OUT:-$DATA/stage2_five_backbones_minkowski_pointnet768_bce1_lrhalf5_20261203}
 CACHE_OUT=${CACHE_OUT:-$DATA/e2e_pointnetpp1024_lpcr_stage2_partial_only_20261124}
 RAW=${RAW:-$CACHE_OUT/fixed_frames}
 SUPPORT=${SUPPORT:-$CACHE_OUT/radar_support12vox_1p6m}
@@ -30,6 +30,7 @@ DEPS=${DEPS:-$BASE/stage2-architecture-deps}
 UPSTREAM=${UPSTREAM:-$DEPS/D-PCC}
 EPOCHS=${EPOCHS:-100}
 EARLY_STOP_PATIENCE=${EARLY_STOP_PATIENCE:-15}
+LR_HALVING_PATIENCE=${LR_HALVING_PATIENCE:-5}
 BATCH_SIZE=${BATCH_SIZE:-4}
 WORKERS=${WORKERS:-4}
 SEED=${SEED:-3103}
@@ -72,6 +73,7 @@ common=(--vod-root "$VOD" --data-cache-root "$RAW"
   --radar-encoder pointnet2 --faulty-lidar-encoder minkowski
   --batch-size "$BATCH_SIZE" --workers "$WORKERS" --seed "$SEED"
   --lr 0.0002 --latent-scale 4 --bce-weight 1.0
+  --lr-halving-patience "$LR_HALVING_PATIENCE"
   --rollout-steps 64 --gradient-steps 4 --validation-steps 64
   --reconstruction-val-every 5)
 
