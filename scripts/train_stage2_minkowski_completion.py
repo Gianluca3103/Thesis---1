@@ -17,6 +17,7 @@ import time
 
 import torch
 from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
@@ -138,7 +139,8 @@ def _prepare(rows: list[dict], autoencoder, device: torch.device,
 
 
 def _sample(model, parents, faulty, present, radar, alpha_bars,
-            frame_ids, *, steps: int, seed: int, gradient_steps: int):
+            frame_ids, *, steps: int, seed: int, gradient_steps: int,
+            activation_checkpoint: bool = False):
     """Full-noise DDIM; only final gradient_steps retain an autograd graph."""
     schedule = torch.linspace(999, 0, steps, device=parents.device).round().long()
     if not bool((schedule[:-1] > schedule[1:]).all()):
@@ -154,9 +156,12 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
                                       generator=generator, device=faulty.device)
     xt = noise
     for index, step in enumerate(schedule):
-        with torch.set_grad_enabled(index >= steps - gradient_steps):
-            epsilon = model(parents, xt, faulty, radar, present,
-                            step.expand(len(frame_ids)))
+        retain_grad = index >= steps - gradient_steps
+        with torch.set_grad_enabled(retain_grad):
+            inputs = (parents, xt, faulty, radar, present,
+                      step.expand(len(frame_ids)))
+            epsilon = (checkpoint(model, *inputs, use_reentrant=False)
+                       if retain_grad and activation_checkpoint else model(*inputs))
             alpha = alpha_bars[step]
             x0 = ((xt - (1 - alpha).sqrt() * epsilon) /
                   alpha.sqrt()).clamp(-2, 2)
@@ -170,7 +175,7 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
 def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             rollout_steps, gradient_steps, seed, generated_bce,
             deterministic_noise: bool, conditioner=None,
-            diagnostics: bool = False):
+            diagnostics: bool = False, activation_checkpoint: bool = False):
     prepared = _prepare(rows, autoencoder, device, training_target=True,
                         conditioner=conditioner)
     if prepared is None:
@@ -191,15 +196,19 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
     epsilon = torch.randn(target.shape, device=device, dtype=target.dtype,
                           generator=generator)
     xt = alpha.sqrt() * (target / latent_scale) + (1 - alpha).sqrt() * epsilon
-    predicted = model(parents, xt, faulty / latent_scale, radar,
-                      faulty_present, batch_time)
+    inputs = (parents, xt, faulty / latent_scale, radar,
+              faulty_present, batch_time)
+    predicted = (checkpoint(model, *inputs, use_reentrant=False)
+                 if activation_checkpoint and torch.is_grad_enabled()
+                 else model(*inputs))
     mse = F.mse_loss(predicted, epsilon)
     bce = mse.new_zeros(())
     if generated_bce:
         x0 = _sample(model, parents, faulty / latent_scale, faulty_present,
                      radar, alpha_bars, [row["frame_id"] for row in rows],
                      steps=rollout_steps, seed=seed,
-                     gradient_steps=gradient_steps)
+                     gradient_steps=gradient_steps,
+                     activation_checkpoint=activation_checkpoint)
         decoded = decode_codes(autoencoder, parents, x0 * latent_scale)
         gate_logits = gather_logits(decoded.coordinates, decoded.logits, fine)
         allowed = ~observed_at_gate
@@ -257,7 +266,9 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
                 deterministic_noise=(optimizer is None or
                                      args.configuration_id is not None),
                 conditioner=conditioner,
-                diagnostics=optimizer is None)
+                diagnostics=optimizer is None,
+                activation_checkpoint=(optimizer is not None and
+                                       args.activation_checkpoint))
             if result is None:
                 continue
             mse, bce, detail = result
@@ -545,6 +556,8 @@ def main() -> None:
     parser.add_argument("--latent-scale", type=float, default=4.0)
     parser.add_argument("--rollout-steps", type=int, default=64)
     parser.add_argument("--gradient-steps", type=int, default=4)
+    parser.add_argument("--activation-checkpoint", action="store_true",
+                        help="Recompute denoiser activations during backward to reduce GPU memory; does not change model or loss")
     parser.add_argument("--validation-steps", type=int, default=64)
     parser.add_argument("--reconstruction-val-every", type=int, default=5)
     parser.add_argument("--calibration-frames", type=int, default=260)

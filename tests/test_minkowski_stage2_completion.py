@@ -89,6 +89,36 @@ class MinkowskiCompletionSitesTest(unittest.TestCase):
         self.assertEqual(model.asserted, ((2, 4), (2, 64), (2, 768),
                                           (2,), (2,)))
 
+    def test_rollout_checkpoint_preserves_values_and_gradients(self):
+        class TinyDenoiser(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.tensor(0.02))
+                self.calls = 0
+
+            def forward(self, parents, noisy, faulty, radar, present, timestep):
+                self.calls += 1
+                return self.weight * noisy
+
+        parents = torch.tensor([[0, 0, 0, 0], [0, 2, 0, 0]])
+        faulty = torch.zeros((2, 3))
+        present = torch.zeros(2, dtype=torch.bool)
+        radar = torch.zeros((2, 4))
+        alpha = torch.linspace(0.9, 0.5, 1000)
+        results = []
+        for enabled in (False, True):
+            model = TinyDenoiser()
+            decoded = _sample(model, parents, faulty, present, radar, alpha,
+                              ["00001"], steps=4, seed=3103,
+                              gradient_steps=2,
+                              activation_checkpoint=enabled)
+            decoded.square().mean().backward()
+            results.append((decoded.detach(), model.weight.grad.detach(),
+                            model.calls))
+        self.assertTrue(torch.allclose(results[0][0], results[1][0]))
+        self.assertTrue(torch.allclose(results[0][1], results[1][1]))
+        self.assertGreater(results[1][2], results[0][2])
+
     def test_inference_condition_does_not_read_clean_lidar(self):
         class FakeEncoder:
             def encode(self, occupied):
