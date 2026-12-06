@@ -84,12 +84,28 @@ EPOCHS=75 RADAR_STAGE2_EPOCHS=100 \
   bash scripts/run_parallel_stage2_voxel_radar_professor.sh all
 ```
 
-By default this reads `radar_voxel/best.ckpt` from the radar-128 SpConv
-encoder combinations run and saves a fixed copy for the fusion trial.
+Run this after the radar-128 SpConv encoder combinations run finishes. The
+launcher reads its `radar_voxel/best.ckpt`, selected by validation point
+F1 at 0.2 m, and saves a fixed copy for the fusion trial.
 Set `RADAR_VOXEL_AE` to the exact file when the self-autoencoder was saved
 elsewhere. Set a new `OUT` to compare a later radar checkpoint because
-resuming an existing trial reuses its frozen copy. The launcher checks
-whether the finished voxel/voxel SpConv model used those exact weights.
-When needed it prepares and trains just that one SpConv configuration.
+resuming an existing trial reuses its frozen copy. Fusion evaluation loads
+the Stage II model trained with that frozen copy.
 
-The fused results go in `stage2_parallel_ground_voxel_radar/parallel_completion.json`.
+Radar conditioning keeps returns from radar voxels with at least six
+distinct radar voxels within 1.6 m, then crops them to the Stage II grid.
+Radar reconstruction candidates use the same count and radius inside the
+partial-loss footprint. The new caches are separate from the 12-voxel
+caches. The launcher trains the corresponding voxel/voxel SpConv model and
+uses the dense RANSAC-conditioned U-Net for the ground branch.
+
+For subsequent voxel radar AE training, use the `radar_ae` phase. Both the
+model input and its reconstruction target come from the already-filtered
+6-voxel radar frames. The default first run starts from scratch. It saves
+its best validation point-F1 checkpoint under `stage2_radar_voxel128_6vox_1p6m`.
+
+```bash
+RADAR_AE_EPOCHS=100 bash scripts/run_parallel_stage2_voxel_radar_professor.sh radar_ae
+```
+
+The fused results go in `stage2_parallel_ground_voxel_radar_6vox_1p6m/parallel_completion.json`.

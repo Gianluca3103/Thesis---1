@@ -1,11 +1,16 @@
 """Stage-II radar crop, original-frame density rule, and seven-channel model."""
 
-import torch
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
+import pytest
+import torch
+
+from scripts import pointnetpp_stage2_radar_data as radar_data
 from scripts.pointnetpp_stage2_radar_data import (
-    Stage2RadarScale, filter_and_crop,
+    Stage2RadarFrames, Stage2RadarScale, filter_and_crop,
 )
 from scripts.radar_encoder_ablation import RadarAutoencoder, reconstruction_loss
 from scripts.train_pointnetpp_stage2_radar import FixedRadarInput, save_checkpoint
@@ -23,6 +28,42 @@ def test_filter_uses_boundary_support_before_stage2_crop():
     assert len(filtered) == 8
     assert torch.all(filtered[:, 0] < 32)
     assert not torch.any(filtered[:, 0] == 10.0)
+
+
+def test_six_voxel_cache_filters_deduplicates_and_crops(monkeypatch, tmp_path):
+    points = torch.zeros((8, 7))
+    points[:, 0] = torch.tensor([31.05, 31.25, 31.45, 31.65, 32.05, 32.25, 31.05, 12.05])
+    points[:, 1:3] = 0.05
+    points[:, 3] = torch.arange(len(points))
+    frame = SimpleNamespace(frame_id="00001", split="train",
+                            lidar_path=tmp_path / "vod/lidar/training/velodyne/00001.bin")
+
+    class RadarDataset:
+        frames = [frame]
+
+        def __getitem__(self, index):
+            return {"radar": points}
+
+    monkeypatch.setattr(radar_data, "VoDStage1Dataset", lambda *a, **kw: RadarDataset())
+    six = tmp_path / "gate6"
+    twelve = tmp_path / "gate12"
+    assert radar_data.cache_split(tmp_path, six, "train", min_radar_voxels=6)["written"] == 1
+    assert radar_data.cache_split(tmp_path, twelve, "train")["written"] == 1
+    assert torch.equal(Stage2RadarFrames(six, "train", min_radar_voxels=6).load(0),
+                       points[[0, 1, 2, 3, 6]])
+    assert not len(Stage2RadarFrames(twelve, "train").load(0))
+    assert not len(filter_and_crop(points[[0, 1, 2, 3, 4, 6, 7]], min_radar_voxels=6))
+    with pytest.raises(ValueError, match="Wrong Stage-II radar cache"):
+        Stage2RadarFrames(six, "train")
+    with pytest.raises(ValueError, match="Incompatible radar cache"):
+        radar_data.cache_split(tmp_path, twelve, "train", min_radar_voxels=6)
+
+    legacy = twelve / "train/manifest.json"
+    manifest = json.loads(legacy.read_text())
+    manifest["source_sha256"] = "a9eeaf442239b7315f2e3bc7535e99558c3ecbc8d7d347e10efaba09376ea64b"
+    legacy.write_text(json.dumps(manifest))
+    assert radar_data.cache_split(tmp_path, twelve, "train")["reused"] == 1
+    assert json.loads(legacy.read_text()) == manifest
 
 
 def test_empty_input_still_collates_to_seven_columns():

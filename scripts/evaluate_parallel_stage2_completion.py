@@ -234,6 +234,7 @@ def main() -> None:
     if identity.get("revision") != REVISION or identity.get("grid") != asdict(GRID):
         parser.error("Expected a trained radar-seeded Stage II checkpoint on the shared grid")
     args.radar_encoder = identity["radar_encoder"]
+    args.min_distinct_radar_voxels = identity.get("min_distinct_radar_voxels", 12)
     decoder_hash = sha256(args.lidar_checkpoint)
     encoder_hash = sha256(args.radar_checkpoint)
     if (identity["lidar_checkpoint_sha256"] != decoder_hash or
@@ -309,6 +310,8 @@ def main() -> None:
                                 "width": (conditioner.radar_model.encoder_width
                                           if args.radar_encoder == "voxel" else identity["radar_width"])},
               "ground": ground_settings, "radar": radar_settings,
+              "radar_gate": {"min_distinct_radar_voxels": args.min_distinct_radar_voxels,
+                             "radius_m": 1.6},
               "radar_min_height": args.radar_min_height, "limit": args.limit, "splits": {}}
     print(f"Ground epoch {ground['epoch']}, radar epoch {radar['epoch']}; "
           f"thresholds {ground_settings['threshold']:g} / {radar_settings['threshold']:g}")

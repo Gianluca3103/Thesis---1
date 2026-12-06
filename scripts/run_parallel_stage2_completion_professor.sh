@@ -14,6 +14,8 @@ REPO=${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 PY=${PY:-$BASE/Sensor-Fusion/.venv_model_v2/bin/python}
 VOD=${VOD:-/mnt/3D10B36523559581/View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC}
 CACHE=${CACHE:-$DATA/e2e_pointnetpp1024_lpcr_stage2_partial_only_20261124}
+SUPPORT=${SUPPORT:-$CACHE/radar_support12vox_1p6m}
+FILTERED_RADAR=${FILTERED_RADAR:-$CACHE/radar_filtered_cache}
 OUT=${OUT:-$DATA/stage2_parallel_ground_radar}
 GROUND_OUT=${GROUND_OUT:-$OUT/ground_model}
 RADAR_RUN=${RADAR_RUN:-$DATA/stage2_five_backbones_minkowski_pointnet768_bce1_lrhalf5_20261203/spconv_unet}
@@ -89,8 +91,8 @@ train() {
 evaluate() {
   require_file "$GROUND_CKPT"
   "$PY" -u -m scripts.evaluate_parallel_stage2_completion "${shared[@]}" \
-    --vod-root "$VOD" --support-cache-root "$CACHE/radar_support12vox_1p6m" \
-    --radar-feature-root "$RADAR_FEATURES" --radar-cache-root "$CACHE/radar_filtered_cache" \
+    --vod-root "$VOD" --support-cache-root "$SUPPORT" \
+    --radar-feature-root "$RADAR_FEATURES" --radar-cache-root "$FILTERED_RADAR" \
     --radar-checkpoint "$RADAR_ENCODER" --lidar-checkpoint "$LIDAR_DECODER" \
     --stage2-checkpoint "$RADAR_RUN/best_iou.ckpt" --ground-checkpoint "$GROUND_CKPT" \
     --output-root "$OUT" --batch-size "$FUSION_BATCH" \

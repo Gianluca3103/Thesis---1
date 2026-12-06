@@ -21,6 +21,21 @@ from models.radar_lidar_crossmodal_v1.radar_voxel_gate import (
 VERSION = "pointnetpp_stage2_radar20_gate12_crop_v1"
 RADAR_VARIANT = "radar_20frames_verified_doppler_radial"
 COLUMNS = ("x", "y", "z", "rcs", "raw_radial", "compensated_radial", "scan_age")
+# The rule-12 filter is unchanged. The configurable reader changes the source
+# fingerprint, so accept manifests produced by the previous 12-voxel pipeline.
+PREVIOUS_GATE12_SOURCES = {
+    "a9eeaf442239b7315f2e3bc7535e99558c3ecbc8d7d347e10efaba09376ea64b",
+    "b730dbdf0e8aa1820b1f3763c30b17f0cd73da342be576e5224a23275be50b08",
+    "586c8632774a64b571d0cca05bf8ca79680eb21b58fb94dac8c47e96cbf5dc7e",
+}
+
+
+def _version(min_radar_voxels: int) -> str:
+    return VERSION.replace("gate12", f"gate{min_radar_voxels}")
+
+
+def _policy(min_radar_voxels: int) -> str:
+    return SUPPORT_POLICY.replace("radar12vox", f"radar{min_radar_voxels}vox")
 
 
 def _source_hash() -> str:
@@ -38,10 +53,11 @@ def _source_hash() -> str:
     return digest.hexdigest()
 
 
-def expected_manifest(dataset: VoDStage1Dataset, limit: int | None = None) -> dict:
+def expected_manifest(dataset: VoDStage1Dataset, limit: int | None = None,
+                      *, min_radar_voxels: int = MIN_RADAR_VOXELS) -> dict:
     frames = dataset.frames[:limit]
     return {
-        "version": VERSION,
+        "version": _version(min_radar_voxels),
         "split": frames[0].split,
         "vod_root": str(Path(frames[0].lidar_path).resolve().parents[3]),
         "radar_variant": RADAR_VARIANT,
@@ -51,20 +67,21 @@ def expected_manifest(dataset: VoDStage1Dataset, limit: int | None = None) -> di
         "stage2_minimum_xyz": list(STAGE2_GRID.minimum_xyz),
         "stage2_maximum_xyz": list(STAGE2_GRID.maximum_xyz),
         "voxel_xyz": list(STAGE2_GRID.voxel_xyz),
-        "filter_policy": SUPPORT_POLICY,
-        "min_distinct_radar_voxels": MIN_RADAR_VOXELS,
+        "filter_policy": _policy(min_radar_voxels),
+        "min_distinct_radar_voxels": min_radar_voxels,
         "radius_m": RADIUS_M,
         "order": "filter original aligned frame, then crop retained points",
         "source_sha256": _source_hash(),
     }
 
 
-def filter_and_crop(aligned_radar: torch.Tensor) -> torch.Tensor:
+def filter_and_crop(aligned_radar: torch.Tensor, *,
+                    min_radar_voxels: int = MIN_RADAR_VOXELS) -> torch.Tensor:
     if (aligned_radar.ndim != 2 or aligned_radar.shape[1] != 7 or
             not torch.isfinite(aligned_radar).all()):
         raise ValueError("Expected finite aligned radar [N,7]")
     valid = torch.ones((1, len(aligned_radar)), dtype=torch.bool)
-    kept = filter_radar_valid(aligned_radar[None], valid)[0]
+    kept = filter_radar_valid(aligned_radar[None], valid, min_radar_voxels=min_radar_voxels)[0]
     points = aligned_radar[kept]
     minimum = points.new_tensor(STAGE2_GRID.minimum_xyz)
     maximum = points.new_tensor(STAGE2_GRID.maximum_xyz)
@@ -73,17 +90,22 @@ def filter_and_crop(aligned_radar: torch.Tensor) -> torch.Tensor:
 
 
 def cache_split(vod_root: Path, cache_root: Path, split: str,
-                limit: int | None = None) -> dict:
+                limit: int | None = None, *,
+                min_radar_voxels: int = MIN_RADAR_VOXELS) -> dict:
     if limit is not None and limit < 1:
         raise ValueError("Limit must be positive")
     dataset = VoDStage1Dataset(vod_root, split, radar_variant=RADAR_VARIANT,
                                include_clean=False)
-    expected = expected_manifest(dataset, limit)
+    expected = expected_manifest(dataset, limit, min_radar_voxels=min_radar_voxels)
     target = cache_root / split
     target.mkdir(parents=True, exist_ok=True)
     manifest_path = target / "manifest.json"
     if manifest_path.exists():
-        if json.loads(manifest_path.read_text(encoding="utf-8")) != expected:
+        actual = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if (min_radar_voxels == MIN_RADAR_VOXELS and
+                actual.get("source_sha256") in PREVIOUS_GATE12_SOURCES):
+            expected["source_sha256"] = actual["source_sha256"]
+        if actual != expected:
             raise ValueError(f"Incompatible radar cache: {manifest_path}")
     else:
         temporary = manifest_path.with_suffix(".json.tmp")
@@ -98,10 +120,10 @@ def cache_split(vod_root: Path, cache_root: Path, split: str,
             reused += 1
             continue
         raw = dataset[index]["radar"]
-        points = filter_and_crop(raw)
+        points = filter_and_crop(raw, min_radar_voxels=min_radar_voxels)
         temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         try:
-            torch.save({"version": VERSION, "frame_id": frame_id,
+            torch.save({"version": expected["version"], "frame_id": frame_id,
                         "points": points, "raw_returns": len(raw)}, temporary)
             temporary.replace(path)
         finally:
@@ -117,16 +139,18 @@ def cache_split(vod_root: Path, cache_root: Path, split: str,
 
 
 class Stage2RadarFrames:
-    def __init__(self, root: Path, split: str, limit: int | None = None):
+    def __init__(self, root: Path, split: str, limit: int | None = None, *,
+                 min_radar_voxels: int = MIN_RADAR_VOXELS):
         self.root = Path(root) / split
         self.manifest_path = self.root / "manifest.json"
         self.manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-        if (self.manifest.get("version") != VERSION or
+        self.version = _version(min_radar_voxels)
+        if (self.manifest.get("version") != self.version or
                 self.manifest.get("radar_variant") != RADAR_VARIANT or
                 self.manifest.get("stage2_minimum_xyz") != list(STAGE2_GRID.minimum_xyz) or
                 self.manifest.get("stage2_maximum_xyz") != list(STAGE2_GRID.maximum_xyz) or
-                self.manifest.get("filter_policy") != SUPPORT_POLICY or
-                self.manifest.get("min_distinct_radar_voxels") != MIN_RADAR_VOXELS or
+                self.manifest.get("filter_policy") != _policy(min_radar_voxels) or
+                self.manifest.get("min_distinct_radar_voxels") != min_radar_voxels or
                 self.manifest.get("radius_m") != RADIUS_M):
             raise ValueError(f"Wrong Stage-II radar cache: {self.manifest_path}")
         self.ids = self.manifest["frame_ids"][:limit]
@@ -143,7 +167,7 @@ class Stage2RadarFrames:
         saved = torch.load(self.root / f"{frame_id}.pt", map_location="cpu",
                            weights_only=True)
         points = saved.get("points")
-        if (saved.get("version") != VERSION or saved.get("frame_id") != frame_id or
+        if (saved.get("version") != self.version or saved.get("frame_id") != frame_id or
                 not isinstance(points, torch.Tensor) or points.ndim != 2 or
                 points.shape[1] != len(COLUMNS) or not torch.isfinite(points).all()):
             raise ValueError(f"Invalid radar cache frame: {frame_id}")
@@ -207,8 +231,11 @@ def main() -> None:
     parser.add_argument("--cache-root", type=Path, required=True)
     parser.add_argument("--split", choices=("train", "val", "test"), required=True)
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--min-distinct-radar-voxels", type=int, choices=(6, 12),
+                        default=MIN_RADAR_VOXELS)
     args = parser.parse_args()
-    print(json.dumps(cache_split(args.vod_root, args.cache_root, args.split, args.limit),
+    print(json.dumps(cache_split(args.vod_root, args.cache_root, args.split, args.limit,
+                                 min_radar_voxels=args.min_distinct_radar_voxels),
                      indent=2), flush=True)
 
 

@@ -115,6 +115,8 @@ def main() -> None:
     parser.add_argument("--cache-root", type=Path, required=True)
     parser.add_argument("--stage2-radar-root", type=Path,
                         help="Use the same cropped, density-filtered radar as Stage II")
+    parser.add_argument("--min-distinct-radar-voxels", type=int, choices=(6, 12), default=12,
+                        help="Density rule of the Stage II radar cache (radius 1.6 m)")
     parser.add_argument("--encoder-checkpoint", type=Path,
                         help="Omit to initialize the radar encoder and decoder from scratch")
     parser.add_argument("--output-root", type=Path, required=True)
@@ -140,6 +142,8 @@ def main() -> None:
         parser.error("CUDA is required for the MinkowskiEngine generative decoder")
     if args.encoder_checkpoint is not None and not args.encoder_checkpoint.is_file():
         parser.error(f"Missing filtered-radar encoder: {args.encoder_checkpoint}")
+    if args.min_distinct_radar_voxels != 12 and args.stage2_radar_root is None:
+        parser.error("The 6-voxel rule requires --stage2-radar-root")
     torch.manual_seed(args.seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(args.seed)
@@ -151,7 +155,8 @@ def main() -> None:
 
         class CroppedRadarFrames:
             def __init__(self, split):
-                self.frames = Stage2RadarFrames(args.stage2_radar_root, split)
+                self.frames = Stage2RadarFrames(args.stage2_radar_root, split,
+                                                min_radar_voxels=args.min_distinct_radar_voxels)
                 self.frame_ids = list(self.frames.ids)
 
             def check_complete(self):
@@ -196,6 +201,8 @@ def main() -> None:
     }
     if args.encoder_width != 64:
         identity["encoder_width"] = args.encoder_width
+    if args.min_distinct_radar_voxels != 12:
+        identity["min_distinct_radar_voxels"] = args.min_distinct_radar_voxels
     model = RadarSelfAutoencoder(
         args.encoder_checkpoint, slots=args.slots,
         encoder_width=args.encoder_width).to(args.device)

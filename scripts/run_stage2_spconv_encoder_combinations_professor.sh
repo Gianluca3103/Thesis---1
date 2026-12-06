@@ -19,9 +19,13 @@ MATRIX_OUT=${MATRIX_OUT:-$DATA/stage2_architecture_matrix_20261201}
 REFERENCE=${REFERENCE:-$DATA/stage2_five_backbones_minkowski_pointnet768_bce1_lrhalf5_20261203/spconv_unet/selected_val_test.json}
 OUT=${OUT:-$DATA/stage2_spconv_encoder_combinations_bce1_20261206}
 RAW=${RAW:-$CACHE_OUT/fixed_frames}
-SUPPORT=${SUPPORT:-$CACHE_OUT/radar_support12vox_1p6m}
+RADAR_MIN_VOXELS=${RADAR_MIN_VOXELS:-12}
+SUPPORT=${SUPPORT:-$CACHE_OUT/radar_support${RADAR_MIN_VOXELS}vox_1p6m}
 MILD=${MILD:-$CACHE_OUT/partial_loss_faults}
 REGIONS=${REGIONS:-$CACHE_OUT/fault_regions}
+if [[ "$RADAR_MIN_VOXELS" == 6 ]]; then
+  FILTERED_RADAR=${FILTERED_RADAR:-$CACHE_OUT/radar_filtered_cache6vox_1p6m}
+fi
 FILTERED_RADAR=${FILTERED_RADAR:-$CACHE_OUT/radar_filtered_cache}
 POINT_RADAR_CKPT=${POINT_RADAR_CKPT:-$SOURCE_OUT/pointnetpp768/best_iou.ckpt}
 POINT_RADAR_FEATURES=${POINT_RADAR_FEATURES:-$SOURCE_OUT/radar_features}
@@ -76,6 +80,10 @@ case "$CONFIGURATION" in
     ;;
   *) echo "CONFIGURATION must be all or voxel_voxel" >&2; exit 2 ;;
 esac
+if [[ "$RADAR_MIN_VOXELS" != 12 && ( "$RADAR_MIN_VOXELS" != 6 || "$CONFIGURATION" != voxel_voxel ) ]]; then
+  echo 'The 6-voxel radar gate requires CONFIGURATION=voxel_voxel' >&2
+  exit 2
+fi
 
 [[ -x "$PY" && -d "$VOD" && -s "$REPO/scripts/train_stage2_minkowski_completion.py" ]] || {
   echo "Missing professor Python, VoD, or Stage-II source: $REPO" >&2; exit 1;
@@ -137,7 +145,7 @@ prepare() {
       echo "Smoke checking width-128 radar voxel encoder at the full training batch"
       "$PY" -u -m models.radar_lidar_crossmodal_v1.train_radar_self_autoencoder \
         --raw-root "$RAW" --cache-root "$OUT/radar_voxel_unused" \
-        --stage2-radar-root "$FILTERED_RADAR" \
+        --stage2-radar-root "$FILTERED_RADAR" --min-distinct-radar-voxels "$RADAR_MIN_VOXELS" \
         --output-root "$radar_smoke" \
         --epochs 1 --train-limit 16 --val-limit 8 \
         --encoder-width 128 --batch-size "$RADAR_VOXEL_BATCH" \
@@ -148,7 +156,7 @@ prepare() {
     echo "Training missing cropped radar voxel encoder from filtered radar frames"
     "$PY" -u -m models.radar_lidar_crossmodal_v1.train_radar_self_autoencoder \
       --raw-root "$RAW" --cache-root "$OUT/radar_voxel_unused" \
-      --stage2-radar-root "$FILTERED_RADAR" \
+      --stage2-radar-root "$FILTERED_RADAR" --min-distinct-radar-voxels "$RADAR_MIN_VOXELS" \
       --output-root "$OUT/radar_voxel" \
       --epochs "$RADAR_VOXEL_EPOCHS" --batch-size "$RADAR_VOXEL_BATCH" \
       --encoder-width "$RADAR_VOXEL_WIDTH" \
@@ -202,7 +210,7 @@ config_args() {
   radar_ckpt="$VOXEL_RADAR_CKPT"
   [[ "$radar" != pointnet2 ]] || radar_ckpt="$POINT_RADAR_CKPT"
   CONFIG_ARGS=(--vod-root "$VOD" --data-cache-root "$RAW"
-    --support-cache-root "$SUPPORT" --faulty-root "$MILD"
+    --support-cache-root "$SUPPORT" --min-distinct-radar-voxels "$RADAR_MIN_VOXELS" --faulty-root "$MILD"
     --fault-region-root "$REGIONS" --radar-cache-root "$FILTERED_RADAR"
     --radar-feature-root "$POINT_RADAR_FEATURES"
     --radar-checkpoint "$radar_ckpt" --lidar-checkpoint "$LIDAR_CKPT"

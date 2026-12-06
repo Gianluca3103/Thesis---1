@@ -83,6 +83,7 @@ def _atomic_save(path: Path, payload: dict) -> None:
 
 
 def _dataset(args, split: str, *, limit: int | None):
+    min_radar_voxels = getattr(args, "min_distinct_radar_voxels", 12)
     base = paired_dataset(args.vod_root, split, RADAR_VARIANT,
                           include_clean=True, data_cache_root=args.data_cache_root)
     ids = [frame.frame_id for frame in base.frames]
@@ -91,7 +92,7 @@ def _dataset(args, split: str, *, limit: int | None):
         args.support_cache_root / split,
         support_identity(split, ids, RADAR_VARIANT,
                          data_cache_root=args.data_cache_root,
-                         radius_m=1.6, min_radar_voxels=12))
+                         radius_m=1.6, min_radar_voxels=min_radar_voxels))
     support.check_complete()
     regions = FaultRegionCache(
         args.fault_region_root / split,
@@ -109,7 +110,8 @@ def _dataset(args, split: str, *, limit: int | None):
                 features.manifest["frame_ids"], ids, limit)):
             raise ValueError(f"{split} radar features are not width-768 aligned frames")
     else:
-        filtered_radar = Stage2RadarFrames(args.radar_cache_root, split)
+        filtered_radar = Stage2RadarFrames(args.radar_cache_root, split,
+                                          min_radar_voxels=min_radar_voxels)
         if filtered_radar.ids != ids:
             raise ValueError(f"{split} filtered radar does not match fixed frames")
     return _CleanRows(base, support, limit, args.faulty_root, split,
@@ -584,6 +586,7 @@ def main() -> None:
     parser.add_argument("--vod-root", type=Path, required=True)
     parser.add_argument("--data-cache-root", type=Path, required=True)
     parser.add_argument("--support-cache-root", type=Path, required=True)
+    parser.add_argument("--min-distinct-radar-voxels", type=int, choices=(6, 12), default=12)
     parser.add_argument("--faulty-root", type=Path, required=True)
     parser.add_argument("--fault-region-root", type=Path, required=True)
     parser.add_argument("--radar-feature-root", type=Path, required=True)
@@ -639,6 +642,10 @@ def main() -> None:
         parser.error("CUDA and MinkowskiEngine are required")
     if args.radar_encoder == "voxel" and args.radar_cache_root is None:
         parser.error("Voxel radar conditioning requires --radar-cache-root")
+    if args.min_distinct_radar_voxels != 12 and args.radar_encoder != "voxel":
+        parser.error("The 6-voxel rule requires voxel radar conditioning")
+    if args.min_distinct_radar_voxels != 12 and args.faulty_lidar_encoder == "minkowski":
+        parser.error("The 6-voxel voxel-radar trial requires a structural LiDAR encoder")
     if (args.faulty_lidar_encoder != "minkowski" and
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
@@ -683,7 +690,9 @@ def main() -> None:
                 "faulty_lidar_checkpoint_sha256": (
                     sha256(args.faulty_lidar_checkpoint)
                     if args.faulty_lidar_checkpoint else None),
-                "radar_width": 768, "gate": "12 distinct radar voxels within 1.6 m, partial-loss injector interior",
+                "radar_width": 768,
+                "gate": (f"{args.min_distinct_radar_voxels} distinct radar voxels "
+                         "within 1.6 m, partial-loss injector interior"),
                 "latent_sites": "radar-gate stride-2 parents, independent of clean/faulty LiDAR",
                 "training": {key: getattr(args, key) for key in (
                     "batch_size", "lr", "bce_weight", "latent_scale",
@@ -698,6 +707,9 @@ def main() -> None:
                                            if args.radar_encoder == "pointnet2" else
                                            ("filtered_radar", args.radar_cache_root)))}
                               for split in ("train", "val", "test")}}
+    if args.min_distinct_radar_voxels != 12:
+        identity["min_distinct_radar_voxels"] = args.min_distinct_radar_voxels
+        identity["radar_width"] = conditioner.radar_model.encoder_width
     # Preserve compatibility with already-running fixed-LR checkpoints.
     if args.lr_halving_patience:
         identity["training"]["lr_halving_patience"] = args.lr_halving_patience
