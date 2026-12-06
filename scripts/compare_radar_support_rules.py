@@ -93,6 +93,11 @@ def _xyz(coords) -> np.ndarray:
 
 def _viewer_html(payload: dict) -> str:
     data = json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c")
+    description = html.escape(payload.get(
+        "description",
+        "Every blue square is a Stage II ROI voxel supported by the checked radar rules. "
+        "All qualifying voxels are shown, with no display sampling. "
+        "No model prediction or injector footprint is used."))
     return r'''<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Complete radar geometry gates</title>
@@ -107,7 +112,7 @@ button{background:#253847;color:inherit;border:1px solid #637b8b;border-radius:4
 .rule{border-top:1px solid #3b5164;padding:4px 0}.small{font-size:12px;color:#b9c8d6}
 @media(max-width:800px){main{display:block}#view{height:65vh}aside{max-height:35vh}}
 </style><main><aside><a href="index.html">← All frames</a><h1 id="title"></h1>
-<p>Every blue square is a Stage II ROI voxel supported by the checked radar rules. All qualifying voxels are shown, with no display sampling. No model prediction or injector footprint is used.</p>
+<p>__DESCRIPTION__</p>
 <button id="none">Clear rules</button><button id="all">All rules</button><button id="reset">Reset view</button>
 <div id="rules"></div><label><input type="checkbox" id="exclude"> Exclude observed faulty LiDAR voxels (Stage II additions)</label>
 <div id="layers"></div><p id="counts"></p>
@@ -127,7 +132,7 @@ const rules=document.getElementById('rules'),checks=[];
 for(let i=0;i<d.rules.length;i++){let row=document.createElement('div');row.className='rule';let label=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.checked=i===0;box.onchange=redraw;checks.push(box);label.append(box,document.createTextNode(' '+d.rules[i].label));row.append(label);let sub=document.createElement('div');sub.className='small';sub.textContent=`${d.rules[i].raw_cells.toLocaleString()} supported · ${d.rules[i].candidates.toLocaleString()} additions · ${d.rules[i].missing_recall}% missing recall`;row.append(sub);rules.append(row);}
 const layers=document.getElementById('layers'),layerNames=[['faulty','Faulty LiDAR','#65d798'],['missing','Missing clean LiDAR','#ff856a'],['radar','Radar voxel centers','#ffd166']];
 const layerChecks={};for(const [key,name] of layerNames){let label=document.createElement('label'),box=document.createElement('input');box.type='checkbox';box.checked=key==='radar';box.onchange=redraw;layerChecks[key]=box;label.append(box,document.createTextNode(' '+name));layers.append(label);}
-const exclude=document.getElementById('exclude'),zslider=document.getElementById('z'),zlabel=document.getElementById('zlabel');exclude.onchange=redraw;zslider.oninput=redraw;
+const exclude=document.getElementById('exclude'),zslider=document.getElementById('z'),zlabel=document.getElementById('zlabel');exclude.checked=!!d.exclude_observed_default;exclude.onchange=redraw;zslider.oninput=redraw;
 const slice=document.getElementById('slice'),sctx=slice.getContext('2d'),[nz,ny,nx]=d.grid.shape;
 const initial={yaw:-.65,pitch:.35,zoom:1,panX:0,panY:0},v={...initial},mid=[16,0,0],extent=46;
 function project(p,w,h,s){let x=p[0]-mid[0],y=p[1]-mid[1],z=p[2]-mid[2],cy=Math.cos(v.yaw),sy=Math.sin(v.yaw),cp=Math.cos(v.pitch),sp=Math.sin(v.pitch),u=cy*x-sy*y,q=sy*x+cy*y;return[w/2+v.panX+u*s,h/2+v.panY-(cp*z-sp*q)*s];}
@@ -137,7 +142,7 @@ function draw(){pending=false;const ratio=devicePixelRatio||1,w=c.clientWidth,h=
 c.addEventListener('pointerdown',e=>{c.setPointerCapture(e.pointerId);c.last=[e.clientX,e.clientY]});c.addEventListener('pointermove',e=>{if(!c.last)return;const dx=e.clientX-c.last[0],dy=e.clientY-c.last[1];c.last=[e.clientX,e.clientY];if(e.shiftKey){v.panX+=dx;v.panY+=dy}else{v.yaw+=dx*.008;v.pitch=Math.max(-1.55,Math.min(1.55,v.pitch+dy*.008))}redraw()});for(const name of ['pointerup','pointercancel'])c.addEventListener(name,()=>{c.last=null});c.addEventListener('wheel',e=>{e.preventDefault();v.zoom=Math.max(.1,Math.min(80,v.zoom*Math.exp(-e.deltaY*.001)));redraw()},{passive:false});
 document.getElementById('none').onclick=()=>{checks.forEach(x=>x.checked=false);redraw()};document.getElementById('all').onclick=()=>{checks.forEach(x=>x.checked=true);redraw()};document.getElementById('reset').onclick=()=>{Object.assign(v,initial);redraw()};window.addEventListener('resize',redraw);redraw();
 })();
-</script></html>'''.replace("__DATA__", data)
+</script></html>'''.replace("__DATA__", data).replace("__DESCRIPTION__", description)
 
 
 def write_viewer_frame(path: Path, *, frame_id: str, fault: str, distances: np.ndarray,

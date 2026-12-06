@@ -81,7 +81,9 @@ class DistinctRadarVoxelGate:
 
 
 def filter_radar_valid(radar: torch.Tensor,
-                       radar_valid: torch.Tensor) -> torch.Tensor:
+                       radar_valid: torch.Tensor, *,
+                       radius_m: float = RADIUS_M,
+                       min_radar_voxels: int = MIN_RADAR_VOXELS) -> torch.Tensor:
     """Keep returns only from radar voxels supported by the original frame.
 
     All returns in a qualifying voxel survive. The gate is evaluated once
@@ -90,6 +92,8 @@ def filter_radar_valid(radar: torch.Tensor,
     """
     if radar.ndim != 3 or radar.shape[-1] != 7 or radar_valid.shape != radar.shape[:2]:
         raise ValueError("Expected batched seven-column radar points and validity")
+    if radius_m <= 0 or min_radar_voxels < 1:
+        raise ValueError("Radar gate radius and distinct-voxel count must be positive")
     xyz = radar.detach().cpu().numpy()[..., :3]
     valid = radar_valid.detach().cpu().numpy()
     minimum = np.asarray(GRID.minimum_xyz, dtype=np.float64)
@@ -100,15 +104,16 @@ def filter_radar_valid(radar: torch.Tensor,
         inside = valid[batch] & ((xyz[batch] >= minimum) &
                                  (xyz[batch] < maximum)).all(axis=1)
         point_ids = np.flatnonzero(inside)
-        if len(point_ids) < MIN_RADAR_VOXELS:
+        if len(point_ids) < min_radar_voxels:
             continue
         indices = np.floor((xyz[batch, point_ids] - minimum) / size).astype(np.int32)
         voxel_indices, inverse = np.unique(indices, axis=0, return_inverse=True)
-        if len(voxel_indices) < MIN_RADAR_VOXELS:
+        if len(voxel_indices) < min_radar_voxels:
             continue
         centers = minimum + (voxel_indices.astype(np.float64) + 0.5) * size
         distance, _ = cKDTree(centers).query(
-            centers, k=MIN_RADAR_VOXELS,
-            distance_upper_bound=RADIUS_M + 1e-9, workers=1)
-        result[batch, point_ids] = (distance[:, -1] <= RADIUS_M + 1e-9)[inverse]
+            centers, k=min_radar_voxels,
+            distance_upper_bound=radius_m + 1e-9, workers=1)
+        kth = distance if min_radar_voxels == 1 else distance[:, -1]
+        result[batch, point_ids] = (kth <= radius_m + 1e-9)[inverse]
     return torch.from_numpy(result).to(radar.device)
