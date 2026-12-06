@@ -76,3 +76,20 @@ additions, and a separate `OUT` to preserve both reports. Override
 For a structural faulty-LiDAR conditioner, also set `FAULTY_LIDAR_CKPT`
 to the original conditioning checkpoint. To reuse a separate ground run,
 pass its selected checkpoint through `GROUND_CKPT` when calling `evaluate`.
+
+### Use the voxel radar self-autoencoder
+
+```bash
+EPOCHS=75 RADAR_STAGE2_EPOCHS=100 \
+  bash scripts/run_parallel_stage2_voxel_radar_professor.sh all
+```
+
+By default this reads `radar_voxel/best.ckpt` from the radar-128 SpConv
+encoder combinations run and saves a fixed copy for the fusion trial.
+Set `RADAR_VOXEL_AE` to the exact file when the self-autoencoder was saved
+elsewhere. Set a new `OUT` to compare a later radar checkpoint because
+resuming an existing trial reuses its frozen copy. The launcher checks
+whether the finished voxel/voxel SpConv model used those exact weights.
+When needed it prepares and trains just that one SpConv configuration.
+
+The fused results go in `stage2_parallel_ground_voxel_radar/parallel_completion.json`.

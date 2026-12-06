@@ -64,6 +64,18 @@ LR_HALVING_PATIENCE=${LR_HALVING_PATIENCE:-5}
 BATCH_SIZE=${BATCH_SIZE:-4}
 WORKERS=${WORKERS:-4}
 SEED=${SEED:-3103}
+CONFIGURATION=${CONFIGURATION:-all}
+case "$CONFIGURATION" in
+  all)
+    configurations=(voxel_voxel pointnet2_voxel voxel_pointnet2 pointnet2_pointnet2)
+    fault_encoders=(voxel pointnet2)
+    ;;
+  voxel_voxel)
+    configurations=(voxel_voxel)
+    fault_encoders=(voxel)
+    ;;
+  *) echo "CONFIGURATION must be all or voxel_voxel" >&2; exit 2 ;;
+esac
 
 [[ -x "$PY" && -d "$VOD" && -s "$REPO/scripts/train_stage2_minkowski_completion.py" ]] || {
   echo "Missing professor Python, VoD, or Stage-II source: $REPO" >&2; exit 1;
@@ -82,14 +94,19 @@ report() {
 }
 if [[ "$PHASE" == report ]]; then report; exit; fi
 
-for path in "$LIDAR_CKPT" "$POINT_RADAR_CKPT"; do
+checkpoints=("$LIDAR_CKPT")
+if [[ "$CONFIGURATION" == all ]]; then checkpoints+=("$POINT_RADAR_CKPT"); fi
+for path in "${checkpoints[@]}"; do
   [[ -s "$path" ]] || { echo "Missing frozen encoder checkpoint: $path" >&2; exit 1; }
 done
 for split in train val test; do
-  for path in "$RAW/$split/manifest.json" "$SUPPORT/$split/manifest.json" \
-    "$MILD/$split/manifest.json" "$REGIONS/$split/manifest.json" \
-    "$FILTERED_RADAR/$split/manifest.json" \
-    "$POINT_RADAR_FEATURES/$split/manifest.json"; do
+  manifests=("$RAW/$split/manifest.json" "$SUPPORT/$split/manifest.json"
+    "$MILD/$split/manifest.json" "$REGIONS/$split/manifest.json"
+    "$FILTERED_RADAR/$split/manifest.json")
+  if [[ "$CONFIGURATION" == all ]]; then
+    manifests+=("$POINT_RADAR_FEATURES/$split/manifest.json")
+  fi
+  for path in "${manifests[@]}"; do
     [[ -s "$path" ]] || { echo "Missing immutable trial input: $path" >&2; exit 1; }
   done
 done
@@ -102,7 +119,7 @@ verify_radar_width() {
 prepare() {
   local variant name
   if [[ -n "${COPY_FAULT_ENCODERS_FROM:-}" ]]; then
-    for name in voxel pointnet2; do
+    for name in "${fault_encoders[@]}"; do
       mkdir -p "$FAULT_ENCODER_ROOT/faulty_lidar_$name"
       if [[ ! -s "$FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt" ]]; then
         cp "$COPY_FAULT_ENCODERS_FROM/faulty_lidar_$name/best.ckpt" \
@@ -146,9 +163,9 @@ prepare() {
     echo "Using trained radar voxel encoder: $VOXEL_RADAR_CKPT"
   fi
   verify_radar_width
-  for variant in voxelnet pointnetpp; do
-    name=voxel
-    [[ "$variant" != pointnetpp ]] || name=pointnet2
+  for name in "${fault_encoders[@]}"; do
+    variant=voxelnet
+    [[ "$name" != pointnet2 ]] || variant=pointnetpp
     if [[ -s "$FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt" ]]; then
       echo "Using trained faulty-LiDAR $variant encoder: $FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt"
       continue
@@ -172,7 +189,7 @@ require_prepared() {
     exit 1
   }
   verify_radar_width
-  for name in voxel pointnet2; do
+  for name in "${fault_encoders[@]}"; do
     [[ -s "$FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt" ]] || {
       echo "Compatible faulty-LiDAR encoder missing: $FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt; run prepare" >&2
       exit 1
@@ -180,7 +197,6 @@ require_prepared() {
   done
 }
 
-configurations=(voxel_voxel pointnet2_voxel voxel_pointnet2 pointnet2_pointnet2)
 config_args() {
   local config=$1 radar=${1%%_*} lidar=${1#*_} radar_ckpt
   radar_ckpt="$VOXEL_RADAR_CKPT"
@@ -237,7 +253,7 @@ train() {
       "${CONFIG_ARGS[@]}" --output-root "$OUT/$config" \
       --epochs "$EPOCHS" --early-stop-patience "$EARLY_STOP_PATIENCE" \
       "${resume[@]}" 2>&1 | tee -a "$OUT/$config.log"
-    report
+    if [[ "$CONFIGURATION" == all ]]; then report; fi
   done
 }
 

@@ -235,8 +235,9 @@ def main() -> None:
         parser.error("Expected a trained radar-seeded Stage II checkpoint on the shared grid")
     args.radar_encoder = identity["radar_encoder"]
     decoder_hash = sha256(args.lidar_checkpoint)
+    encoder_hash = sha256(args.radar_checkpoint)
     if (identity["lidar_checkpoint_sha256"] != decoder_hash or
-            identity["radar_checkpoint_sha256"] != sha256(args.radar_checkpoint)):
+            identity["radar_checkpoint_sha256"] != encoder_hash):
         parser.error("Frozen radar encoder or LiDAR decoder differs from the Stage II checkpoint")
 
     ground = torch.load(args.ground_checkpoint, map_location="cpu", weights_only=True)
@@ -304,6 +305,9 @@ def main() -> None:
     args.output_root.mkdir(parents=True, exist_ok=True)
     result = {"ground_epoch": ground["epoch"], "radar_epoch": radar["epoch"],
               "ground_sha256": sha256(args.ground_checkpoint), "radar_sha256": radar_hash,
+              "radar_encoder": {"variant": args.radar_encoder, "sha256": encoder_hash,
+                                "width": (conditioner.radar_model.encoder_width
+                                          if args.radar_encoder == "voxel" else identity["radar_width"])},
               "ground": ground_settings, "radar": radar_settings,
               "radar_min_height": args.radar_min_height, "limit": args.limit, "splits": {}}
     print(f"Ground epoch {ground['epoch']}, radar epoch {radar['epoch']}; "
