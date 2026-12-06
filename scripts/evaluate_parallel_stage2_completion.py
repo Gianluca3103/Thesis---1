@@ -1,0 +1,338 @@
+"""Merge independent LiDAR-ground and radar Stage II diffusion additions."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, Dataset
+from tqdm import tqdm
+
+from models.lidar_minkowski_ae import SparseVoxelAutoencoder
+from models.radar_lidar_stage1.sparse import encode_keys
+from models.radar_lidar_stage2.benchmark_backbones import build_backbone
+from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
+from models.radar_lidar_stage2.clean_selected_metrics import empty_accumulator, summarize
+from models.radar_lidar_stage2.eligible_occupancy_metrics import occupancy_counts
+from models.radar_lidar_stage2.ground_range_diffusion import GroundRangeUNet, alpha_schedule
+from models.radar_lidar_stage2.ground_range_geometry import (
+    RangeView, fault_sector, ground_condition, in_roi, one_per_voxel, voxel_keys)
+from models.radar_lidar_stage2.mild_fault_data import PARTIAL_ONLY_TYPES
+from models.radar_lidar_stage2.minkowski_completion import decode_codes, gather_logits
+from models.radar_lidar_stage2.sparse_geometry import GRID
+from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
+from models.radar_lidar_stage2.stage2_io import sha256
+from scripts.train_ground_lidar_completion import (
+    VERSION as GROUND_VERSION, _occupancy, _rows, _stack, sample_added_ground)
+from scripts.train_stage2_minkowski_completion import REVISION, _dataset, _prepare, _sample
+
+
+VARIANTS = ("faulty", "ground_only", "radar_only", "combined")
+
+
+class ParallelFrames(Dataset):
+    def __init__(self, base: Dataset, view: RangeView, seed: int):
+        self.base, self.view, self.seed = base, view, seed
+        self.directions = view.directions()
+
+    def __len__(self):
+        return len(self.base)
+
+    def __getitem__(self, index):
+        radar_input = self.base[index]
+        clean = radar_input.pop("full_clean_xyz")
+        frame_id = radar_input["frame_id"]
+        faulty = radar_input["faulty_xyz"].numpy()
+        region = self.base.fault_regions.get(frame_id)
+        ground_input = ground_condition(
+            faulty, region, self.view, self.directions, seed=self.seed + int(frame_id))
+        ground_input.update(frame_id=frame_id, faulty=faulty, region=region)
+        return radar_input, ground_input, clean
+
+
+@torch.no_grad()
+def radar_added_xyz(rows, decoder, model, conditioner, schedule, device, *,
+                    scale, steps, seed, threshold) -> list[np.ndarray]:
+    """Run the saved radar branch with its original gate and decoder."""
+    prepared = _prepare(rows, decoder, device, training_target=False, conditioner=conditioner)
+    if prepared is None:
+        return [np.empty((0, 3), dtype=np.float32) for _ in rows]
+    fine, parents, _, _, lidar, present, radar, _, observed = prepared
+    correction = _sample(model, parents, lidar / scale, present, radar, schedule,
+                         [row["frame_id"] for row in rows], steps=steps,
+                         seed=seed, gradient_steps=0)
+    decoded = decode_codes(decoder, parents, correction * scale)
+    logits = gather_logits(decoded.coordinates, decoded.logits, fine)
+    if not bool(torch.isfinite(logits).all()):
+        raise RuntimeError(f"Radar branch produced nonfinite scores for {rows[0]['frame_id']}")
+    selected = fine[~observed & (logits.sigmoid() >= threshold)].cpu().numpy()
+    centers = (np.asarray(GRID.minimum_xyz) +
+               (selected[:, 1:] + 0.5) * np.asarray(GRID.voxel_xyz)).astype(np.float32)
+    return [centers[selected[:, 0] == index] for index in range(len(rows))]
+
+
+def _voxel_ids(xyz: np.ndarray) -> np.ndarray:
+    return np.ravel_multi_index(voxel_keys(xyz).T, GRID.shape_zyx[::-1])
+
+
+def merge_additions(faulty: np.ndarray, ground: np.ndarray, radar: np.ndarray,
+                    region: dict, plane: np.ndarray | None, radar_min_height: float | None):
+    """Give LiDAR offsets priority when both branches choose the same voxel."""
+    occupied = _voxel_ids(faulty[in_roi(faulty)])
+
+    def unobserved(points):
+        inside = points[in_roi(points) & np.isfinite(points).all(1)]
+        inside = inside[fault_sector(inside, region, voxel_margin=True)]
+        inside = inside[~np.isin(_voxel_ids(inside), occupied)]
+        return inside[one_per_voxel(inside, np.zeros(len(inside)))]
+
+    ground, radar = unobserved(ground), unobserved(radar)
+    rejected = 0
+    if plane is not None and radar_min_height is not None:
+        height = radar[:, 2] - radar[:, :2] @ plane[:2] - plane[2]
+        keep = height > radar_min_height
+        rejected = int((~keep).sum())
+        radar = radar[keep]
+    unique_radar = radar[~np.isin(_voxel_ids(radar), _voxel_ids(ground))]
+    combined = np.concatenate((ground, unique_radar), axis=0)
+    return ground, radar, combined, rejected
+
+
+def _cells(xyz: np.ndarray) -> torch.Tensor:
+    xyz = xyz[in_roi(xyz)]
+    return _occupancy(xyz[one_per_voxel(xyz, np.zeros(len(xyz)))])
+
+
+def _accumulate(accumulator: dict, frame: dict) -> None:
+    accumulator["frames"] += 1
+    for key, value in frame.items():
+        accumulator[key] += value
+
+
+def _verify_manifest(identity: dict, args, split: str) -> None:
+    if args.radar_encoder == "pointnet2":
+        name, path = "radar_features", args.radar_feature_root
+    else:
+        name, path = "filtered_radar", args.radar_cache_root
+    for label, root in (("fixed", args.data_cache_root),
+                        ("support", args.support_cache_root),
+                        ("faulty", args.faulty_root),
+                        ("regions", args.fault_region_root), (name, path)):
+        if root is None or identity["manifests"][split][label] != sha256(
+                root / split / "manifest.json"):
+            raise ValueError(f"{split} {label} cache differs from radar checkpoint")
+
+
+def evaluate(split, args, view, ground_model, ground_settings, decoder, radar_model,
+             conditioner, radar_settings, device):
+    source = _dataset(args, split, limit=args.limit)
+    dataset = ParallelFrames(source, view, ground_settings["seed"])
+    loader = DataLoader(dataset, batch_size=args.batch_size, num_workers=args.workers,
+                        shuffle=False, collate_fn=_rows)
+    groups = {name: {"scene": {variant: empty_accumulator() for variant in VARIANTS},
+                     "additions": {variant: empty_accumulator() for variant in VARIANTS[1:]},
+                     "radar_voxels_removed_near_ground": 0,
+                     "duplicate_voxels": 0, "frames_without_ground_plane": 0}
+              for name in ("all", *PARTIAL_ONLY_TYPES)}
+    ground_schedule, radar_schedule = alpha_schedule(device), cosine_alpha_bars(device=device)
+    examples = args.output_root / split / "samples"
+    if args.export_limit:
+        examples.mkdir(parents=True, exist_ok=True)
+    exported = []
+    for batch in tqdm(loader, desc=f"Parallel ground and radar {split}", unit="batch"):
+        radar_rows, ground_rows, clean_targets = map(list, zip(*batch))
+        ground_predictions = sample_added_ground(
+            ground_model, ground_rows, view, dataset.directions,
+            _stack(ground_rows, "condition", device),
+            _stack(ground_rows, "candidate", device, channel=True),
+            ground_schedule, **ground_settings)
+        radar_predictions = radar_added_xyz(
+            radar_rows, decoder, radar_model, conditioner, radar_schedule,
+            device, **radar_settings)
+        for radar_row, ground_row, clean, ground, radar in zip(
+                radar_rows, ground_rows, clean_targets, ground_predictions, radar_predictions):
+            faulty = ground_row["faulty"]
+            plane, region = ground_row["plane"], ground_row["region"]
+            ground, radar, combined, rejected = merge_additions(
+                faulty, ground, radar, region, plane, args.radar_min_height)
+            targets = _cells(clean.numpy())
+            observed = _cells(faulty)
+            missing = targets[~torch.isin(encode_keys(targets, GRID.shape_zyx),
+                                         encode_keys(observed, GRID.shape_zyx))]
+            fault = radar_row["fault_kind"]
+            if fault not in PARTIAL_ONLY_TYPES:
+                raise ValueError(f"Expected partial-loss fault, got {fault}")
+            scene_counts = {"faulty": occupancy_counts(observed, targets)}
+            addition_counts = {}
+            for name, additions in zip(VARIANTS[1:], (ground, radar, combined)):
+                new_cells = _occupancy(additions)
+                scene_counts[name] = occupancy_counts(torch.cat((observed, new_cells)), targets)
+                addition_counts[name] = occupancy_counts(new_cells, missing)
+            for group_name in ("all", fault):
+                group = groups[group_name]
+                group["radar_voxels_removed_near_ground"] += rejected
+                group["duplicate_voxels"] += len(ground) + len(radar) - len(combined)
+                group["frames_without_ground_plane"] += int(plane is None)
+                for name, counts in scene_counts.items():
+                    _accumulate(group["scene"][name], counts)
+                for name, counts in addition_counts.items():
+                    _accumulate(group["additions"][name], counts)
+            if len(exported) < args.export_limit:
+                path = examples / f"{ground_row['frame_id']}.npz"
+                np.savez_compressed(path, faulty_xyz=faulty, ground_added_xyz=ground,
+                                    radar_added_xyz=radar, combined_added_xyz=combined,
+                                    completed_xyz=np.concatenate((faulty, combined), axis=0),
+                                    clean_xyz=clean.numpy())
+                exported.append(str(path.relative_to(args.output_root)))
+    for group in groups.values():
+        for name in ("scene", "additions"):
+            group[name] = {variant: summarize(counter)
+                           for variant, counter in group[name].items()}
+    return {"by_fault": groups, "samples": exported}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("vod-root", "data-cache-root", "support-cache-root", "faulty-root",
+                 "fault-region-root", "radar-checkpoint", "lidar-checkpoint",
+                 "stage2-checkpoint", "ground-checkpoint", "output-root"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    for name in ("radar-feature-root", "radar-cache-root", "faulty-lidar-checkpoint",
+                 "stage2-report"):
+        parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument("--split", choices=("val", "test", "both"), default="both")
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--export-limit", type=int, default=5)
+    parser.add_argument("--ground-steps", type=int)
+    parser.add_argument("--radar-steps", type=int)
+    parser.add_argument("--ground-threshold", type=float)
+    parser.add_argument("--radar-threshold", type=float)
+    parser.add_argument("--radar-min-height", type=float, default=0.15,
+                        help="Minimum radar voxel center height above the fitted terrain in metres")
+    parser.add_argument("--unfiltered-radar-output", action="store_true",
+                        help="Merge the original radar outputs without a ground height filter")
+    args = parser.parse_args()
+    if (args.batch_size < 1 or args.workers < 0 or args.export_limit < 0 or
+            (args.limit is not None and args.limit < 1) or
+            not math.isfinite(args.radar_min_height) or args.radar_min_height < 0):
+        parser.error("Invalid batch, worker, export, or height settings")
+    if args.unfiltered_radar_output:
+        args.radar_min_height = None
+    if not torch.cuda.is_available():
+        parser.error("The frozen radar Stage II branch requires CUDA")
+    device = torch.device("cuda")
+    radar_hash = sha256(args.stage2_checkpoint)
+    radar = torch.load(args.stage2_checkpoint, map_location="cpu", weights_only=True)
+    identity = radar["identity"]
+    if identity.get("revision") != REVISION or identity.get("grid") != asdict(GRID):
+        parser.error("Expected a trained radar-seeded Stage II checkpoint on the shared grid")
+    args.radar_encoder = identity["radar_encoder"]
+    decoder_hash = sha256(args.lidar_checkpoint)
+    if (identity["lidar_checkpoint_sha256"] != decoder_hash or
+            identity["radar_checkpoint_sha256"] != sha256(args.radar_checkpoint)):
+        parser.error("Frozen radar encoder or LiDAR decoder differs from the Stage II checkpoint")
+
+    ground = torch.load(args.ground_checkpoint, map_location="cpu", weights_only=True)
+    ground_identity = ground["identity"]
+    if ground_identity.get("version") != GROUND_VERSION:
+        parser.error("Expected a trained LiDAR ground diffusion checkpoint")
+    for split in ("train", "val"):
+        expected = ground_identity[split]
+        for key, path in (("fixed", args.data_cache_root / split / "manifest.json"),
+                          ("fault", args.faulty_root / split / "manifest.json"),
+                          ("regions", args.fault_region_root / split / "regions.json")):
+            if expected[key] != sha256(path):
+                parser.error(f"{split} {key} cache differs from ground checkpoint")
+    splits = ("val", "test") if args.split == "both" else (args.split,)
+    for split in splits:
+        _verify_manifest(identity, args, split)
+
+    if args.radar_threshold is None:
+        report_path = args.stage2_report or args.stage2_checkpoint.with_name("selected_val_test.json")
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        if report["checkpoint_sha256"] != radar_hash or report["checkpoint_epoch"] != radar["epoch"]:
+            parser.error("The radar threshold report belongs to a different checkpoint")
+        args.radar_threshold = report["threshold_sweep"]["threshold"]
+    config = ground_identity["configuration"]
+    radar_train = identity["training"]
+    ground_settings = {
+        "threshold": config["threshold"] if args.ground_threshold is None else args.ground_threshold,
+        "steps": config["steps"] if args.ground_steps is None else args.ground_steps,
+        "seed": config["seed"]}
+    radar_settings = {
+        "threshold": args.radar_threshold, "scale": radar_train["latent_scale"],
+        "steps": radar_train["validation_steps"] if args.radar_steps is None else args.radar_steps,
+        "seed": radar_train["seed"]}
+    if (not 0 <= ground_settings["threshold"] <= 1 or
+            not 0 <= radar_settings["threshold"] <= 1.001 or
+            not 2 <= ground_settings["steps"] <= 1000 or
+            not 2 <= radar_settings["steps"] <= 1000):
+        parser.error("Invalid diffusion steps or occupancy threshold")
+    view = RangeView(**ground_identity["view"])
+    ground_model = GroundRangeUNet(config["width"]).to(device)
+    ground_model.load_state_dict(ground["model"])
+    ground_model.eval().requires_grad_(False)
+    radar_model = build_backbone(identity["architecture"], width=identity["backbone_width"]).to(device)
+    radar_model.load_state_dict(radar["model"])
+    radar_model.eval().requires_grad_(False)
+    ae = torch.load(args.lidar_checkpoint, map_location="cpu", weights_only=True)
+    if ae.get("grid") != asdict(GRID) or ae.get("model") != {"width": 32, "levels": 1}:
+        parser.error("Expected the audited stride-2 width-32 Minkowski decoder")
+    decoder = SparseVoxelAutoencoder(width=32, levels=1).to(device)
+    decoder.load_state_dict(ae["model_state"])
+    decoder.eval().requires_grad_(False)
+    conditioner = None
+    lidar_variant = identity["faulty_lidar_encoder"]
+    if lidar_variant != "minkowski":
+        if (args.faulty_lidar_checkpoint is None or identity["faulty_lidar_checkpoint_sha256"]
+                != sha256(args.faulty_lidar_checkpoint)):
+            parser.error("Provide the original structural faulty-LiDAR checkpoint")
+        conditioner = FrozenConditioning(
+            radar_variant=args.radar_encoder, lidar_variant=lidar_variant,
+            radar_checkpoint=args.radar_checkpoint, lidar_checkpoint=args.faulty_lidar_checkpoint,
+            device=device, expected_decoder_sha256=decoder_hash,
+            expected_fault_manifests={split: sha256(args.faulty_root / split / "manifest.json")
+                                      for split in ("train", "val")})
+
+    args.output_root.mkdir(parents=True, exist_ok=True)
+    result = {"ground_epoch": ground["epoch"], "radar_epoch": radar["epoch"],
+              "ground_sha256": sha256(args.ground_checkpoint), "radar_sha256": radar_hash,
+              "ground": ground_settings, "radar": radar_settings,
+              "radar_min_height": args.radar_min_height, "limit": args.limit, "splits": {}}
+    print(f"Ground epoch {ground['epoch']}, radar epoch {radar['epoch']}; "
+          f"thresholds {ground_settings['threshold']:g} / {radar_settings['threshold']:g}")
+    for split in splits:
+        report = evaluate(split, args, view, ground_model, ground_settings, decoder,
+                          radar_model, conditioner, radar_settings, device)
+        result["splits"][split] = report
+        path = args.output_root / "parallel_completion.json"
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(path)
+        for group, metrics in report["by_fault"].items():
+            baseline = metrics["scene"]["faulty"]
+            if not baseline["frames"]:
+                continue
+            print(f"{split} {group} | {baseline['frames']} frames")
+            for variant, score in metrics["scene"].items():
+                exact_gain = 100 * (score["iou"] - baseline["iou"])
+                near_gain = 100 * (score["iou_0p2m"] - baseline["iou_0p2m"])
+                print(f"  {variant}: IoU {score['iou']:.2%} ({exact_gain:+.2f} pp), "
+                      f"IoU@0.2m {score['iou_0p2m']:.2%} ({near_gain:+.2f} pp)")
+                if variant in metrics["additions"]:
+                    added = metrics["additions"][variant]
+                    print(f"    missing IoU {added['iou']:.2%}, "
+                          f"IoU@0.2m {added['iou_0p2m']:.2%}, "
+                          f"additions {added['predicted']:,}")
+        print(f"Report: {path}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

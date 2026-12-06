@@ -47,3 +47,32 @@ epoch 1, every fifth epoch, and the final scheduled epoch. The checkpoint
 selected by missing-ground IoU at 0.2 m is `best_iou.ckpt`. For a smoke test,
 use a separate output directory and add
 `--epochs 1 --steps 4 --train-limit 16 --val-limit 8`.
+
+## Combine with the trained radar branch
+
+The parallel launcher trains or resumes the ground model and then runs both
+diffusion branches on the same faulty scans. The default radar branch is the
+saved SpConv U-Net from the five-backbone comparison with width-768
+PointNet++ radar conditioning. It uses the threshold selected by that run.
+The branch inputs are independent and both sample on the same GPU in turn.
+
+The final point cloud preserves all measured faulty LiDAR returns. Where the
+faulty LiDAR supports a ground plane, only radar voxel centers at least
+0.15 m above the plane can be added. If a plane cannot be fitted, the radar
+gate applies on its own and the report counts those frames. When both
+branches propose a voxel, the XYZ return from the LiDAR branch is used.
+The report includes faulty, ground-only, radar-only, and combined full-scene
+and missing-cell metrics. Sample NPZ files contain full XYZ arrays.
+
+```bash
+bash scripts/run_parallel_stage2_completion_professor.sh smoke
+bash scripts/run_parallel_stage2_completion_professor.sh all
+```
+
+Use the `evaluate` phase to score existing checkpoints. Set
+`UNFILTERED_RADAR_OUTPUT=1` to test the union with the original radar
+additions, and a separate `OUT` to preserve both reports. Override
+`RADAR_RUN` and `RADAR_ENCODER` for another trained radar branch.
+For a structural faulty-LiDAR conditioner, also set `FAULTY_LIDAR_CKPT`
+to the original conditioning checkpoint. To reuse a separate ground run,
+pass its selected checkpoint through `GROUND_CKPT` when calling `evaluate`.

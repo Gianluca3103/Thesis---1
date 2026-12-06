@@ -144,7 +144,7 @@ def ground_condition(faulty: np.ndarray, region: dict, view: RangeView,
     prior[~eligible] = 0
     return {"condition": np.stack((distance / view.range_scale, seen >= 0, damaged,
                                    prior / view.range_scale, eligible)).astype(np.float32),
-            "candidate": eligible, "prior": prior}
+            "candidate": eligible, "prior": prior, "plane": plane}
 
 
 def _unobserved(xyz: np.ndarray, faulty: np.ndarray) -> np.ndarray:

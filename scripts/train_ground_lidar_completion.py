@@ -108,6 +108,36 @@ def _summary(counts: dict) -> dict:
             "false_additions": predicted - exact}
 
 
+def sample_added_ground(model, rows: list[dict], view: RangeView, directions: np.ndarray,
+                        condition: torch.Tensor, candidate: torch.Tensor,
+                        schedule: torch.Tensor, *, steps: int, threshold: float,
+                        seed: int) -> list[np.ndarray]:
+    """Run the same target-free ground reconstruction in validation and fusion."""
+    outputs = [np.empty((0, 3), dtype=np.float32) for _ in rows]
+    selected = [index for index, row in enumerate(rows) if row["candidate"].any()]
+    if not selected:
+        return outputs
+    device = condition.device
+    initial_noise = torch.stack([
+        torch.randn(candidate[index].shape, device=device,
+                    generator=torch.Generator(device=device).manual_seed(
+                        seed + int(rows[index]["frame_id"])))
+        for index in selected])
+    corrections, scores, offsets = reconstruct(
+        model, condition[selected], candidate[selected],
+        schedule, steps=steps, initial_noise=initial_noise)
+    corrections = corrections[:, 0].cpu().numpy()
+    scores = scores[:, 0].cpu().numpy()
+    offsets = offsets.permute(0, 2, 3, 1).cpu().numpy()
+    for index, correction, score, offset in zip(selected, corrections, scores, offsets):
+        row = rows[index]
+        ranges = row["prior"] + view.residual_scale * correction
+        outputs[index] = added_points(
+            ranges, offset, score, row["candidate"] & (score >= threshold),
+            directions, row["faulty"], row["region"])
+    return outputs
+
+
 def run_epoch(model, loader, args, device, schedule, epoch, *, optimizer=None,
               sample: bool = False):
     training = optimizer is not None
@@ -148,28 +178,9 @@ def run_epoch(model, loader, args, device, schedule, epoch, *, optimizer=None,
         if not sample:
             continue
         directions = loader.dataset.directions
-        # Per-frame seed keeps sampled predictions independent of the batch size.
-        selected = [index for index, row in enumerate(rows)
-                    if row["labelled"] and row["candidate"].any()]
-        generated_by_index = {}
-        if selected:
-            initial_noise = torch.stack([
-                torch.randn(candidate[index].shape, device=device,
-                            generator=torch.Generator(device=device).manual_seed(
-                                args.seed + int(rows[index]["frame_id"])))
-                for index in selected])
-            corrections, scores, offsets = reconstruct(
-                model, condition[selected], candidate[selected],
-                schedule, steps=args.steps, initial_noise=initial_noise)
-            corrections = corrections[:, 0].cpu().numpy()
-            scores = scores[:, 0].cpu().numpy()
-            offsets = offsets.permute(0, 2, 3, 1).cpu().numpy()
-            for index, correction, score, offset in zip(selected, corrections, scores, offsets):
-                row = rows[index]
-                ranges = row["prior"] + view.residual_scale * correction
-                generated_by_index[index] = added_points(
-                    ranges, offset, score, row["candidate"] & (score >= args.threshold),
-                    directions, row["faulty"], row["region"])
+        generated_points = sample_added_ground(
+            model, rows, view, directions, condition, candidate, schedule,
+            steps=args.steps, threshold=args.threshold, seed=args.seed)
         for index, row in enumerate(rows):
             if not row["labelled"]:
                 continue
@@ -181,7 +192,7 @@ def run_epoch(model, loader, args, device, schedule, epoch, *, optimizer=None,
             empty_offset = np.zeros_like(directions)
             baseline = added_points(row["prior"], empty_offset, row["prior"],
                                     row["candidate"], directions, row["faulty"], row["region"])
-            generated = generated_by_index.get(index, baseline)
+            generated = generated_points[index]
             for branch, additions in (("ransac", baseline), ("diffusion", generated)):
                 metrics = occupancy_counts(_occupancy(additions), target)
                 for group in ("all", row["fault_type"]):
