@@ -1,0 +1,49 @@
+# LiDAR ground completion
+
+The LiDAR branch uses the existing partial-loss sectors and the Stage II
+region of interest. A RANSAC ground plane is fitted from the surviving
+LiDAR. Intersections with missing range-image directions propose candidate
+returns. A dense 2D U-Net denoises a correction to the RANSAC range.
+
+The objective combines noise prediction MSE, standard BCE on candidate
+ray occupancy, and Smooth L1 on the XYZ offset of a positive return from
+the center ray. Both auxiliary weights default to 1.0. Training assigns
+at most one positive angular pixel to each output voxel. At inference
+the highest-confidence return wins when several predictions fall in the
+same voxel. Additions must remain inside the fault footprint and cannot
+occupy a voxel already measured by the faulty LiDAR.
+
+The clean ground reference is a geometric pseudo-label fitted independently
+on the uncorrupted scan. The model receives the faulty scan and fault mask.
+The evaluation uses synthetic injector masks and the existing forward crop.
+It measures missing ground occupancy against the full pseudo-label set inside
+that crop and reports the subset reachable by the model's training targets.
+The report includes the RANSAC-only baseline and the sampled diffusion output.
+
+## Run on Ubuntu
+
+From the checkout containing the new files, use the fixed-frame, partial-loss
+and fault-region caches from the Stage II trial.
+
+```bash
+BASE=/mnt/3D10B36523559581/Gianluca
+DATA="$BASE/sensor_fusion_outputs/sensor_fusion_outputs"
+CACHE="$DATA/e2e_pointnetpp1024_lpcr_stage2_partial_only_20261124"
+OUT="$DATA/ground_lidar_ransac_diffusion"
+PY="$BASE/Sensor-Fusion/.venv_model_v2/bin/python"
+mkdir -p "$OUT" "$BASE/rtmp"
+set -o pipefail
+TMPDIR="$BASE/rtmp" OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1 \
+  "$PY" -u -m scripts.train_ground_lidar_completion \
+  --data-cache-root "$CACHE/fixed_frames" \
+  --faulty-root "$CACHE/partial_loss_faults" \
+  --fault-region-root "$CACHE/fault_regions" \
+  --output-root "$OUT" \
+  2>&1 | tee -a "$OUT/train.log"
+```
+
+Default validation uses all validation frames, with full reconstruction on
+epoch 1, every fifth epoch, and the final scheduled epoch. The checkpoint
+selected by missing-ground IoU at 0.2 m is `best_iou.ckpt`. For a smoke test,
+use a separate output directory and add
+`--epochs 1 --steps 4 --train-limit 16 --val-limit 8`.
