@@ -25,6 +25,7 @@ from scripts.validation_early_stop import advance, halve_lr_on_plateau, message,
 
 from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _keys
 from models.radar_lidar_crossmodal_v1.pipeline_data import paired_dataset
+from models.radar_lidar_crossmodal_v1.fixed_frame_cache import VERSION as FIXED_CACHE_VERSION
 from models.radar_lidar_crossmodal_v1.radar_pruner_cache import RadarSupportCache, identity as support_identity
 from models.radar_lidar_stage2.clean_selected_metrics import (
     add_frame, completion_summary, empty_accumulator, full_frame_voxels,
@@ -49,6 +50,29 @@ REVISION = "stage2_minkowski_decoder_pointnetpp768_partial_only_v1"
 RADAR_VARIANT = "radar_20frames_verified_doppler_radial"
 
 
+class _CleanOnlyFixedFrames:
+    """Use the validated fixed cache without loading its unused raw radar file."""
+
+    def __init__(self, base):
+        self.base = base
+        self.frames = base.frames
+
+    def __len__(self):
+        return len(self.frames)
+
+    def __getitem__(self, index):
+        frame_id = self.frames[index].frame_id
+        saved = torch.load(self.base.path(frame_id, "clean_lidar"),
+                           map_location="cpu", weights_only=True)
+        points = saved.get("points")
+        if (saved.get("version") != FIXED_CACHE_VERSION or
+                saved.get("frame_id") != frame_id or
+                not isinstance(points, torch.Tensor) or
+                points.ndim != 2 or points.shape[1] != 4):
+            raise ValueError(f"Corrupt fixed clean LiDAR cache: {frame_id}")
+        return {"frame_id": frame_id, "clean_lidar": points}
+
+
 def _atomic_save(path: Path, payload: dict) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
@@ -62,6 +86,7 @@ def _dataset(args, split: str, *, limit: int | None):
     base = paired_dataset(args.vod_root, split, RADAR_VARIANT,
                           include_clean=True, data_cache_root=args.data_cache_root)
     ids = [frame.frame_id for frame in base.frames]
+    base = _CleanOnlyFixedFrames(base)
     support = RadarSupportCache(
         args.support_cache_root / split,
         support_identity(split, ids, RADAR_VARIANT,
@@ -89,7 +114,8 @@ def _dataset(args, split: str, *, limit: int | None):
             raise ValueError(f"{split} filtered radar does not match fixed frames")
     return _CleanRows(base, support, limit, args.faulty_root, split,
                       include_full_clean=True, fault_regions=regions,
-                      radar_features=features, filtered_radar=filtered_radar)
+                      radar_features=features, filtered_radar=filtered_radar,
+                      stage2_compact=True)
 
 
 def _clouds(rows: list[dict], name: str, device: torch.device):
@@ -130,7 +156,8 @@ def _prepare(rows: list[dict], autoencoder, device: torch.device,
             target = clean_present = clean_at_gate = None
     if conditioner is None:
         anchors = [(row["learned_radar_xyz"].to(device, non_blocking=True),
-                    row["learned_radar_features"].to(device, non_blocking=True))
+                    row["learned_radar_features"].to(
+                        device=device, dtype=torch.float32, non_blocking=True))
                    for row in rows]
         radar = radar_anchor_features(parents, anchors)
     observed_at_gate = torch.isin(_keys(fine), _keys(faulty))
@@ -251,8 +278,22 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
                     "occupied_error": 0.0, "occupied_sites": 0,
                     "empty_error": 0.0, "empty_sites": 0,
                     "by_fault": {}}
-    for rows in tqdm(loader, desc=f"Stage II {args.architecture} {label} {epoch:03d}",
-                     unit="batch", dynamic_ncols=True):
+    timing_limit = int(os.environ.get("STAGE2_TIMING_BATCHES", "0"))
+    timing_active = optimizer is not None and epoch == 1 and timing_limit > 0
+    first_wait = steady_wait = compute_time = 0.0
+    timed_batches = 0
+    previous_end = time.perf_counter()
+    for batch_index, rows in enumerate(tqdm(
+            loader, desc=f"Stage II {args.architecture} {label} {epoch:03d}",
+            unit="batch", dynamic_ncols=True)):
+        timed = timing_active and batch_index < timing_limit
+        if timed:
+            torch.cuda.synchronize(device)
+            compute_start = time.perf_counter()
+            if batch_index == 0:
+                first_wait = compute_start - previous_end
+            else:
+                steady_wait += compute_start - previous_end
         if optimizer is not None:
             optimizer.zero_grad(set_to_none=True)
         with torch.set_grad_enabled(optimizer is not None):
@@ -270,6 +311,11 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
                 activation_checkpoint=(optimizer is not None and
                                        args.activation_checkpoint))
             if result is None:
+                if timed:
+                    torch.cuda.synchronize(device)
+                    compute_time += time.perf_counter() - compute_start
+                    previous_end = time.perf_counter()
+                    timed_batches += 1
                 continue
             mse, bce, detail = result
             loss = mse + args.bce_weight * bce
@@ -293,6 +339,11 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
                 target = detail_total["by_fault"].setdefault(name, [0.0, 0])
                 target[0] += value[0]
                 target[1] += value[1]
+        if timed:
+            torch.cuda.synchronize(device)
+            compute_time += time.perf_counter() - compute_start
+            previous_end = time.perf_counter()
+            timed_batches += 1
     if frames == 0:
         raise RuntimeError(f"No radar-gated partial-loss frames in {label}")
     result = {"frames": frames, "noise_mse": mse_total / max(frames, 1),
@@ -308,6 +359,17 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
                                      max(detail_total["empty_sites"], 1))
         result["noise_by_fault"] = {key: value[0] / max(value[1], 1)
                                     for key, value in detail_total["by_fault"].items()}
+    if timing_active and timed_batches:
+        result["timing"] = {
+            "first_batch_data_wait_seconds": first_wait,
+            "steady_data_wait_seconds_per_batch": steady_wait / max(timed_batches - 1, 1),
+            "compute_seconds_per_batch": compute_time / timed_batches,
+            "timed_batches": timed_batches}
+        print("Stage II timing: first data wait "
+              f"{first_wait:.3f}s; steady data wait "
+              f"{result['timing']['steady_data_wait_seconds_per_batch']:.3f}s/batch; "
+              f"compute {result['timing']['compute_seconds_per_batch']:.3f}s/batch "
+              f"over {timed_batches} batches", flush=True)
     return result
 
 

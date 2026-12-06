@@ -99,7 +99,9 @@ class FrozenConditioning(nn.Module):
         lidar, present = gather_codes(source_sites, source_features, parents)
         if self.radar_variant == "pointnet2":
             anchors = [(row["learned_radar_xyz"].to(device),
-                        row["learned_radar_features"].to(device))
+                        row["learned_radar_features"].to(
+                            device=device, dtype=torch.float32,
+                            non_blocking=True))
                        for row in rows]
             radar = radar_anchor_features(parents, anchors)
         else:

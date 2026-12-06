@@ -51,3 +51,20 @@ caches and radar checkpoints; it does not regenerate faults or radar data.
 The fault-area gate uses the known synthetic injector footprint. These scores
 measure reconstruction in that controlled setup, not an inferred real-world
 fault region.
+
+## CPU data path and timing
+
+Stage II reads only clean LiDAR from the fixed-frame cache; measured radar for
+conditioning comes from the separate filtered-radar or PointNet++ feature
+cache. Its data workers return the sparse fault-only gate coordinates, not
+the unused dense support mask or filtered clean-point copy. PointNet++
+features cross the worker boundary in their original FP16 storage format and
+are restored to FP32 on the GPU before interpolation. These changes do not
+alter the loss, gate, latent, or 64-step rollout, and existing Stage II
+checkpoints remain compatible.
+
+Set `STAGE2_TIMING_BATCHES=20` when launching a fresh run to print the first
+epoch's first-batch startup wait, steady data wait per batch, and synchronized
+training compute time per batch. If steady data wait is small relative to
+compute, the 64-step GPU rollout is the main training cost. The timing readout
+is also saved in the first epoch's `history.jsonl` record.

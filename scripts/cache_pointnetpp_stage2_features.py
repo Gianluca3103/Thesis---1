@@ -51,7 +51,8 @@ class RadarFeatureCache:
                  self.manifest.get("radar_checkpoint_sha256") != checkpoint_hash)):
             raise ValueError(f"Incompatible radar feature cache: {self.manifest_path}")
 
-    def get(self, frame_id: str) -> tuple[torch.Tensor, torch.Tensor]:
+    def get(self, frame_id: str, *, feature_dtype: torch.dtype = torch.float32
+            ) -> tuple[torch.Tensor, torch.Tensor]:
         if frame_id not in self.frame_ids:
             raise ValueError(f"Radar feature frame is outside {self.manifest_path}: {frame_id}")
         path = self.root / f"{frame_id}.pt"
@@ -64,7 +65,9 @@ class RadarFeatureCache:
                 len(xyz) > 512 or not torch.isfinite(xyz).all() or
                 not torch.isfinite(features).all()):
             raise ValueError(f"Invalid radar feature frame: {path}")
-        return xyz.float(), features.float()
+        if feature_dtype not in (torch.float16, torch.float32):
+            raise ValueError("Radar feature transfer dtype must be float16 or float32")
+        return xyz.float(), features.to(dtype=feature_dtype)
 
 
 def cache_split(radar_root: Path, checkpoint: Path, output_root: Path,

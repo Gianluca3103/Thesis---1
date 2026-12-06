@@ -27,7 +27,8 @@ from models.radar_lidar_stage2.clean_denoising import (
     batched_hierarchy, clean_points_in_support, frame_mean,
     occupancy_counts, occupancy_metrics)
 from models.radar_lidar_stage2.fault_data import load_faulty
-from models.radar_lidar_stage2.fault_only_gate import fault_only_support
+from models.radar_lidar_stage2.fault_only_gate import (
+    fault_only_coordinates, fault_only_support)
 from models.radar_lidar_stage2.fault_region import FaultRegionCache
 from models.radar_lidar_stage2.addition import addition_context
 from models.radar_lidar_stage2.conditional_sampling import sample_from_noise_truncated
@@ -72,7 +73,11 @@ class _CleanRows:
                  faulty_root: Path | None = None, split: str | None = None,
                  *, include_full_clean: bool = False,
                  fault_regions: FaultRegionCache | None = None,
-                 radar_features=None, filtered_radar=None):
+                 radar_features=None, filtered_radar=None,
+                 stage2_compact: bool = False):
+        if stage2_compact and (not include_full_clean or fault_regions is None or
+                               faulty_root is None):
+            raise ValueError("Compact Stage II rows need clean targets and fault regions")
         self.dataset = dataset
         self.cache = cache
         self.limit = len(dataset) if limit is None else min(len(dataset), limit)
@@ -85,6 +90,7 @@ class _CleanRows:
         self.fault_regions = fault_regions
         self.radar_features = radar_features
         self.filtered_radar = filtered_radar
+        self.stage2_compact = stage2_compact
         self.filtered_index = ({frame_id: index for index, frame_id in
                                 enumerate(filtered_radar.ids)}
                                if filtered_radar is not None else None)
@@ -95,22 +101,31 @@ class _CleanRows:
     def __getitem__(self, index: int) -> dict:
         row = self.dataset[index]
         mask = self.cache.load(row["frame_id"])
-        if self.fault_regions is not None:
-            mask = fault_only_support(mask, self.fault_regions.get(row["frame_id"]))
-        result = {"frame_id": row["frame_id"],
-                  "fine_zyx": supported_coordinates(mask),
-                  "clean_xyz": clean_points_in_support(
-                      row["clean_lidar"][:, :3], mask)}
+        if self.stage2_compact:
+            fine = fault_only_coordinates(
+                mask, self.fault_regions.get(row["frame_id"]))
+            result = {"frame_id": row["frame_id"], "fine_zyx": fine}
+        else:
+            if self.fault_regions is not None:
+                mask = fault_only_support(mask, self.fault_regions.get(row["frame_id"]))
+            result = {"frame_id": row["frame_id"],
+                      "fine_zyx": supported_coordinates(mask),
+                      "clean_xyz": clean_points_in_support(
+                          row["clean_lidar"][:, :3], mask)}
         if self.include_full_clean:
             result["full_clean_xyz"] = row["clean_lidar"][:, :3]
         if self.faulty_root is not None:
-            result.update({"radar": row["radar"],
-                           "fault_kind": self.fault_kinds.get(row["frame_id"]),
+            result.update({"fault_kind": self.fault_kinds.get(row["frame_id"]),
                            "faulty_xyz": load_faulty(
-                               self.faulty_root, self.split, row["frame_id"]),
-                           "support_mask": mask})
+                               self.faulty_root, self.split, row["frame_id"])})
+            if not self.stage2_compact:
+                result.update({"radar": row["radar"], "support_mask": mask})
         if self.radar_features is not None:
-            xyz, features = self.radar_features.get(row["frame_id"])
+            if self.stage2_compact:
+                xyz, features = self.radar_features.get(
+                    row["frame_id"], feature_dtype=torch.float16)
+            else:
+                xyz, features = self.radar_features.get(row["frame_id"])
             result.update({"learned_radar_xyz": xyz,
                            "learned_radar_features": features})
         if self.filtered_radar is not None:
