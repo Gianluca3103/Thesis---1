@@ -25,10 +25,26 @@ REGIONS=${REGIONS:-$CACHE_OUT/fault_regions}
 FILTERED_RADAR=${FILTERED_RADAR:-$CACHE_OUT/radar_filtered_cache}
 POINT_RADAR_CKPT=${POINT_RADAR_CKPT:-$SOURCE_OUT/pointnetpp768/best_iou.ckpt}
 POINT_RADAR_FEATURES=${POINT_RADAR_FEATURES:-$SOURCE_OUT/radar_features}
-VOXEL_RADAR_CKPT=${VOXEL_RADAR_CKPT:-$MATRIX_OUT/radar_voxel/best.ckpt}
+RADAR_VOXEL_WIDTH=${RADAR_VOXEL_WIDTH:-64}
+[[ "$RADAR_VOXEL_WIDTH" == 64 || "$RADAR_VOXEL_WIDTH" == 128 ]] || {
+  echo "RADAR_VOXEL_WIDTH must be 64 or 128" >&2; exit 2;
+}
+if [[ "$RADAR_VOXEL_WIDTH" == 128 ]]; then
+  VOXEL_RADAR_CKPT=${VOXEL_RADAR_CKPT:-$OUT/radar_voxel/best.ckpt}
+else
+  VOXEL_RADAR_CKPT=${VOXEL_RADAR_CKPT:-$MATRIX_OUT/radar_voxel/best.ckpt}
+fi
 if [[ ! -s "$VOXEL_RADAR_CKPT" ]]; then
   VOXEL_RADAR_CKPT="$OUT/radar_voxel/best.ckpt"
 fi
+if [[ -z "${FAULT_ENCODER_ROOT+x}" && "$RADAR_VOXEL_WIDTH" == 128 ]]; then
+  prior="$DATA/stage2_spconv_encoder_combinations_bce1_20261206"
+  if [[ -s "$prior/faulty_lidar_voxel/best.ckpt" &&
+        -s "$prior/faulty_lidar_pointnet2/best.ckpt" ]]; then
+    COPY_FAULT_ENCODERS_FROM="$prior"
+  fi
+fi
+FAULT_ENCODER_ROOT=${FAULT_ENCODER_ROOT:-$OUT}
 LIDAR_CKPT=${LIDAR_CKPT:-$BASE/sensor_fusion_outputs/minkowski_lidar_ae_stage2grid_20261125/model/best.ckpt}
 if [[ ! -s "$LIDAR_CKPT" && -s "$DATA/minkowski_lidar_ae_stage2grid_20261125/model/best.ckpt" ]]; then
   LIDAR_CKPT="$DATA/minkowski_lidar_ae_stage2grid_20261125/model/best.ckpt"
@@ -38,6 +54,11 @@ UPSTREAM=${UPSTREAM:-$DEPS/D-PCC}
 EPOCHS=${EPOCHS:-100}
 FAULT_ENCODER_EPOCHS=${FAULT_ENCODER_EPOCHS:-100}
 RADAR_VOXEL_EPOCHS=${RADAR_VOXEL_EPOCHS:-100}
+if [[ "$RADAR_VOXEL_WIDTH" == 128 ]]; then
+  RADAR_VOXEL_BATCH=${RADAR_VOXEL_BATCH:-4}
+else
+  RADAR_VOXEL_BATCH=${RADAR_VOXEL_BATCH:-8}
+fi
 EARLY_STOP_PATIENCE=${EARLY_STOP_PATIENCE:-15}
 LR_HALVING_PATIENCE=${LR_HALVING_PATIENCE:-5}
 BATCH_SIZE=${BATCH_SIZE:-4}
@@ -73,18 +94,47 @@ for split in train val test; do
   done
 done
 
+verify_radar_width() {
+  "$PY" -c 'import sys, torch; checkpoint=torch.load(sys.argv[1], map_location="cpu", weights_only=False); actual=checkpoint["identity"].get("encoder_width", 64); expected=int(sys.argv[2]); sys.exit(0) if actual == expected else sys.exit(f"Radar voxel checkpoint width {actual} differs from requested {expected}")' \
+    "$VOXEL_RADAR_CKPT" "$RADAR_VOXEL_WIDTH"
+}
+
 prepare() {
   local variant name
+  if [[ -n "${COPY_FAULT_ENCODERS_FROM:-}" ]]; then
+    for name in voxel pointnet2; do
+      mkdir -p "$FAULT_ENCODER_ROOT/faulty_lidar_$name"
+      if [[ ! -s "$FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt" ]]; then
+        cp "$COPY_FAULT_ENCODERS_FROM/faulty_lidar_$name/best.ckpt" \
+          "$FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt"
+      fi
+    done
+    echo "Snapshotted the original frozen faulty-LiDAR encoders into $FAULT_ENCODER_ROOT"
+  fi
   if [[ ! -s "$VOXEL_RADAR_CKPT" ]]; then
     local resume=()
+    local radar_smoke="$OUT/radar_voxel_smoke_b${RADAR_VOXEL_BATCH}"
     [[ ! -s "$OUT/radar_voxel/last.ckpt" ]] ||
       resume=(--resume "$OUT/radar_voxel/last.ckpt")
+    if [[ "$RADAR_VOXEL_WIDTH" == 128 && ! -s "$radar_smoke/last.ckpt" ]]; then
+      echo "Smoke checking width-128 radar voxel encoder at the full training batch"
+      "$PY" -u -m models.radar_lidar_crossmodal_v1.train_radar_self_autoencoder \
+        --raw-root "$RAW" --cache-root "$OUT/radar_voxel_unused" \
+        --stage2-radar-root "$FILTERED_RADAR" \
+        --output-root "$radar_smoke" \
+        --epochs 1 --train-limit 16 --val-limit 8 \
+        --encoder-width 128 --batch-size "$RADAR_VOXEL_BATCH" \
+        --num-workers "$WORKERS" --seed "$SEED" \
+        2>&1 | tee -a "$OUT/radar_voxel_smoke_b${RADAR_VOXEL_BATCH}.log"
+      [[ -s "$radar_smoke/last.ckpt" ]] || exit 1
+    fi
     echo "Training missing cropped radar voxel encoder from filtered radar frames"
     "$PY" -u -m models.radar_lidar_crossmodal_v1.train_radar_self_autoencoder \
       --raw-root "$RAW" --cache-root "$OUT/radar_voxel_unused" \
       --stage2-radar-root "$FILTERED_RADAR" \
       --output-root "$OUT/radar_voxel" \
-      --epochs "$RADAR_VOXEL_EPOCHS" --batch-size 8 \
+      --epochs "$RADAR_VOXEL_EPOCHS" --batch-size "$RADAR_VOXEL_BATCH" \
+      --encoder-width "$RADAR_VOXEL_WIDTH" \
       --num-workers "$WORKERS" --seed "$SEED" \
       --early-stop-patience "$EARLY_STOP_PATIENCE" \
       "${resume[@]}" 2>&1 | tee -a "$OUT/radar_voxel.log"
@@ -95,19 +145,24 @@ prepare() {
   else
     echo "Using trained radar voxel encoder: $VOXEL_RADAR_CKPT"
   fi
+  verify_radar_width
   for variant in voxelnet pointnetpp; do
     name=voxel
     [[ "$variant" != pointnetpp ]] || name=pointnet2
+    if [[ -s "$FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt" ]]; then
+      echo "Using trained faulty-LiDAR $variant encoder: $FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt"
+      continue
+    fi
     echo "Training faulty-LiDAR $variant against the selected frozen decoder"
     "$PY" -u -m scripts.train_lidar_encoder_ablation \
       --phase train --variant "$variant" --vod-root "$VOD" \
       --cache-root "$RAW" --source-fault-root "$MILD" \
       --decoder-checkpoint "$LIDAR_CKPT" \
-      --output-root "$OUT/faulty_lidar_$name" \
+      --output-root "$FAULT_ENCODER_ROOT/faulty_lidar_$name" \
       --epochs "$FAULT_ENCODER_EPOCHS" --early-stop-patience "$EARLY_STOP_PATIENCE" \
       --width 128 --workers "$WORKERS" --distill-weight 0.05 --seed "$SEED" \
       2>&1 | tee -a "$OUT/faulty_lidar_$name.log"
-    [[ -s "$OUT/faulty_lidar_$name/best.ckpt" ]] || exit 1
+    [[ -s "$FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt" ]] || exit 1
   done
 }
 
@@ -116,9 +171,10 @@ require_prepared() {
     echo "Radar voxel checkpoint missing: $VOXEL_RADAR_CKPT; run prepare" >&2
     exit 1
   }
+  verify_radar_width
   for name in voxel pointnet2; do
-    [[ -s "$OUT/faulty_lidar_$name/best.ckpt" ]] || {
-      echo "Compatible faulty-LiDAR encoder missing: $OUT/faulty_lidar_$name/best.ckpt; run prepare" >&2
+    [[ -s "$FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt" ]] || {
+      echo "Compatible faulty-LiDAR encoder missing: $FAULT_ENCODER_ROOT/faulty_lidar_$name/best.ckpt; run prepare" >&2
       exit 1
     }
   done
@@ -134,7 +190,7 @@ config_args() {
     --fault-region-root "$REGIONS" --radar-cache-root "$FILTERED_RADAR"
     --radar-feature-root "$POINT_RADAR_FEATURES"
     --radar-checkpoint "$radar_ckpt" --lidar-checkpoint "$LIDAR_CKPT"
-    --faulty-lidar-checkpoint "$OUT/faulty_lidar_$lidar/best.ckpt"
+    --faulty-lidar-checkpoint "$FAULT_ENCODER_ROOT/faulty_lidar_$lidar/best.ckpt"
     --architecture spconv_unet --radar-encoder "$radar"
     --faulty-lidar-encoder "$lidar"
     --batch-size "$BATCH_SIZE" --workers "$WORKERS" --seed "$SEED"

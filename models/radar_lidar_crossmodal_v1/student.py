@@ -108,11 +108,14 @@ class GenerativeBlock(nn.Module):
 class RawSparseConfidenceDecoder(nn.Module):
     """Decode to the original grid with learned local mixing at every scale."""
 
-    def __init__(self, config: StudentConfig, *, output_channels: int = 1):
+    def __init__(self, config: StudentConfig, *, output_channels: int = 1,
+                 input_channels: int | None = None):
         super().__init__()
         if output_channels < 1:
             raise ValueError("Decoder output channels must be positive")
-        widths = (config.feature_dim, *config.decoder_channels)
+        if input_channels is not None and input_channels < 1:
+            raise ValueError("Decoder input channels must be positive")
+        widths = (input_channels or config.feature_dim, *config.decoder_channels)
         self.blocks = nn.ModuleList(
             GenerativeBlock(widths[i], widths[i + 1], (64, 32, 16)[i])
             for i in range(3))

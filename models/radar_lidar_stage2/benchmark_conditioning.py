@@ -67,7 +67,10 @@ class FrozenConditioning(nn.Module):
             saved = _read_model(radar_checkpoint)
             if not saved.get("identity", {}).get("stage2_cropped_radar"):
                 raise ValueError("Radar voxel AE was not trained on the Stage-II radar crop")
-            self.radar_model = RadarSelfAutoencoder(None)
+            width = saved["identity"].get("encoder_width", 64)
+            if width not in (64, 128):
+                raise ValueError("Unknown radar voxel encoder width")
+            self.radar_model = RadarSelfAutoencoder(None, encoder_width=width)
             self.radar_model.load_state_dict(saved["model"], strict=True)
             self.radar_model.to(device).eval().requires_grad_(False)
         else:

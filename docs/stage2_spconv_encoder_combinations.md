@@ -26,6 +26,22 @@ trains that encoder from the existing filtered Stage II radar cache into
 `VOXEL_RADAR_CKPT` to reuse a different completed Stage-II-cropped radar
 checkpoint, or `RADAR_VOXEL_EPOCHS` to change this preparatory run's limit.
 
+For a separate higher-capacity trial, set `RADAR_VOXEL_WIDTH=128` and a new
+`OUT` directory. This doubles the radar voxel backbone widths from
+`16/32/64/128` to `32/64/128/256` and the stride-8 latent from 64 to 128
+channels. The radar self-autoencoder decoder accepts the wider latent; Stage
+II pads its 128 frozen feature channels to the same 768-channel conditioning
+interface used by all configurations. The 64-channel checkpoints and their
+training identity remain unchanged. The launcher smoke-checks the wide radar
+model before training it and rejects a checkpoint with the wrong width.
+The wide radar pretraining batch defaults to 4 on the 4090; set
+`RADAR_VOXEL_BATCH` before the run to change it. All four Stage II models
+still use the same Stage II batch size.
+If the earlier 64-channel trial has finished both faulty-LiDAR encoders, the
+wide trial snapshots those two frozen checkpoints into its own output folder.
+This isolates the radar-capacity change and prevents a concurrently updated
+checkpoint from changing the trial midway. Otherwise it trains them there.
+
 The prior benchmark's structural faulty-LiDAR checkpoints cannot be reused:
 their latent features were supervised by a different Minkowski autoencoder.
 The launcher trains compatible VoxelNet and PointNet++ faulty-LiDAR encoders

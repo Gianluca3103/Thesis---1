@@ -33,18 +33,24 @@ def _selected_coarse_sites(coordinates: torch.Tensor, rate: float, salt: int) ->
 
 class PreviousStage1Sparse(nn.Module):
     def __init__(self, checkpoint: str | Path | None = None, *,
-                 modality: str, frozen: bool = False):
+                 modality: str, frozen: bool = False,
+                 encoder_width: int = BOTTLENECK_CHANNELS):
         super().__init__()
         if modality not in ("radar", "lidar"):
             raise ValueError("Encoder modality must be radar or lidar")
         if frozen and checkpoint is None:
             raise ValueError("A frozen encoder requires pretrained weights")
-        self.point = PointVoxelEncoder(GRID, modality, BACKBONE_CHANNELS[0])
-        self.backbone = SparseBackbone(BACKBONE_CHANNELS, GROWTH_SCALES)
+        if encoder_width not in (BOTTLENECK_CHANNELS, 128):
+            raise ValueError("Radar sparse encoder width must be 64 or 128")
+        channels = (BACKBONE_CHANNELS if encoder_width == BOTTLENECK_CHANNELS
+                    else (32, 64, 128, 256))
+        self.encoder_width = encoder_width
+        self.point = PointVoxelEncoder(GRID, modality, channels[0])
+        self.backbone = SparseBackbone(channels, GROWTH_SCALES)
         self.output_adapter = nn.Sequential(
-            nn.Linear(BACKBONE_CHANNELS[-1], BOTTLENECK_CHANNELS),
-            nn.LayerNorm(BOTTLENECK_CHANNELS), nn.SiLU(),
-            nn.Linear(BOTTLENECK_CHANNELS, BOTTLENECK_CHANNELS),
+            nn.Linear(channels[-1], encoder_width),
+            nn.LayerNorm(encoder_width), nn.SiLU(),
+            nn.Linear(encoder_width, encoder_width),
         )
         self.modality = modality
         self.frozen = frozen
@@ -102,7 +108,7 @@ class PreviousStage1Sparse(nn.Module):
         coarse = levels[-1]
         if not len(coarse.coords):
             empty = SparseSites._from_validated(
-                coarse.coords, coarse.features.new_empty((0, BOTTLENECK_CHANNELS)),
+                coarse.coords, coarse.features.new_empty((0, self.encoder_width)),
                 GRID.scale_shape(8), 8)
             return empty, tuple(levels[:-1])
         order = torch.argsort(encode_keys(coarse.coords, GRID.scale_shape(8)), stable=True)

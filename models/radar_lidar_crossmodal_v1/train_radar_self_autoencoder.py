@@ -125,6 +125,8 @@ def main() -> None:
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--threshold", type=float, default=0.5)
     parser.add_argument("--slots", type=int, default=SLOTS)
+    parser.add_argument("--encoder-width", type=int, choices=(64, 128), default=64,
+                        help="64 is the original encoder; 128 doubles every backbone level")
     parser.add_argument("--train-limit", type=int)
     parser.add_argument("--val-limit", type=int)
     parser.add_argument("--resume", type=Path)
@@ -192,7 +194,11 @@ def main() -> None:
         "train_limit": args.train_limit, "val_limit": args.val_limit,
         "seed": args.seed,
     }
-    model = RadarSelfAutoencoder(args.encoder_checkpoint, slots=args.slots).to(args.device)
+    if args.encoder_width != 64:
+        identity["encoder_width"] = args.encoder_width
+    model = RadarSelfAutoencoder(
+        args.encoder_checkpoint, slots=args.slots,
+        encoder_width=args.encoder_width).to(args.device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate,
                                   weight_decay=1e-4)
     args.output_root.mkdir(parents=True, exist_ok=True)

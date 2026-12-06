@@ -30,16 +30,20 @@ POINT_TOLERANCE_M = 0.2
 
 
 class RadarSelfAutoencoder(nn.Module):
-    def __init__(self, encoder_checkpoint=None, *, slots: int = SLOTS):
+    def __init__(self, encoder_checkpoint=None, *, slots: int = SLOTS,
+                 encoder_width: int = 64):
         super().__init__()
         if slots < 1:
             raise ValueError("At least one radar-return slot is required")
         self.slots = slots
-        self.encoder = PreviousStage1Sparse(encoder_checkpoint, modality="radar")
+        self.encoder_width = encoder_width
+        self.encoder = PreviousStage1Sparse(
+            encoder_checkpoint, modality="radar", encoder_width=encoder_width)
         self.decoder = RawSparseConfidenceDecoder(
             StudentConfig(positive_weight=1, dice_weight=0,
                           lambda_teacher_evidence=0),
-            output_channels=slots * CHANNELS_PER_SLOT)
+            output_channels=slots * CHANNELS_PER_SLOT,
+            input_channels=encoder_width)
         with torch.no_grad():
             self.decoder.logits.bias[0::CHANNELS_PER_SLOT].fill_(-4.0)
 
