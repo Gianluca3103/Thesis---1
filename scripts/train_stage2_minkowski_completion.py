@@ -602,7 +602,11 @@ def main() -> None:
             lidar_variant=args.faulty_lidar_encoder,
             radar_checkpoint=args.radar_checkpoint,
             lidar_checkpoint=args.faulty_lidar_checkpoint,
-            device=device)
+            device=device,
+            expected_decoder_sha256=sha256(args.lidar_checkpoint),
+            expected_fault_manifests={
+                split: sha256(args.faulty_root / split / "manifest.json")
+                for split in ("train", "val")})
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                   weight_decay=0.01)
     alpha_bars = cosine_alpha_bars(device=device)

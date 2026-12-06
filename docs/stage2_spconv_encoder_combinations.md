@@ -1,0 +1,53 @@
+# SpConv Stage II conditioning-encoder trial
+
+This trial fixes the SpConv U-Net, the successful one-level width-32 Minkowski
+clean-LiDAR latent encoder and frozen decoder, the partial-loss-only 12-radar-
+voxel/1.6 m gate, and the 64-step full-noise reconstruction path. The only
+Stage II input branches that vary are the frozen radar and faulty-LiDAR
+encoders:
+
+| Run folder | Radar encoder | Faulty-LiDAR encoder |
+|---|---|---|
+| `voxel_voxel` | Sparse radar voxel autoencoder | VoxelNet |
+| `pointnet2_voxel` | PointNet++ | VoxelNet |
+| `voxel_pointnet2` | Sparse radar voxel autoencoder | PointNet++ |
+| `pointnet2_pointnet2` | PointNet++ | PointNet++ |
+
+The PointNet++ radar checkpoint and its cached 768-channel anchor features
+come from the earlier successful Stage II source run. The radar voxel
+checkpoint comes from the earlier 20-configuration benchmark; both read the
+same density-filtered Stage II radar frames. The original PointNet++ radar +
+Minkowski faulty-LiDAR SpConv result is shown as a reference. It is not one
+of the four new structural-encoder trials.
+
+The prior benchmark's structural faulty-LiDAR checkpoints cannot be reused:
+their latent features were supervised by a different Minkowski autoencoder.
+The launcher trains compatible VoxelNet and PointNet++ faulty-LiDAR encoders
+against the **same frozen LiDAR checkpoint used by this SpConv run**, using
+the existing frozen partial-loss frames. Neither encoder reads clean LiDAR at
+inference. The trainer checks their decoder SHA-256 and fault-cache manifests
+before use. The original clean-LiDAR latent and decoder supply targets and
+the decoder-output BCE loss during training; the decoder remains frozen.
+
+Each new SpConv U-Net starts from random weights and trains for at most 100
+epochs, with batch size 4, AdamW starting at 2e-4, validation-noise-MSE LR
+halving after five stagnant epochs, and early stopping after 15. The loss is
+epsilon MSE plus standard generated-occupancy BCE with weight 1.0 at
+unobserved gated cells. The final four of 64 reverse steps retain gradients.
+Full validation at occupancy threshold 0.5 every five epochs selects the
+checkpoint by full-scene exact IoU. A threshold is then calibrated on the
+first 260 validation frames, and full validation and official test are scored
+at that selected threshold. Exact and 0.2 m tolerant full-scene and missing-
+cell IoU are written to each run's report.
+
+On the professor machine, run
+`scripts/run_stage2_spconv_encoder_combinations_professor.sh all` to prepare
+compatible LiDAR encoders, smoke-check the four Stage II configurations, and
+train them in sequence. `prepare`, `smoke`, `train`, and `report` phases are
+also available. The launcher resumes existing per-run checkpoints and writes
+`spconv_encoder_combinations.csv` as configurations finish. It reuses existing
+caches and radar checkpoints; it does not regenerate faults or radar data.
+
+The fault-area gate uses the known synthetic injector footprint. These scores
+measure reconstruction in that controlled setup, not an inferred real-world
+fault region.
