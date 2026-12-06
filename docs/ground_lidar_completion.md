@@ -62,7 +62,9 @@ faulty LiDAR supports a ground plane, only radar voxel centers at least
 gate applies on its own and the report counts those frames. When both
 branches propose a voxel, the XYZ return from the LiDAR branch is used.
 The report includes faulty, ground-only, radar-only, and combined full-scene
-and missing-cell metrics. Sample NPZ files contain full XYZ arrays.
+metrics. Addition metrics use unobserved clean voxels wholly inside the fault
+sector. The evaluator checks the merged additions against that sector before
+scoring and exporting. Sample NPZ files contain full XYZ arrays.
 
 ```bash
 bash scripts/run_parallel_stage2_completion_professor.sh smoke

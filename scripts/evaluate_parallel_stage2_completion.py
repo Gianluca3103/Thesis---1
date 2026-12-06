@@ -17,7 +17,7 @@ from models.lidar_minkowski_ae import SparseVoxelAutoencoder
 from models.radar_lidar_stage1.sparse import encode_keys
 from models.radar_lidar_stage2.benchmark_backbones import build_backbone
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
-from models.radar_lidar_stage2.clean_selected_metrics import empty_accumulator, summarize
+from models.radar_lidar_stage2.clean_selected_metrics import empty_accumulator, summarize, voxel_centers
 from models.radar_lidar_stage2.eligible_occupancy_metrics import occupancy_counts
 from models.radar_lidar_stage2.ground_range_diffusion import GroundRangeUNet, alpha_schedule
 from models.radar_lidar_stage2.ground_range_geometry import (
@@ -108,6 +108,13 @@ def _cells(xyz: np.ndarray) -> torch.Tensor:
     return _occupancy(xyz[one_per_voxel(xyz, np.zeros(len(xyz)))])
 
 
+def _fault_targets(targets: torch.Tensor, observed: torch.Tensor, region: dict) -> torch.Tensor:
+    inside = torch.from_numpy(fault_sector(voxel_centers(targets), region, voxel_margin=True))
+    targets = targets[inside]
+    shape = GRID.shape_zyx
+    return targets[~torch.isin(encode_keys(targets, shape), encode_keys(observed, shape))]
+
+
 def _accumulate(accumulator: dict, frame: dict) -> None:
     accumulator["frames"] += 1
     for key, value in frame.items():
@@ -160,10 +167,11 @@ def evaluate(split, args, view, ground_model, ground_settings, decoder, radar_mo
             plane, region = ground_row["plane"], ground_row["region"]
             ground, radar, combined, rejected = merge_additions(
                 faulty, ground, radar, region, plane, args.radar_min_height)
+            if not fault_sector(combined, region, voxel_margin=True).all():
+                raise RuntimeError(f"Addition outside the fault region in {ground_row['frame_id']}")
             targets = _cells(clean.numpy())
             observed = _cells(faulty)
-            missing = targets[~torch.isin(encode_keys(targets, GRID.shape_zyx),
-                                         encode_keys(observed, GRID.shape_zyx))]
+            missing = _fault_targets(targets, observed, region)
             fault = radar_row["fault_kind"]
             if fault not in PARTIAL_ONLY_TYPES:
                 raise ValueError(f"Expected partial-loss fault, got {fault}")
@@ -312,6 +320,7 @@ def main() -> None:
               "ground": ground_settings, "radar": radar_settings,
               "radar_gate": {"min_distinct_radar_voxels": args.min_distinct_radar_voxels,
                              "radius_m": 1.6},
+              "addition_scope": "unobserved voxels wholly inside the partial-loss sector",
               "radar_min_height": args.radar_min_height, "limit": args.limit, "splits": {}}
     print(f"Ground epoch {ground['epoch']}, radar epoch {radar['epoch']}; "
           f"thresholds {ground_settings['threshold']:g} / {radar_settings['threshold']:g}")
@@ -335,9 +344,10 @@ def main() -> None:
                       f"IoU@0.2m {score['iou_0p2m']:.2%} ({near_gain:+.2f} pp)")
                 if variant in metrics["additions"]:
                     added = metrics["additions"][variant]
-                    print(f"    missing IoU {added['iou']:.2%}, "
+                    print(f"    fault-area missing IoU {added['iou']:.2%}, "
                           f"IoU@0.2m {added['iou_0p2m']:.2%}, "
                           f"additions {added['predicted']:,}")
+        print(f"{split}: 0 added voxels outside the fault region", flush=True)
         print(f"Report: {path}", flush=True)
 
 
