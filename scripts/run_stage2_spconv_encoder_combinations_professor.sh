@@ -26,6 +26,9 @@ FILTERED_RADAR=${FILTERED_RADAR:-$CACHE_OUT/radar_filtered_cache}
 POINT_RADAR_CKPT=${POINT_RADAR_CKPT:-$SOURCE_OUT/pointnetpp768/best_iou.ckpt}
 POINT_RADAR_FEATURES=${POINT_RADAR_FEATURES:-$SOURCE_OUT/radar_features}
 VOXEL_RADAR_CKPT=${VOXEL_RADAR_CKPT:-$MATRIX_OUT/radar_voxel/best.ckpt}
+if [[ ! -s "$VOXEL_RADAR_CKPT" ]]; then
+  VOXEL_RADAR_CKPT="$OUT/radar_voxel/best.ckpt"
+fi
 LIDAR_CKPT=${LIDAR_CKPT:-$BASE/sensor_fusion_outputs/minkowski_lidar_ae_stage2grid_20261125/model/best.ckpt}
 if [[ ! -s "$LIDAR_CKPT" && -s "$DATA/minkowski_lidar_ae_stage2grid_20261125/model/best.ckpt" ]]; then
   LIDAR_CKPT="$DATA/minkowski_lidar_ae_stage2grid_20261125/model/best.ckpt"
@@ -34,6 +37,7 @@ DEPS=${DEPS:-$BASE/stage2-architecture-deps}
 UPSTREAM=${UPSTREAM:-$DEPS/D-PCC}
 EPOCHS=${EPOCHS:-100}
 FAULT_ENCODER_EPOCHS=${FAULT_ENCODER_EPOCHS:-100}
+RADAR_VOXEL_EPOCHS=${RADAR_VOXEL_EPOCHS:-100}
 EARLY_STOP_PATIENCE=${EARLY_STOP_PATIENCE:-15}
 LR_HALVING_PATIENCE=${LR_HALVING_PATIENCE:-5}
 BATCH_SIZE=${BATCH_SIZE:-4}
@@ -57,7 +61,7 @@ report() {
 }
 if [[ "$PHASE" == report ]]; then report; exit; fi
 
-for path in "$LIDAR_CKPT" "$POINT_RADAR_CKPT" "$VOXEL_RADAR_CKPT"; do
+for path in "$LIDAR_CKPT" "$POINT_RADAR_CKPT"; do
   [[ -s "$path" ]] || { echo "Missing frozen encoder checkpoint: $path" >&2; exit 1; }
 done
 for split in train val test; do
@@ -71,6 +75,26 @@ done
 
 prepare() {
   local variant name
+  if [[ ! -s "$VOXEL_RADAR_CKPT" ]]; then
+    local resume=()
+    [[ ! -s "$OUT/radar_voxel/last.ckpt" ]] ||
+      resume=(--resume "$OUT/radar_voxel/last.ckpt")
+    echo "Training missing cropped radar voxel encoder from filtered radar frames"
+    "$PY" -u -m models.radar_lidar_crossmodal_v1.train_radar_self_autoencoder \
+      --raw-root "$RAW" --cache-root "$OUT/radar_voxel_unused" \
+      --stage2-radar-root "$FILTERED_RADAR" \
+      --output-root "$OUT/radar_voxel" \
+      --epochs "$RADAR_VOXEL_EPOCHS" --batch-size 8 \
+      --num-workers "$WORKERS" --seed "$SEED" \
+      --early-stop-patience "$EARLY_STOP_PATIENCE" \
+      "${resume[@]}" 2>&1 | tee -a "$OUT/radar_voxel.log"
+    [[ -s "$VOXEL_RADAR_CKPT" ]] || {
+      echo "Radar voxel encoder did not produce $VOXEL_RADAR_CKPT" >&2
+      exit 1
+    }
+  else
+    echo "Using trained radar voxel encoder: $VOXEL_RADAR_CKPT"
+  fi
   for variant in voxelnet pointnetpp; do
     name=voxel
     [[ "$variant" != pointnetpp ]] || name=pointnet2
@@ -88,6 +112,10 @@ prepare() {
 }
 
 require_prepared() {
+  [[ -s "$VOXEL_RADAR_CKPT" ]] || {
+    echo "Radar voxel checkpoint missing: $VOXEL_RADAR_CKPT; run prepare" >&2
+    exit 1
+  }
   for name in voxel pointnet2; do
     [[ -s "$OUT/faulty_lidar_$name/best.ckpt" ]] || {
       echo "Compatible faulty-LiDAR encoder missing: $OUT/faulty_lidar_$name/best.ckpt; run prepare" >&2

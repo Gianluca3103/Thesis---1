@@ -20,6 +20,12 @@ same density-filtered Stage II radar frames. The original PointNet++ radar +
 Minkowski faulty-LiDAR SpConv result is shown as a reference. It is not one
 of the four new structural-encoder trials.
 
+If the earlier benchmark's radar-voxel `best.ckpt` was removed, `prepare`
+trains that encoder from the existing filtered Stage II radar cache into
+`OUT/radar_voxel`. A saved `last.ckpt` there resumes automatically. Set
+`VOXEL_RADAR_CKPT` to reuse a different completed Stage-II-cropped radar
+checkpoint, or `RADAR_VOXEL_EPOCHS` to change this preparatory run's limit.
+
 The prior benchmark's structural faulty-LiDAR checkpoints cannot be reused:
 their latent features were supervised by a different Minkowski autoencoder.
 The launcher trains compatible VoxelNet and PointNet++ faulty-LiDAR encoders
