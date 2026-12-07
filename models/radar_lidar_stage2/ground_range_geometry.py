@@ -203,10 +203,17 @@ def added_points(ranges: np.ndarray, offsets: np.ndarray, scores: np.ndarray,
                  selected: np.ndarray, directions: np.ndarray, faulty: np.ndarray,
                  region: dict) -> np.ndarray:
     """Project and keep the highest-confidence new point in each allowed voxel."""
+    return scored_added_points(ranges, offsets, scores, selected, directions, faulty, region)[0]
+
+
+def scored_added_points(ranges: np.ndarray, offsets: np.ndarray, scores: np.ndarray,
+                        selected: np.ndarray, directions: np.ndarray, faulty: np.ndarray,
+                        region: dict) -> tuple[np.ndarray, np.ndarray]:
     xyz = ranges[selected, None] * directions[selected] + offsets[selected]
     confidence = scores[selected]
     allowed = (ranges[selected] > 0) & np.isfinite(xyz).all(1) & in_roi(xyz)
     xyz, confidence = xyz[allowed], confidence[allowed]
     allowed = fault_sector(xyz, region, voxel_margin=True) & _unobserved(xyz, faulty)
     xyz, confidence = xyz[allowed], confidence[allowed]
-    return xyz[one_per_voxel(xyz, confidence)]
+    chosen = one_per_voxel(xyz, confidence)
+    return xyz[chosen], confidence[chosen]

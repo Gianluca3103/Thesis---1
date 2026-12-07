@@ -21,7 +21,7 @@ from models.radar_lidar_stage2.fault_region import FaultRegionCache, cache_ident
 from models.radar_lidar_stage2.ground_range_diffusion import (
     GroundRangeUNet, alpha_schedule, diffusion_losses, reconstruct)
 from models.radar_lidar_stage2.ground_range_geometry import (
-    RangeView, added_points, ground_condition, ground_targets, voxel_keys)
+    RangeView, added_points, ground_condition, ground_targets, scored_added_points, voxel_keys)
 from models.radar_lidar_stage2.mild_fault_data import PARTIAL_ONLY_TYPES, PARTIAL_ONLY_VERSION
 from scripts.validation_early_stop import advance, halve_lr_on_plateau, restore
 
@@ -113,7 +113,15 @@ def sample_added_ground(model, rows: list[dict], view: RangeView, directions: np
                         schedule: torch.Tensor, *, steps: int, threshold: float,
                         seed: int) -> list[np.ndarray]:
     """Run the same target-free ground reconstruction in validation and fusion."""
-    outputs = [np.empty((0, 3), dtype=np.float32) for _ in rows]
+    return [xyz for xyz, _ in sample_ground_candidates(
+        model, rows, view, directions, condition, candidate, schedule,
+        steps=steps, threshold=threshold, seed=seed)]
+
+
+def sample_ground_candidates(model, rows, view, directions, condition, candidate, schedule,
+                             *, steps, threshold, seed):
+    outputs = [(np.empty((0, 3), dtype=np.float32), np.empty(0, dtype=np.float32))
+               for _ in rows]
     selected = [index for index, row in enumerate(rows) if row["candidate"].any()]
     if not selected:
         return outputs
@@ -132,7 +140,7 @@ def sample_added_ground(model, rows: list[dict], view: RangeView, directions: np
     for index, correction, score, offset in zip(selected, corrections, scores, offsets):
         row = rows[index]
         ranges = row["prior"] + view.residual_scale * correction
-        outputs[index] = added_points(
+        outputs[index] = scored_added_points(
             ranges, offset, score, row["candidate"] & (score >= threshold),
             directions, row["faulty"], row["region"])
     return outputs

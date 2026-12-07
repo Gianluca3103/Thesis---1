@@ -24,11 +24,12 @@ from models.radar_lidar_stage2.ground_range_geometry import (
     RangeView, fault_sector, ground_condition, in_roi, one_per_voxel, voxel_keys)
 from models.radar_lidar_stage2.mild_fault_data import PARTIAL_ONLY_TYPES
 from models.radar_lidar_stage2.minkowski_completion import decode_codes, gather_logits
+from models.radar_lidar_stage2.parallel_threshold_sweep import BranchSweep
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
 from scripts.train_ground_lidar_completion import (
-    VERSION as GROUND_VERSION, _occupancy, _rows, _stack, sample_added_ground)
+    VERSION as GROUND_VERSION, _occupancy, _rows, _stack, sample_added_ground, sample_ground_candidates)
 from scripts.train_stage2_minkowski_completion import REVISION, _dataset, _prepare, _sample
 
 
@@ -59,9 +60,18 @@ class ParallelFrames(Dataset):
 def radar_added_xyz(rows, decoder, model, conditioner, schedule, device, *,
                     scale, steps, seed, threshold) -> list[np.ndarray]:
     """Run the saved radar branch with its original gate and decoder."""
+    return [xyz for xyz, _ in radar_scored_xyz(
+        rows, decoder, model, conditioner, schedule, device,
+        scale=scale, steps=steps, seed=seed, threshold=threshold)]
+
+
+@torch.no_grad()
+def radar_scored_xyz(rows, decoder, model, conditioner, schedule, device, *,
+                     scale, steps, seed, threshold):
     prepared = _prepare(rows, decoder, device, training_target=False, conditioner=conditioner)
     if prepared is None:
-        return [np.empty((0, 3), dtype=np.float32) for _ in rows]
+        return [(np.empty((0, 3), dtype=np.float32), np.empty(0, dtype=np.float32))
+                for _ in rows]
     fine, parents, _, _, lidar, present, radar, _, observed = prepared
     correction = _sample(model, parents, lidar / scale, present, radar, schedule,
                          [row["frame_id"] for row in rows], steps=steps,
@@ -70,14 +80,36 @@ def radar_added_xyz(rows, decoder, model, conditioner, schedule, device, *,
     logits = gather_logits(decoded.coordinates, decoded.logits, fine)
     if not bool(torch.isfinite(logits).all()):
         raise RuntimeError(f"Radar branch produced nonfinite scores for {rows[0]['frame_id']}")
-    selected = fine[~observed & (logits.sigmoid() >= threshold)].cpu().numpy()
+    probability = logits.sigmoid()
+    keep = ~observed & (probability >= threshold)
+    selected = fine[keep].cpu().numpy()
+    scores = probability[keep].cpu().numpy()
     centers = (np.asarray(GRID.minimum_xyz) +
                (selected[:, 1:] + 0.5) * np.asarray(GRID.voxel_xyz)).astype(np.float32)
-    return [centers[selected[:, 0] == index] for index in range(len(rows))]
+    frames = []
+    for index in range(len(rows)):
+        mask = selected[:, 0] == index
+        frames.append((centers[mask], scores[mask]))
+    return frames
 
 
 def _voxel_ids(xyz: np.ndarray) -> np.ndarray:
     return np.ravel_multi_index(voxel_keys(xyz).T, GRID.shape_zyx[::-1])
+
+
+def _unobserved_mask(points, occupied, region):
+    allowed = in_roi(points) & np.isfinite(points).all(1)
+    inside = points[allowed]
+    allowed[allowed] = (fault_sector(inside, region, voxel_margin=True) &
+                        ~np.isin(_voxel_ids(inside), occupied))
+    return allowed
+
+
+def _radar_height_mask(radar, plane, radar_min_height):
+    if plane is None or radar_min_height is None:
+        return np.ones(len(radar), dtype=bool)
+    height = radar[:, 2] - radar[:, :2] @ plane[:2] - plane[2]
+    return height > radar_min_height
 
 
 def merge_additions(faulty: np.ndarray, ground: np.ndarray, radar: np.ndarray,
@@ -86,18 +118,13 @@ def merge_additions(faulty: np.ndarray, ground: np.ndarray, radar: np.ndarray,
     occupied = _voxel_ids(faulty[in_roi(faulty)])
 
     def unobserved(points):
-        inside = points[in_roi(points) & np.isfinite(points).all(1)]
-        inside = inside[fault_sector(inside, region, voxel_margin=True)]
-        inside = inside[~np.isin(_voxel_ids(inside), occupied)]
+        inside = points[_unobserved_mask(points, occupied, region)]
         return inside[one_per_voxel(inside, np.zeros(len(inside)))]
 
     ground, radar = unobserved(ground), unobserved(radar)
-    rejected = 0
-    if plane is not None and radar_min_height is not None:
-        height = radar[:, 2] - radar[:, :2] @ plane[:2] - plane[2]
-        keep = height > radar_min_height
-        rejected = int((~keep).sum())
-        radar = radar[keep]
+    keep = _radar_height_mask(radar, plane, radar_min_height)
+    rejected = int((~keep).sum())
+    radar = radar[keep]
     unique_radar = radar[~np.isin(_voxel_ids(radar), _voxel_ids(ground))]
     combined = np.concatenate((ground, unique_radar), axis=0)
     return ground, radar, combined, rejected
@@ -135,10 +162,9 @@ def _verify_manifest(identity: dict, args, split: str) -> None:
             raise ValueError(f"{split} {label} cache differs from radar checkpoint")
 
 
-def evaluate(split, args, view, ground_model, ground_settings, decoder, radar_model,
-             conditioner, radar_settings, device):
+def _loader(split, args, view, seed):
     source = _dataset(args, split, limit=args.limit)
-    dataset = ParallelFrames(source, view, ground_settings["seed"])
+    dataset = ParallelFrames(source, view, seed)
     selected = dataset
     if args.frame_ids:
         indices = {frame.frame_id: i for i, frame in enumerate(source.dataset.frames)}
@@ -148,6 +174,45 @@ def evaluate(split, args, view, ground_model, ground_settings, decoder, radar_mo
         selected = Subset(dataset, [indices[frame] for frame in args.frame_ids])
     loader = DataLoader(selected, batch_size=args.batch_size, num_workers=args.workers,
                         shuffle=False, collate_fn=_rows)
+    return dataset.directions, loader
+
+
+def sweep_thresholds(args, view, ground_model, ground_settings, decoder, radar_model,
+                     conditioner, radar_settings, device, reference):
+    directions, loader = _loader("val", args, view, ground_settings["seed"])
+    sweeps = {name: BranchSweep(settings["threshold"], reference[f"{name}_only"])
+              for name, settings in (("ground", ground_settings), ("radar", radar_settings))}
+    ground_options = dict(ground_settings, threshold=sweeps["ground"].thresholds[0])
+    radar_options = dict(radar_settings, threshold=sweeps["radar"].thresholds[0])
+    ground_schedule, radar_schedule = alpha_schedule(device), cosine_alpha_bars(device=device)
+    for batch in tqdm(loader, desc="Generate validation scores once", unit="batch"):
+        radar_rows, ground_rows, clean_targets = map(list, zip(*batch))
+        ground_predictions = sample_ground_candidates(
+            ground_model, ground_rows, view, directions,
+            _stack(ground_rows, "condition", device),
+            _stack(ground_rows, "candidate", device, channel=True), ground_schedule, **ground_options)
+        radar_predictions = radar_scored_xyz(radar_rows, decoder, radar_model, conditioner,
+                                             radar_schedule, device, **radar_options)
+        for row, clean, (ground, g_scores), (radar, r_scores) in zip(
+                ground_rows, clean_targets, ground_predictions, radar_predictions):
+            faulty = row["faulty"]
+            region = row["region"]
+            missing = _fault_targets(_cells(clean.numpy()), _cells(faulty), region)
+            occupied = _voxel_ids(faulty[in_roi(faulty)])
+            keep = _unobserved_mask(radar, occupied, region)
+            keep &= _radar_height_mask(radar, row["plane"], args.radar_min_height)
+            sweeps["ground"].add(_occupancy(ground), g_scores, missing)
+            sweeps["radar"].add(_occupancy(radar[keep]), r_scores[keep], missing)
+    for name, sweep in sweeps.items():
+        expected = reference[f"{name}_only"]
+        if len(sweep.frames) != expected["frames"] or sweep.target_count != expected["eligible_target"]:
+            raise RuntimeError(f"Validation references differ from the original fusion report for {name}")
+    return {name: sweep.select(name) for name, sweep in sweeps.items()}
+
+
+def evaluate(split, args, view, ground_model, ground_settings, decoder, radar_model,
+             conditioner, radar_settings, device):
+    directions, loader = _loader(split, args, view, ground_settings["seed"])
     groups = {name: {"scene": {variant: empty_accumulator() for variant in VARIANTS},
                      "additions": {variant: empty_accumulator() for variant in VARIANTS[1:]},
                      "radar_voxels_removed_near_ground": 0,
@@ -161,7 +226,7 @@ def evaluate(split, args, view, ground_model, ground_settings, decoder, radar_mo
     for batch in tqdm(loader, desc=f"Parallel ground and radar {split}", unit="batch"):
         radar_rows, ground_rows, clean_targets = map(list, zip(*batch))
         ground_predictions = sample_added_ground(
-            ground_model, ground_rows, view, dataset.directions,
+            ground_model, ground_rows, view, directions,
             _stack(ground_rows, "condition", device),
             _stack(ground_rows, "candidate", device, channel=True),
             ground_schedule, **ground_settings)
@@ -225,6 +290,8 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--frame-ids", nargs="+", help="Evaluate and export specific frames in one split")
+    parser.add_argument("--threshold-sweep-reference", type=Path,
+                        help="Select new validation thresholds at the precision in this fusion report")
     parser.add_argument("--export-limit", type=int, default=5)
     parser.add_argument("--ground-steps", type=int)
     parser.add_argument("--radar-steps", type=int)
@@ -242,6 +309,8 @@ def main() -> None:
     if args.frame_ids and (args.split == "both" or args.limit is not None or
                            len(set(args.frame_ids)) != len(args.frame_ids)):
         parser.error("--frame-ids requires a single split, unique frame IDs, and no --limit")
+    if args.threshold_sweep_reference and (args.split != "val" or args.limit is not None or args.frame_ids):
+        parser.error("The precision-preserving sweep uses the complete validation split")
     if args.unfiltered_radar_output:
         args.radar_min_height = None
     if not torch.cuda.is_available():
@@ -337,6 +406,32 @@ def main() -> None:
         result["frame_ids"] = args.frame_ids
     print(f"Ground epoch {ground['epoch']}, radar epoch {radar['epoch']}; "
           f"thresholds {ground_settings['threshold']:g} / {radar_settings['threshold']:g}")
+    if args.threshold_sweep_reference:
+        reference = json.loads(args.threshold_sweep_reference.read_text(encoding="utf-8"))
+        for key in ("ground_sha256", "radar_sha256", "radar_encoder", "ground", "radar",
+                    "radar_gate", "radar_min_height", "addition_scope"):
+            if reference[key] != result[key]:
+                parser.error(f"Sweep input differs from the original fusion report: {key}")
+        baseline = reference["splits"]["val"]["by_fault"]["all"]["additions"]
+        branches = sweep_thresholds(args, view, ground_model, ground_settings, decoder,
+                                    radar_model, conditioner, radar_settings, device, baseline)
+        result["split"] = "val"
+        result["threshold_sweep"] = branches
+        path = args.output_root / "precision_recall_sweep.json"
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(path)
+        for name, branch in branches.items():
+            for label, score in (("baseline", branch["baseline_replay"]), ("selected", branch["selected"])):
+                if score is None:
+                    print(f"{name}: no tested threshold met both original precision floors")
+                    continue
+                print(f"{name} {label} @ {score['threshold']:.8g}: "
+                      f"exact P/R {score['precision']:.2%} / {score['recall']:.2%}; "
+                      f"P/R@0.2m {score['precision_0p2m']:.2%} / {score['recall_0p2m']:.2%}; "
+                      f"exact false positives {score['false_positive']:,}")
+        print(f"Report: {path}", flush=True)
+        return
     for split in splits:
         report = evaluate(split, args, view, ground_model, ground_settings, decoder,
                           radar_model, conditioner, radar_settings, device)
