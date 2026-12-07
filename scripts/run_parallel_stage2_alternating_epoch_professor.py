@@ -1,4 +1,4 @@
-"""Extend the scored fusion checkpoints by one radar epoch and one ground epoch."""
+"""Train the scored Stage II setup in alternating or fresh-radar mode."""
 
 from __future__ import annotations
 
@@ -58,6 +58,16 @@ def pinned_repo(base: Path, repo: Path | None) -> Path:
 def cli_options(settings: dict) -> list[str]:
     return [word for key, value in settings.items() if value is not None
             for word in ("--" + key.replace("_", "-"), str(value))]
+
+
+def record_plan(path: Path, existing: dict | None, plan: dict) -> None:
+    if existing is not None:
+        if existing != plan:
+            raise ValueError(f"Different experiment recorded in {path}; use a fresh --out")
+        return
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(plan, indent=2) + "\n")
+    temporary.replace(path)
 
 
 def run_logged(command: list[str], repo: Path, env: dict, log_path: Path, *, append: bool) -> None:
@@ -199,13 +209,8 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
     report = json.loads((source / "parallel_completion.json").read_text())
     radar_path = matching_checkpoint([source / "radar_stage2/voxel_voxel/best_iou.ckpt"],
                                      report["radar_sha256"], "radar Stage II")
-    ground_path = matching_checkpoint(
-        [args.ground_checkpoint] if args.ground_checkpoint else [
-            source / "ground_model/best_iou.ckpt",
-            data / "stage2_parallel_ground_radar/ground_model/best_iou.ckpt",
-        ], report["ground_sha256"], "LiDAR ground")
-    radar = torch.load(radar_path, map_location="cpu", weights_only=True)
-    ground = torch.load(ground_path, map_location="cpu", weights_only=True)
+    radar = torch.load(radar_path, map_location="meta" if args.radar_from_scratch else "cpu",
+                       weights_only=True)
     radar_id = radar["identity"]
     training = radar_id["training"]
     if (radar_id["architecture"] != "spconv_unet" or radar_id["radar_encoder"] != "voxel"
@@ -213,10 +218,6 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
             or radar_id["min_distinct_radar_voxels"] != 6 or training["rollout_steps"] != 64
             or training["gradient_steps"] != 4 or training["bce_weight"] <= 0):
         raise ValueError("Expected the scored 6-voxel SpConv model with 4 of 64 gradient steps")
-    ground_config = ground["identity"]["configuration"]
-    if any(ground_config[key] is not None for key in ("train_limit", "val_limit")):
-        raise ValueError("Expected a full-split ground checkpoint")
-
     decoder_location = "minkowski_lidar_ae_stage2grid_20261125/model/best.ckpt"
     decoder = matching_checkpoint(
         [args.lidar_decoder] if args.lidar_decoder else [
@@ -232,13 +233,17 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
                           "fault_region_root": cache / "fault_regions"})
     training = dict(training, gradient_steps=GRADIENT_STEPS,
                     batch_size=args.radar_batch_size or training["batch_size"])
+    patience = radar.get("early_stop", {}).get("patience", 0)
+    if args.radar_from_scratch:
+        patience = 15
+        training["lr_halving_patience"] = 5
     radar_args = shared + cli_options({
         "vod_root": args.vod, "support_cache_root": cache / "radar_support6vox_1p6m",
         "radar_cache_root": cache / "radar_filtered_cache6vox_1p6m",
         "radar_feature_root": cache / "radar_features", "min_distinct_radar_voxels": 6,
         "radar_checkpoint": encoder, "lidar_checkpoint": decoder, "faulty_lidar_checkpoint": faulty,
         "architecture": "spconv_unet", "radar_encoder": "voxel", "faulty_lidar_encoder": "voxel",
-        "early_stop_patience": radar.get("early_stop", {}).get("patience", 0),
+        "early_stop_patience": patience,
     })
 
     repo = pinned_repo(args.base, args.repo)
@@ -262,6 +267,46 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
 
     plan_path = out / "run_plan.json"
     existing_plan = json.loads(plan_path.read_text()) if plan_path.is_file() else None
+    radar_out = out / "radar"
+    if args.radar_from_scratch:
+        plan = {"mode": "radar_from_scratch", "radar_config_sha256": report["radar_sha256"],
+                "training": training, "workers": args.workers, "prefetch_factor": 2,
+                "activation_checkpoint": True, "epochs": args.radar_epochs,
+                "early_stop_patience": patience}
+        last = radar_out / "last.ckpt"
+        report_path = radar_out / "selected_val_test.json"
+        if existing_plan is None and (last.exists() or report_path.exists()):
+            raise ValueError(f"Existing checkpoints without a fresh-radar run plan in {radar_out}")
+        record_plan(plan_path, existing_plan, plan)
+        if report_path.is_file():
+            try:
+                json.loads(report_path.read_text())
+            except json.JSONDecodeError:
+                print("Re-running incomplete final radar evaluation.", flush=True)
+            else:
+                print(f"Fresh radar training already completed: {radar_out}", flush=True)
+                return
+        radar_out.mkdir(exist_ok=True)
+        resume = ["--resume", str(last)] if last.is_file() else []
+        command = [sys.executable, "-u", "-m", "scripts.train_stage2_minkowski_completion",
+                   *radar_args, *cli_options(training), *resume,
+                   "--output-root", str(radar_out), "--epochs", str(args.radar_epochs),
+                   "--workers", str(args.workers), "--prefetch-factor", "2",
+                   "--activation-checkpoint"]
+        print(f"{'Resuming the fresh radar run' if resume else 'Training radar SpConv from scratch'}: {radar_out}",
+              flush=True)
+        run_logged(command, repo, env, radar_out / "train.log", append=True)
+        return
+
+    ground_path = matching_checkpoint(
+        [args.ground_checkpoint] if args.ground_checkpoint else [
+            source / "ground_model/best_iou.ckpt",
+            data / "stage2_parallel_ground_radar/ground_model/best_iou.ckpt",
+        ], report["ground_sha256"], "LiDAR ground")
+    ground = torch.load(ground_path, map_location="cpu", weights_only=True)
+    ground_config = ground["identity"]["configuration"]
+    if any(ground_config[key] is not None for key in ("train_limit", "val_limit")):
+        raise ValueError("Expected a full-split ground checkpoint")
     activation_checkpoint = True
     radar_workers, radar_prefetch = args.workers, 2
     if args.tune_radar:
@@ -283,15 +328,9 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
         plan["radar_activation_checkpoint"] = activation_checkpoint
         if existing_plan is None or "radar_workers" in existing_plan:
             plan.update(radar_workers=radar_workers, radar_prefetch_factor=radar_prefetch)
-    if existing_plan is not None:
-        if existing_plan != plan:
-            raise ValueError(f"Different experiment recorded in {plan_path}; use a fresh --out")
-    else:
-        temporary_plan = out / "run_plan.tmp"
-        temporary_plan.write_text(json.dumps(plan, indent=2) + "\n")
-        temporary_plan.replace(plan_path)
+    record_plan(plan_path, existing_plan, plan)
 
-    radar_out, ground_out = out / "radar", out / "ground"
+    ground_out = out / "ground"
     radar_args += ["--workers", str(radar_workers)]
     if args.tune_radar:
         radar_args += ["--prefetch-factor", str(radar_prefetch)]
@@ -320,7 +359,13 @@ def main() -> None:
     batch_mode.add_argument("--radar-batch-size", type=int, choices=(1, 2, 4, 8, 16, 32, 64))
     batch_mode.add_argument("--tune-radar", action="store_true",
                             help="Benchmark radar throughput and train with the fastest fitting settings")
+    parser.add_argument("--radar-from-scratch", action="store_true",
+                        help="Train a fresh radar SpConv denoiser with the frozen conditioning assets")
+    parser.add_argument("--radar-epochs", type=int, default=100,
+                        help="Maximum number of epochs when training radar from scratch")
     args = parser.parse_args()
+    if args.radar_from_scratch and (args.tune_radar or args.radar_epochs < 1):
+        parser.error("Fresh radar training requires a positive epoch limit and a fixed batch size")
     data = args.data or args.base / "sensor_fusion_outputs/sensor_fusion_outputs"
     source = args.run or data / "stage2_parallel_ground_voxel_radar_6vox_1p6m_radar_plus50"
     if not (source / "parallel_completion.json").is_file():
@@ -330,12 +375,14 @@ def main() -> None:
     import fcntl
 
     standard_out = source / "alternating_epoch_grad32"
-    out = args.out or (source / "alternating_epoch_grad32_tuned" if args.tune_radar else standard_out)
+    out = args.out or (source / "radar_scratch_grad32" if args.radar_from_scratch else
+                       source / "alternating_epoch_grad32_tuned" if args.tune_radar else standard_out)
     out.mkdir(parents=True, exist_ok=True)
-    if args.tune_radar and args.repo is None:
+    use_shared_lock = args.tune_radar or args.radar_from_scratch
+    if use_shared_lock and args.repo is None:
         args.repo = Path(__file__).resolve().parents[1]
     with ExitStack() as locks:
-        for directory in dict.fromkeys((standard_out, out) if args.tune_radar else (out,)):
+        for directory in dict.fromkeys((standard_out, out) if use_shared_lock else (out,)):
             directory.mkdir(exist_ok=True)
             lock = locks.enter_context((directory / ".training.lock").open("a"))
             try:
