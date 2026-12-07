@@ -286,8 +286,11 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     first_wait = steady_wait = compute_time = 0.0
     timed_batches = 0
     previous_end = time.perf_counter()
+    description = f"Stage II {args.architecture} {label}"
+    if batch_total is None:
+        description += f" {epoch:03d}"
     for batch_index, rows in enumerate(tqdm(
-            loader, desc=f"Stage II {args.architecture} {label} {epoch:03d}",
+            loader, desc=description,
             unit="batch", total=batch_total, dynamic_ncols=True)):
         timed = timing_active and batch_index < timing_limit
         if timed:
@@ -594,13 +597,15 @@ def _benchmark_training(loader, autoencoder, model, optimizer, alpha_bars, devic
     available_bytes = free_bytes + torch.cuda.memory_reserved(device)
     batches = iter(loader)
     _epoch(islice(batches, warmup_batches), autoencoder, model, optimizer,
-           alpha_bars, device, args, epoch, label="warmup", conditioner=conditioner,
+           alpha_bars, device, args, epoch, label=f"untimed warmup ({warmup_frames} frames)",
+           conditioner=conditioner,
            batch_total=warmup_batches)
     torch.cuda.synchronize(device)
     torch.cuda.reset_peak_memory_stats(device)
     start = time.perf_counter()
     measured = _epoch(islice(batches, measured_batches), autoencoder, model, optimizer,
-                      alpha_bars, device, args, epoch, label="benchmark", conditioner=conditioner,
+                      alpha_bars, device, args, epoch, label=f"timed benchmark ({args.benchmark_frames} frames)",
+                      conditioner=conditioner,
                       batch_total=measured_batches)
     torch.cuda.synchronize(device)
     elapsed = time.perf_counter() - start

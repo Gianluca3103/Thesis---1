@@ -78,6 +78,8 @@ def tune_radar(original: dict, options: list[str], training: dict, repo: Path,
     directory = out / "radar_benchmark"
     directory.mkdir(exist_ok=True)
     trials = []
+    print("Radar tuning uses a disposable copy of the scored checkpoint for each trial. "
+          "The full radar epoch starts after tuning.", flush=True)
 
     def measure(batch: int, activation_checkpoint: bool, workers: int, prefetch: int) -> dict:
         name = f"batch{batch}-checkpoint{'-on' if activation_checkpoint else '-off'}-w{workers}-p{prefetch}"
@@ -251,6 +253,12 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
     env.update(TMPDIR=str(temp), OMP_NUM_THREADS="4", OPENBLAS_NUM_THREADS="1",
                CROSSMODAL_GPU_NEIGHBORS="0")
     env.pop("TQDM_DISABLE", None)
+    warning_filters = [
+        env.get("PYTHONWARNINGS"),
+        "ignore:`torch.cuda.amp.custom_fwd:FutureWarning:spconv.pytorch.functional",
+        "ignore:`torch.cuda.amp.custom_bwd:FutureWarning:spconv.pytorch.functional",
+    ]
+    env["PYTHONWARNINGS"] = ",".join(filter(None, warning_filters))
 
     plan_path = out / "run_plan.json"
     existing_plan = json.loads(plan_path.read_text()) if plan_path.is_file() else None
