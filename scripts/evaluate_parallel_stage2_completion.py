@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, Subset
 from tqdm import tqdm
 
 from models.lidar_minkowski_ae import SparseVoxelAutoencoder
@@ -139,7 +139,14 @@ def evaluate(split, args, view, ground_model, ground_settings, decoder, radar_mo
              conditioner, radar_settings, device):
     source = _dataset(args, split, limit=args.limit)
     dataset = ParallelFrames(source, view, ground_settings["seed"])
-    loader = DataLoader(dataset, batch_size=args.batch_size, num_workers=args.workers,
+    selected = dataset
+    if args.frame_ids:
+        indices = {frame.frame_id: i for i, frame in enumerate(source.dataset.frames)}
+        missing_ids = [frame for frame in args.frame_ids if frame not in indices]
+        if missing_ids:
+            raise ValueError(f"Frames absent from the {split} split: {', '.join(missing_ids)}")
+        selected = Subset(dataset, [indices[frame] for frame in args.frame_ids])
+    loader = DataLoader(selected, batch_size=args.batch_size, num_workers=args.workers,
                         shuffle=False, collate_fn=_rows)
     groups = {name: {"scene": {variant: empty_accumulator() for variant in VARIANTS},
                      "additions": {variant: empty_accumulator() for variant in VARIANTS[1:]},
@@ -217,6 +224,7 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--frame-ids", nargs="+", help="Evaluate and export specific frames in one split")
     parser.add_argument("--export-limit", type=int, default=5)
     parser.add_argument("--ground-steps", type=int)
     parser.add_argument("--radar-steps", type=int)
@@ -231,6 +239,9 @@ def main() -> None:
             (args.limit is not None and args.limit < 1) or
             not math.isfinite(args.radar_min_height) or args.radar_min_height < 0):
         parser.error("Invalid batch, worker, export, or height settings")
+    if args.frame_ids and (args.split == "both" or args.limit is not None or
+                           len(set(args.frame_ids)) != len(args.frame_ids)):
+        parser.error("--frame-ids requires a single split, unique frame IDs, and no --limit")
     if args.unfiltered_radar_output:
         args.radar_min_height = None
     if not torch.cuda.is_available():
@@ -322,6 +333,8 @@ def main() -> None:
                              "radius_m": 1.6},
               "addition_scope": "unobserved voxels wholly inside the partial-loss sector",
               "radar_min_height": args.radar_min_height, "limit": args.limit, "splits": {}}
+    if args.frame_ids:
+        result["frame_ids"] = args.frame_ids
     print(f"Ground epoch {ground['epoch']}, radar epoch {radar['epoch']}; "
           f"thresholds {ground_settings['threshold']:g} / {radar_settings['threshold']:g}")
     for split in splits:
