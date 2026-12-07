@@ -12,7 +12,6 @@ import sys
 import tempfile
 
 import torch
-from tqdm import tqdm
 
 
 COMMIT = "c383bce3f940afd6f735890015c3b6aabf9fd3be"
@@ -73,7 +72,7 @@ def train_one_epoch(module: str, output: Path, original: dict, identity: dict,
         if saved["identity"] != identity or saved["epoch"] not in (start, target):
             raise ValueError(f"Unexpected checkpoint in {output}")
         if saved["epoch"] == target:
-            tqdm.write(f"{module} already completed epoch {target}: {last}")
+            print(f"{module} already completed epoch {target}: {last}", flush=True)
             return
         if history.is_file():
             # The trainers log validation immediately before committing the epoch checkpoint.
@@ -91,16 +90,17 @@ def train_one_epoch(module: str, output: Path, original: dict, identity: dict,
         torch.save(initial, temporary)
         temporary.replace(last)
 
-    tqdm.write(f"{module}: training epoch {target}")
-    with (output / "train.log").open("a", encoding="utf-8") as log:
+    print(f"{module}: training epoch {target}", flush=True)
+    with (output / "train.log").open("ab", buffering=0) as log:
         command = [sys.executable, "-u", "-m", module, *options,
                    "--output-root", str(output), "--epochs", str(target)]
         with subprocess.Popen(command, cwd=repo, env=env, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, bufsize=1) as process:
-            for line in process.stdout:
-                tqdm.write(line, end="")
-                log.write(line)
-                log.flush()
+                              stderr=subprocess.STDOUT) as process:
+            # Preserve carriage returns so each batch bar redraws one terminal line.
+            for chunk in iter(lambda: process.stdout.read1(65536), b""):
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                log.write(chunk)
             if process.wait():
                 raise subprocess.CalledProcessError(process.returncode, command)
     saved = torch.load(last, map_location="cpu", weights_only=True)
@@ -177,19 +177,17 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
     temp = args.base / "rtmp"
     temp.mkdir(exist_ok=True)
     env.update(TMPDIR=str(temp), OMP_NUM_THREADS="4", OPENBLAS_NUM_THREADS="1",
-               CROSSMODAL_GPU_NEIGHBORS="0", TQDM_DISABLE="1")
+               CROSSMODAL_GPU_NEIGHBORS="0")
+    env.pop("TQDM_DISABLE", None)
 
     radar_out, ground_out = out / "radar", out / "ground"
-    with tqdm(total=2, desc="Stage II", unit="epoch", mininterval=0, disable=False) as progress:
-        train_one_epoch("scripts.train_stage2_minkowski_completion", radar_out, radar, radar_id,
-                        "best_val_iou", radar.get("early_stop", {}).get("patience", 0),
-                        radar_args + ["--resume", str(radar_out / "last.ckpt"),
-                                      "--activation-checkpoint", "--skip-final-evaluation"], repo, env)
-        progress.update()
-        train_one_epoch("scripts.train_ground_lidar_completion", ground_out, ground, ground["identity"],
-                        "best_iou", ground_config["early_stop_patience"],
-                        shared + cli_options(ground_config) + ["--resume"], repo, env)
-        progress.update()
+    train_one_epoch("scripts.train_stage2_minkowski_completion", radar_out, radar, radar_id,
+                    "best_val_iou", radar.get("early_stop", {}).get("patience", 0),
+                    radar_args + ["--resume", str(radar_out / "last.ckpt"),
+                                  "--activation-checkpoint", "--skip-final-evaluation"], repo, env)
+    train_one_epoch("scripts.train_ground_lidar_completion", ground_out, ground, ground["identity"],
+                    "best_iou", ground_config["early_stop_patience"],
+                    shared + cli_options(ground_config) + ["--resume"], repo, env)
     print(f"\nCompleted radar epoch {plan['radar_epoch']} and ground epoch {plan['ground_epoch']}. "
           f"Validation histories and checkpoints: {out}", flush=True)
 
