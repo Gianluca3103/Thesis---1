@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -581,6 +582,33 @@ def _build_loader(args, split, *, limit, batch_size):
                       generator=torch.Generator().manual_seed(args.seed)), len(dataset)
 
 
+def _benchmark_training(loader, autoencoder, model, optimizer, alpha_bars, device,
+                        args, epoch, conditioner) -> dict:
+    warmup_frames = 32
+    warmup_batches = warmup_frames // args.batch_size
+    measured_batches = args.benchmark_frames // args.batch_size
+    if len(loader.dataset) < warmup_frames + args.benchmark_frames:
+        raise ValueError("Too few training frames for the throughput benchmark")
+    free_bytes, _ = torch.cuda.mem_get_info(device)
+    available_bytes = free_bytes + torch.cuda.memory_reserved(device)
+    batches = iter(loader)
+    _epoch(islice(batches, warmup_batches), autoencoder, model, optimizer,
+           alpha_bars, device, args, epoch, label="warmup", conditioner=conditioner)
+    torch.cuda.synchronize(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    start = time.perf_counter()
+    measured = _epoch(islice(batches, measured_batches), autoencoder, model, optimizer,
+                      alpha_bars, device, args, epoch, label="benchmark", conditioner=conditioner)
+    torch.cuda.synchronize(device)
+    elapsed = time.perf_counter() - start
+    return {"gpu": torch.cuda.get_device_name(device), "batch_size": args.batch_size,
+            "activation_checkpoint": args.activation_checkpoint,
+            "measured_frames": measured["frames"], "seconds": elapsed,
+            "frames_per_second": measured["frames"] / elapsed,
+            "peak_reserved_bytes": torch.cuda.max_memory_reserved(device),
+            "available_bytes": available_bytes}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vod-root", type=Path, required=True)
@@ -615,6 +643,8 @@ def main() -> None:
     parser.add_argument("--lr-halving-patience", type=int, default=0,
                         help="Halve AdamW LR after this many consecutive epochs without lower validation noise MSE; 0 disables")
     parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--benchmark-frames", type=int, default=0,
+                        help="Time this many training frames after a 32-frame warmup without saving weights")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--bce-weight", type=float, default=1.0)
@@ -636,8 +666,12 @@ def main() -> None:
             not 2 <= args.rollout_steps <= 1000 or
             not 1 <= args.gradient_steps <= args.rollout_steps or
             not 2 <= args.validation_steps <= 1000 or
-            args.reconstruction_val_every < 1 or args.calibration_frames < 1):
+            args.reconstruction_val_every < 1 or args.calibration_frames < 1 or args.benchmark_frames < 0):
         parser.error("Invalid training, rollout, or validation settings")
+    if args.benchmark_frames and (args.phase != "train" or args.resume is None or
+                                  args.configuration_id is not None or 32 % args.batch_size or
+                                  args.benchmark_frames % args.batch_size):
+        parser.error("Benchmarking requires a non-matrix training resume and complete warmup and timed batches")
     if not torch.cuda.is_available():
         parser.error("CUDA and MinkowskiEngine are required")
     if args.radar_encoder == "voxel" and args.radar_cache_root is None:
@@ -730,6 +764,13 @@ def main() -> None:
         parser.error("Evaluation requires --checkpoint")
     elif (args.output_root / "last.ckpt").exists():
         parser.error("Existing checkpoint needs --resume or a new output directory")
+    if args.benchmark_frames:
+        train_loader, _ = _build_loader(args, "train", limit=args.train_limit,
+                                        batch_size=args.batch_size)
+        result = _benchmark_training(train_loader, autoencoder, model, optimizer, alpha_bars,
+                                     device, args, first, conditioner)
+        (args.output_root / "benchmark.json").write_text(json.dumps(result, indent=2) + "\n")
+        return
     early_stop = restore(saved if args.phase == "train" else None,
                          args.early_stop_patience if args.phase == "train" else 0)
     val_loader, n_val = _build_loader(args, "val", limit=args.val_limit,
