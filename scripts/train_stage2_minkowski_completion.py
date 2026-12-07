@@ -268,7 +268,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
 
 
 def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
-           epoch, *, label, conditioner=None):
+           epoch, *, label, conditioner=None, batch_total=None):
     model.train(optimizer is not None)
     # Reset the sampler for this epoch. Resuming at epoch N then sees exactly
     # the same frames, batches, timesteps and Gaussian noise
@@ -288,7 +288,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     previous_end = time.perf_counter()
     for batch_index, rows in enumerate(tqdm(
             loader, desc=f"Stage II {args.architecture} {label} {epoch:03d}",
-            unit="batch", dynamic_ncols=True)):
+            unit="batch", total=batch_total, dynamic_ncols=True)):
         timed = timing_active and batch_index < timing_limit
         if timed:
             torch.cuda.synchronize(device)
@@ -579,12 +579,13 @@ def _build_loader(args, split, *, limit, batch_size):
     return DataLoader(dataset, batch_size=batch_size, shuffle=split == "train",
                       num_workers=args.workers, collate_fn=_rows,
                       pin_memory=True, persistent_workers=args.workers > 0,
+                      prefetch_factor=getattr(args, "prefetch_factor", 2) if args.workers else None,
                       generator=torch.Generator().manual_seed(args.seed)), len(dataset)
 
 
 def _benchmark_training(loader, autoencoder, model, optimizer, alpha_bars, device,
                         args, epoch, conditioner) -> dict:
-    warmup_frames = 32
+    warmup_frames = 64
     warmup_batches = warmup_frames // args.batch_size
     measured_batches = args.benchmark_frames // args.batch_size
     if len(loader.dataset) < warmup_frames + args.benchmark_frames:
@@ -593,12 +594,14 @@ def _benchmark_training(loader, autoencoder, model, optimizer, alpha_bars, devic
     available_bytes = free_bytes + torch.cuda.memory_reserved(device)
     batches = iter(loader)
     _epoch(islice(batches, warmup_batches), autoencoder, model, optimizer,
-           alpha_bars, device, args, epoch, label="warmup", conditioner=conditioner)
+           alpha_bars, device, args, epoch, label="warmup", conditioner=conditioner,
+           batch_total=warmup_batches)
     torch.cuda.synchronize(device)
     torch.cuda.reset_peak_memory_stats(device)
     start = time.perf_counter()
     measured = _epoch(islice(batches, measured_batches), autoencoder, model, optimizer,
-                      alpha_bars, device, args, epoch, label="benchmark", conditioner=conditioner)
+                      alpha_bars, device, args, epoch, label="benchmark", conditioner=conditioner,
+                      batch_total=measured_batches)
     torch.cuda.synchronize(device)
     elapsed = time.perf_counter() - start
     return {"gpu": torch.cuda.get_device_name(device), "batch_size": args.batch_size,
@@ -644,8 +647,10 @@ def main() -> None:
                         help="Halve AdamW LR after this many consecutive epochs without lower validation noise MSE; 0 disables")
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--benchmark-frames", type=int, default=0,
-                        help="Time this many training frames after a 32-frame warmup without saving weights")
+                        help="Time this many training frames after a 64-frame warmup without saving weights")
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--prefetch-factor", type=int, default=2,
+                        help="Number of batches each data loader worker keeps ready")
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--bce-weight", type=float, default=1.0)
     parser.add_argument("--latent-scale", type=float, default=4.0)
@@ -660,7 +665,7 @@ def main() -> None:
     parser.add_argument("--val-limit", type=int)
     parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
-    if (args.batch_size < 1 or args.workers < 0 or args.epochs < 1 or
+    if (args.batch_size < 1 or args.workers < 0 or args.prefetch_factor < 1 or args.epochs < 1 or
             args.lr_halving_patience < 0 or
             args.lr <= 0 or args.bce_weight < 0 or args.latent_scale <= 0 or
             not 2 <= args.rollout_steps <= 1000 or
@@ -669,7 +674,7 @@ def main() -> None:
             args.reconstruction_val_every < 1 or args.calibration_frames < 1 or args.benchmark_frames < 0):
         parser.error("Invalid training, rollout, or validation settings")
     if args.benchmark_frames and (args.phase != "train" or args.resume is None or
-                                  args.configuration_id is not None or 32 % args.batch_size or
+                                  args.configuration_id is not None or 64 % args.batch_size or
                                   args.benchmark_frames % args.batch_size):
         parser.error("Benchmarking requires a non-matrix training resume and complete warmup and timed batches")
     if not torch.cuda.is_available():
@@ -827,24 +832,30 @@ def main() -> None:
             _atomic_save(args.output_root / "last.ckpt", payload)
             if improved:
                 _atomic_save(args.output_root / "best_iou.ckpt", payload)
-            text = (f"Epoch {epoch:03d}: train_MSE={train['noise_mse']:.4f} "
-                    f"train_BCE={train['generated_bce']:.4f} "
-                    f"val_MSE={val['noise_mse']:.4f} "
-                    f"lr={train_lr:.2e}")
+            validation = f"val mse={val['noise_mse']:.5f}"
+            if full is not None:
+                val_bce = full["validation_generated_bce"]
+                val_loss = val["noise_mse"] + args.bce_weight * val_bce
+                validation = f"val loss={val_loss:.5f} mse={val['noise_mse']:.5f} bce={val_bce:.5f}"
+            text = (f"Epoch {epoch:03d} | train loss={train['total_loss']:.5f} "
+                    f"mse={train['noise_mse']:.5f} bce={train['generated_bce']:.5f} | "
+                    f"{validation} | lr={train_lr:.2e} | {record['epoch_seconds']:.1f}s")
             if lr_halved:
                 text += f" next_lr={optimizer.param_groups[0]['lr']:.2e}"
+            print(text, flush=True)
             if full is not None:
                 scene = full["full_scene"]
                 missing = full["missing_cell_additions"]
-                text += (f" missing_exact_IoU={missing['iou']:.2%} "
-                         f"missing_IoU@0.2m={missing['iou_0p2m']:.2%} "
-                         f"val_BCE={full['validation_generated_bce']:.4f} "
-                         f"val_total={val['noise_mse'] + args.bce_weight * full['validation_generated_bce']:.4f} "
-                         f"full_exact_IoU={scene['faulty']['iou']:.2%}->"
-                         f"{scene['completed']['iou']:.2%} "
-                         f"full_IoU@0.2m={scene['faulty']['iou_0p2m']:.2%}->"
-                         f"{scene['completed']['iou_0p2m']:.2%}")
-            print(text, flush=True)
+                false_additions = missing["predicted"] - missing["exact_tp"]
+                print(f"  Radar in-gate @0.5 | exact IoU={missing['iou']:.2%} "
+                      f"IoU@0.2m={missing['iou_0p2m']:.2%} "
+                      f"P/R={missing['precision']:.2%}/{missing['recall']:.2%} "
+                      f"P/R@0.2m={missing['precision_0p2m']:.2%}/{missing['recall_0p2m']:.2%} "
+                      f"false additions={false_additions:,}", flush=True)
+                print(f"  Scored {missing['frames']:,}/{n_val:,} frames | "
+                      f"full exact IoU={scene['faulty']['iou']:.2%}->{scene['completed']['iou']:.2%} "
+                      f"full IoU@0.2m={scene['faulty']['iou_0p2m']:.2%}->"
+                      f"{scene['completed']['iou_0p2m']:.2%} | peak GPU={record['peak_cuda_gib']:.2f} GiB", flush=True)
             if early_stop["stopped"]:
                 print(message(early_stop), flush=True)
                 break

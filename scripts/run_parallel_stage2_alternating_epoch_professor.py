@@ -74,43 +74,54 @@ def run_logged(command: list[str], repo: Path, env: dict, log_path: Path, *, app
 
 
 def tune_radar(original: dict, options: list[str], training: dict, repo: Path,
-               env: dict, out: Path) -> dict:
+               env: dict, out: Path, baseline_workers: int) -> dict:
     directory = out / "radar_benchmark"
     directory.mkdir(exist_ok=True)
     trials = []
+
+    def measure(batch: int, activation_checkpoint: bool, workers: int, prefetch: int) -> dict:
+        name = f"batch{batch}-checkpoint{'-on' if activation_checkpoint else '-off'}-w{workers}-p{prefetch}"
+        log_path = directory / f"{name}.log"
+        print(f"\nRadar benchmark: {name}", flush=True)
+        with tempfile.TemporaryDirectory(dir=directory) as work:
+            temporary = Path(work)
+            resume = temporary / "start.ckpt"
+            settings = dict(training, batch_size=batch)
+            identity = dict(original["identity"], training=settings)
+            torch.save(dict(original, identity=identity), resume)
+            command = [sys.executable, "-u", "-m", "scripts.train_stage2_minkowski_completion",
+                       *options, *cli_options(settings), "--resume", str(resume),
+                       "--output-root", str(temporary), "--benchmark-frames", "192",
+                       "--workers", str(workers), "--prefetch-factor", str(prefetch)]
+            if activation_checkpoint:
+                command.append("--activation-checkpoint")
+            try:
+                run_logged(command, repo, env, log_path, append=False)
+            except subprocess.CalledProcessError:
+                log = log_path.read_bytes().lower()
+                if b"out of memory" in log:
+                    outcome = "out of memory"
+                elif b"insufficient shared memory" in log or (b"bus error" in log and b"dataloader worker" in log):
+                    outcome = "data loader shared memory exhausted"
+                else:
+                    raise
+                trial = {"batch_size": batch, "activation_checkpoint": activation_checkpoint,
+                         "fit": False, "outcome": outcome}
+            else:
+                trial = json.loads((temporary / "benchmark.json").read_text())
+                trial["fit"] = trial["peak_reserved_bytes"] <= 0.9 * trial["available_bytes"]
+                print(f"{name}: {trial['frames_per_second']:.2f} frames/s, "
+                      f"{trial['peak_reserved_bytes'] / 2**30:.1f} GiB reserved", flush=True)
+            trial.update(workers=workers, prefetch_factor=prefetch)
+            trials.append(trial)
+            return trial
+
     can_skip_checkpointing = True
-    for batch in (4, 8, 16, 32):
-        # Compare both modes at batch 4. Fitting larger batches without
-        # recomputation is worth testing until memory becomes the constraint.
+    for batch in (4, 8, 16, 32, 64):
+        # Compare both modes at batch 4, then try larger batches until memory limits them.
         modes = (True, False) if batch == 4 else ((False, True) if can_skip_checkpointing else (True,))
         for activation_checkpoint in modes:
-            name = f"batch{batch}-checkpoint{'-on' if activation_checkpoint else '-off'}"
-            log_path = directory / f"{name}.log"
-            print(f"\nRadar benchmark: {name}", flush=True)
-            with tempfile.TemporaryDirectory(dir=directory) as work:
-                temporary = Path(work)
-                resume = temporary / "start.ckpt"
-                settings = dict(training, batch_size=batch)
-                identity = dict(original["identity"], training=settings)
-                torch.save(dict(original, identity=identity), resume)
-                command = [sys.executable, "-u", "-m", "scripts.train_stage2_minkowski_completion",
-                           *options, *cli_options(settings), "--resume", str(resume),
-                           "--output-root", str(temporary), "--benchmark-frames", "96"]
-                if activation_checkpoint:
-                    command.append("--activation-checkpoint")
-                try:
-                    run_logged(command, repo, env, log_path, append=False)
-                except subprocess.CalledProcessError:
-                    if b"out of memory" not in log_path.read_bytes().lower():
-                        raise
-                    trial = {"batch_size": batch, "activation_checkpoint": activation_checkpoint,
-                             "fit": False, "outcome": "out of memory"}
-                else:
-                    trial = json.loads((temporary / "benchmark.json").read_text())
-                    trial["fit"] = trial["peak_reserved_bytes"] <= 0.9 * trial["available_bytes"]
-                    print(f"{name}: {trial['frames_per_second']:.2f} frames/s, "
-                          f"{trial['peak_reserved_bytes'] / 2**30:.1f} GiB reserved", flush=True)
-            trials.append(trial)
+            trial = measure(batch, activation_checkpoint, baseline_workers, 2)
             if not activation_checkpoint and not trial["fit"]:
                 can_skip_checkpointing = False
             if batch > 4 and trial["fit"]:
@@ -119,10 +130,25 @@ def tune_radar(original: dict, options: list[str], training: dict, repo: Path,
             break
     selected = max((row for row in trials if row["fit"]),
                    key=lambda row: row["frames_per_second"], default=None)
+    if selected is not None:
+        batch, activation_checkpoint = selected["batch_size"], selected["activation_checkpoint"]
+        cpu_slots = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+        worker_counts = sorted({min(count, cpu_slots) for count in (4, 8, 16, 24)} - {baseline_workers})
+        for workers in worker_counts:
+            trial = measure(batch, activation_checkpoint, workers, 2)
+            if trial["fit"] and trial["frames_per_second"] > selected["frames_per_second"]:
+                selected = trial
+        workers = selected["workers"]
+        if workers:
+            for prefetch in (1, 4):
+                trial = measure(batch, activation_checkpoint, workers, prefetch)
+                if trial["fit"] and trial["frames_per_second"] > selected["frames_per_second"]:
+                    selected = trial
     (directory / "results.json").write_text(json.dumps({"selected": selected, "trials": trials}, indent=2) + "\n")
     if selected is None:
         raise RuntimeError(f"No trial left sufficient GPU memory headroom. See {directory}")
-    print(f"Selected radar batch {selected['batch_size']}, activation checkpointing "
+    print(f"Selected radar batch {selected['batch_size']}, {selected['workers']} data workers, "
+          f"prefetch {selected['prefetch_factor']}, activation checkpointing "
           f"{selected['activation_checkpoint']}, {selected['frames_per_second']:.2f} frames/s", flush=True)
     return selected
 
@@ -201,7 +227,7 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
     cache = args.cache or data / "e2e_pointnetpp1024_lpcr_stage2_partial_only_20261124"
     shared = cli_options({"data_cache_root": cache / "fixed_frames",
                           "faulty_root": cache / "partial_loss_faults",
-                          "fault_region_root": cache / "fault_regions", "workers": args.workers})
+                          "fault_region_root": cache / "fault_regions"})
     training = dict(training, gradient_steps=GRADIENT_STEPS,
                     batch_size=args.radar_batch_size or training["batch_size"])
     radar_args = shared + cli_options({
@@ -229,20 +255,26 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
     plan_path = out / "run_plan.json"
     existing_plan = json.loads(plan_path.read_text()) if plan_path.is_file() else None
     activation_checkpoint = True
+    radar_workers, radar_prefetch = args.workers, 2
     if args.tune_radar:
         if existing_plan is None:
-            selected = tune_radar(radar, radar_args, training, repo, env, out)
+            selected = tune_radar(radar, radar_args, training, repo, env, out, args.workers)
             training["batch_size"] = selected["batch_size"]
             activation_checkpoint = selected["activation_checkpoint"]
+            radar_workers, radar_prefetch = selected["workers"], selected["prefetch_factor"]
         else:
             training["batch_size"] = existing_plan["radar_batch_size"]
             activation_checkpoint = existing_plan["radar_activation_checkpoint"]
+            radar_workers = existing_plan.get("radar_workers", args.workers)
+            radar_prefetch = existing_plan.get("radar_prefetch_factor", 2)
     radar_id = dict(radar_id, training=training)
     plan = {"radar_sha256": report["radar_sha256"], "ground_sha256": report["ground_sha256"],
             "radar_epoch": radar["epoch"] + 1, "ground_epoch": ground["epoch"] + 1,
             "radar_batch_size": training["batch_size"], "radar_gradient_steps": GRADIENT_STEPS}
     if args.tune_radar:
         plan["radar_activation_checkpoint"] = activation_checkpoint
+        if existing_plan is None or "radar_workers" in existing_plan:
+            plan.update(radar_workers=radar_workers, radar_prefetch_factor=radar_prefetch)
     if existing_plan is not None:
         if existing_plan != plan:
             raise ValueError(f"Different experiment recorded in {plan_path}; use a fresh --out")
@@ -252,6 +284,9 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
         temporary_plan.replace(plan_path)
 
     radar_out, ground_out = out / "radar", out / "ground"
+    radar_args += ["--workers", str(radar_workers)]
+    if args.tune_radar:
+        radar_args += ["--prefetch-factor", str(radar_prefetch)]
     if activation_checkpoint:
         radar_args.append("--activation-checkpoint")
     train_one_epoch("scripts.train_stage2_minkowski_completion", radar_out, radar, radar_id,
@@ -260,7 +295,7 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
                                                         "--skip-final-evaluation"], repo, env)
     train_one_epoch("scripts.train_ground_lidar_completion", ground_out, ground, ground["identity"],
                     "best_iou", ground_config["early_stop_patience"],
-                    shared + cli_options(ground_config) + ["--resume"], repo, env)
+                    shared + cli_options(ground_config) + ["--workers", str(args.workers), "--resume"], repo, env)
     print(f"\nCompleted radar epoch {plan['radar_epoch']} and ground epoch {plan['ground_epoch']}. "
           f"Validation histories and checkpoints: {out}", flush=True)
 
@@ -274,7 +309,7 @@ def main() -> None:
         parser.add_argument(f"--{option}", type=lambda value: Path(value).expanduser().resolve())
     parser.add_argument("--workers", type=int, default=4)
     batch_mode = parser.add_mutually_exclusive_group()
-    batch_mode.add_argument("--radar-batch-size", type=int, choices=(1, 2, 4, 8, 16, 32))
+    batch_mode.add_argument("--radar-batch-size", type=int, choices=(1, 2, 4, 8, 16, 32, 64))
     batch_mode.add_argument("--tune-radar", action="store_true",
                             help="Benchmark radar throughput and train with the fastest fitting settings")
     args = parser.parse_args()
