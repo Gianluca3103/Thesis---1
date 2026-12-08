@@ -285,7 +285,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
 
 
 def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
-                    bce_weight, microbatch_size, loss_options):
+                    mse_weight, bce_weight, microbatch_size, loss_options):
     batch_counts = None
     if microbatch_size < len(rows):
         fine, parents = radar_parent_sites(
@@ -308,7 +308,7 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
         if result is None:
             continue
         mse, bce, _ = result
-        loss = mse + bce_weight * bce
+        loss = mse_weight * mse + bce_weight * bce
         if not torch.isfinite(loss):
             raise RuntimeError(f"Nonfinite Stage II loss on {rows[start]['frame_id']}")
         loss.backward()
@@ -326,7 +326,8 @@ def _train_batch(rows, autoencoder, model, optimizer, alpha_bars, device, args, 
         optimizer.zero_grad(set_to_none=True)
         try:
             result = _backward_batch(rows, autoencoder, model, alpha_bars, device,
-                                     bce_weight=args.bce_weight, microbatch_size=size,
+                                     mse_weight=args.mse_weight, bce_weight=args.bce_weight,
+                                     microbatch_size=size,
                                      loss_options=loss_options)
         except (MemoryError, RuntimeError) as error:
             message_text = str(error).lower()
@@ -409,7 +410,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
             continue
         mse, bce, detail = result
         mse, bce = float(mse), float(bce)
-        loss = mse + args.bce_weight * bce
+        loss = args.mse_weight * mse + args.bce_weight * bce
         if optimizer is None and not math.isfinite(loss):
             raise RuntimeError(f"Nonfinite Stage II loss on {rows[0]['frame_id']}")
         frames += len(rows)
@@ -765,6 +766,8 @@ def main() -> None:
     parser.add_argument("--prefetch-factor", type=int, default=2,
                         help="Number of batches each data loader worker keeps ready")
     parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--mse-weight", type=float, default=1.0,
+                        help="Coefficient of the random-timestep regression MSE")
     parser.add_argument("--bce-weight", type=float, default=1.0)
     parser.add_argument("--latent-scale", type=float, default=4.0)
     parser.add_argument("--rollout-steps", type=int, default=64)
@@ -790,9 +793,13 @@ def main() -> None:
     mse_label = "x0_mse" if args.prediction_type == "x0" else "mse"
     if args.train_microbatch_size is not None and args.train_microbatch_size < 1:
         parser.error("--train-microbatch-size must be positive")
+    if (not math.isfinite(args.mse_weight) or args.mse_weight < 0 or
+            not math.isfinite(args.bce_weight) or args.bce_weight < 0 or
+            args.mse_weight + args.bce_weight == 0):
+        parser.error("Loss weights must be finite and nonnegative, with at least one positive weight")
     if (args.batch_size < 1 or args.workers < 0 or args.prefetch_factor < 1 or args.epochs < 1 or
             args.lr_halving_patience < 0 or
-            args.lr <= 0 or args.bce_weight < 0 or args.latent_scale <= 0 or
+            args.lr <= 0 or args.latent_scale <= 0 or
             not 2 <= args.rollout_steps <= 1000 or
             not 1 <= args.gradient_steps <= args.rollout_steps or
             not 2 <= args.validation_steps <= 1000 or
@@ -814,7 +821,7 @@ def main() -> None:
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
     if args.configuration_id is not None and (
-            args.faulty_lidar_encoder == "minkowski" or args.bce_weight != 0
+            args.faulty_lidar_encoder == "minkowski" or args.mse_weight != 1.0 or args.bce_weight != 0
             or args.prediction_type != "epsilon"):
         parser.error("Architecture matrix requires a structural LiDAR encoder and pure noise MSE")
     device = torch.device("cuda")
@@ -878,6 +885,8 @@ def main() -> None:
     # Preserve compatibility with already-running fixed-LR checkpoints.
     if args.lr_halving_patience:
         identity["training"]["lr_halving_patience"] = args.lr_halving_patience
+    if args.mse_weight != 1.0:
+        identity["training"]["mse_weight"] = args.mse_weight
     if args.prediction_type != "epsilon":
         identity["training"]["prediction_type"] = args.prediction_type
     args.output_root.mkdir(parents=True, exist_ok=True)
@@ -914,7 +923,9 @@ def main() -> None:
         print(f"Stage II {args.architecture}: {sum(p.numel() for p in model.parameters()):,} "
               f"trainable parameters; {n_train} train / {n_val} val frames; "
               f"frozen audited LiDAR decoder; radar width 768; "
-              f"prediction target {args.prediction_type}", flush=True)
+              f"{args.rollout_steps} denoising steps ({args.gradient_steps} with gradients), "
+              f"{args.validation_steps} evaluation steps; prediction target {args.prediction_type}; "
+              f"loss = {args.mse_weight:g} * MSE + {args.bce_weight:g} * BCE", flush=True)
         for epoch in range(first, args.epochs + 1):
             if not args.metrics_only_validation and early_stop["stopped"]:
                 print(message(early_stop), flush=True)
@@ -944,7 +955,8 @@ def main() -> None:
                                       include_bce=not args.metrics_only_validation)
                 if not args.metrics_only_validation:
                     val.update({key: value for key, value in occupancy.items() if key.startswith("validation_")})
-                    val["validation_total_loss"] = val[mse_key] + args.bce_weight * val["validation_generated_bce"]
+                    val["validation_total_loss"] = (args.mse_weight * val[mse_key] +
+                                                    args.bce_weight * val["validation_generated_bce"])
                 if metrics_due:
                     full = occupancy
             if full is not None:

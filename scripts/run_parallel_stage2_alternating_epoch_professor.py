@@ -238,6 +238,11 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
     if args.radar_from_scratch:
         patience = 15
         training["lr_halving_patience"] = 5
+        if args.radar_steps is not None:
+            training.update(rollout_steps=args.radar_steps, validation_steps=args.radar_steps,
+                            gradient_steps=min(GRADIENT_STEPS, args.radar_steps))
+        if args.radar_mse_weight is not None:
+            training["mse_weight"] = args.radar_mse_weight
         if args.radar_bce_weight is not None:
             training["bce_weight"] = args.radar_bce_weight
         if args.radar_prediction_type != "epsilon":
@@ -278,6 +283,8 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
                 "training": training, "workers": args.workers, "prefetch_factor": 2,
                 "activation_checkpoint": True, "epochs": args.radar_epochs,
                 "early_stop_patience": patience}
+        if args.radar_metrics_only and args.radar_prediction_type == "epsilon":
+            plan["metrics_only_validation"] = True
         last = radar_out / "last.ckpt"
         report_path = radar_out / "selected_val_test.json"
         if existing_plan is None and (last.exists() or report_path.exists()):
@@ -298,8 +305,8 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
                    "--output-root", str(radar_out), "--epochs", str(args.radar_epochs),
                    "--workers", str(args.workers), "--prefetch-factor", "2",
                    "--activation-checkpoint"]
-        command.append("--metrics-only-validation" if args.radar_prediction_type == "x0"
-                       else "--validation-bce-every-epoch")
+        metrics_only = args.radar_metrics_only or args.radar_prediction_type == "x0"
+        command.append("--metrics-only-validation" if metrics_only else "--validation-bce-every-epoch")
         if args.radar_microbatch_size is not None:
             command += ["--train-microbatch-size", str(args.radar_microbatch_size)]
         print(f"{'Resuming the fresh radar run' if resume else 'Training radar SpConv from scratch'}: {radar_out}",
@@ -372,6 +379,12 @@ def main() -> None:
                         help="Train a fresh radar SpConv denoiser with the frozen conditioning assets")
     parser.add_argument("--radar-epochs", type=int, default=100,
                         help="Maximum number of epochs when training radar from scratch")
+    parser.add_argument("--radar-steps", type=int,
+                        help="Use this many denoising steps in fresh radar training and scoring")
+    parser.add_argument("--radar-mse-weight", type=float,
+                        help="Override the regression MSE coefficient for a fresh radar run")
+    parser.add_argument("--radar-metrics-only", action="store_true",
+                        help="Score reconstruction every five epochs and skip validation losses")
     parser.add_argument("--radar-bce-weight", type=float,
                         help="Override the occupancy BCE coefficient for a fresh radar run")
     parser.add_argument("--radar-prediction-type", choices=("epsilon", "x0"), default="epsilon",
@@ -381,10 +394,16 @@ def main() -> None:
     args = parser.parse_args()
     if args.radar_from_scratch and (args.tune_radar or args.radar_epochs < 1):
         parser.error("Fresh radar training requires a positive epoch limit and a fixed batch size")
-    if args.radar_bce_weight is not None and (not args.radar_from_scratch or
-                                             not math.isfinite(args.radar_bce_weight) or
-                                             args.radar_bce_weight < 0):
-        parser.error("--radar-bce-weight requires a fresh radar run and a finite nonnegative weight")
+    if args.radar_steps is not None and (not args.radar_from_scratch or not 2 <= args.radar_steps <= 1000):
+        parser.error("--radar-steps requires a fresh radar run and a step count from 2 to 1000")
+    if args.radar_metrics_only and not args.radar_from_scratch:
+        parser.error("--radar-metrics-only requires --radar-from-scratch")
+    for weight, option in ((args.radar_mse_weight, "--radar-mse-weight"),
+                           (args.radar_bce_weight, "--radar-bce-weight")):
+        if weight is not None and (not args.radar_from_scratch or not math.isfinite(weight) or weight < 0):
+            parser.error(f"{option} requires a fresh radar run and a finite nonnegative weight")
+    if args.radar_mse_weight == args.radar_bce_weight == 0:
+        parser.error("At least one radar loss weight must be positive")
     if args.radar_microbatch_size is not None and (not args.radar_from_scratch or args.radar_microbatch_size < 1):
         parser.error("--radar-microbatch-size requires radar training and a positive frame limit")
     if args.radar_prediction_type != "epsilon" and not args.radar_from_scratch:
@@ -399,6 +418,10 @@ def main() -> None:
 
     standard_out = source / "alternating_epoch_grad32"
     scratch_name = "radar_scratch_grad32"
+    if args.radar_steps is not None:
+        scratch_name = f"radar_scratch_steps{args.radar_steps}_grad{min(GRADIENT_STEPS, args.radar_steps)}"
+    if args.radar_mse_weight not in (None, 1.0):
+        scratch_name += f"_mse{args.radar_mse_weight:g}"
     if args.radar_bce_weight not in (None, 1.0):
         scratch_name += f"_bce{args.radar_bce_weight:g}"
     if args.radar_prediction_type != "epsilon":
