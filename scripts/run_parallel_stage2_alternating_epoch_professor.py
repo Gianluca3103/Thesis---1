@@ -297,7 +297,9 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
                    *radar_args, *cli_options(training), *resume,
                    "--output-root", str(radar_out), "--epochs", str(args.radar_epochs),
                    "--workers", str(args.workers), "--prefetch-factor", "2",
-                   "--activation-checkpoint", "--validation-bce-every-epoch"]
+                   "--activation-checkpoint"]
+        command.append("--metrics-only-validation" if args.radar_prediction_type == "x0"
+                       else "--validation-bce-every-epoch")
         if args.radar_microbatch_size is not None:
             command += ["--train-microbatch-size", str(args.radar_microbatch_size)]
         print(f"{'Resuming the fresh radar run' if resume else 'Training radar SpConv from scratch'}: {radar_out}",
