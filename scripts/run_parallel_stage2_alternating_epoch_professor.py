@@ -296,6 +296,8 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
                    "--output-root", str(radar_out), "--epochs", str(args.radar_epochs),
                    "--workers", str(args.workers), "--prefetch-factor", "2",
                    "--activation-checkpoint", "--validation-bce-every-epoch"]
+        if args.radar_microbatch_size is not None:
+            command += ["--train-microbatch-size", str(args.radar_microbatch_size)]
         print(f"{'Resuming the fresh radar run' if resume else 'Training radar SpConv from scratch'}: {radar_out}",
               flush=True)
         run_logged(command, repo, env, radar_out / "train.log", append=True)
@@ -368,6 +370,8 @@ def main() -> None:
                         help="Maximum number of epochs when training radar from scratch")
     parser.add_argument("--radar-bce-weight", type=float,
                         help="Override the occupancy BCE coefficient for a fresh radar run")
+    parser.add_argument("--radar-microbatch-size", type=int,
+                        help="Limit frames per training forward and backward while keeping the effective batch size")
     args = parser.parse_args()
     if args.radar_from_scratch and (args.tune_radar or args.radar_epochs < 1):
         parser.error("Fresh radar training requires a positive epoch limit and a fixed batch size")
@@ -375,6 +379,8 @@ def main() -> None:
                                              not math.isfinite(args.radar_bce_weight) or
                                              args.radar_bce_weight < 0):
         parser.error("--radar-bce-weight requires a fresh radar run and a finite nonnegative weight")
+    if args.radar_microbatch_size is not None and (not args.radar_from_scratch or args.radar_microbatch_size < 1):
+        parser.error("--radar-microbatch-size requires radar training and a positive frame limit")
     data = args.data or args.base / "sensor_fusion_outputs/sensor_fusion_outputs"
     source = args.run or data / "stage2_parallel_ground_voxel_radar_6vox_1p6m_radar_plus50"
     if not (source / "parallel_completion.json").is_file():

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
+import gc
 import hashlib
 from itertools import islice
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -205,7 +207,8 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
 def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             rollout_steps, gradient_steps, seed, generated_bce,
             deterministic_noise: bool, conditioner=None,
-            diagnostics: bool = False, activation_checkpoint: bool = False):
+             diagnostics: bool = False, activation_checkpoint: bool = False,
+             batch_counts: tuple[int, int] | None = None):
     prepared = _prepare(rows, autoencoder, device, training_target=True,
                         conditioner=conditioner)
     if prepared is None:
@@ -231,7 +234,10 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
     predicted = (checkpoint(model, *inputs, use_reentrant=False)
                  if activation_checkpoint and torch.is_grad_enabled()
                  else model(*inputs))
-    mse = F.mse_loss(predicted, epsilon)
+    reduction = "sum" if batch_counts is not None else "mean"
+    mse = F.mse_loss(predicted, epsilon, reduction=reduction)
+    if batch_counts is not None:
+        mse = mse / (batch_counts[0] * predicted.shape[1])
     bce = mse.new_zeros(())
     if generated_bce:
         x0 = _sample(model, parents, faulty / latent_scale, faulty_present,
@@ -244,7 +250,9 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
         allowed = ~observed_at_gate
         if bool(allowed.any()):
             bce = F.binary_cross_entropy_with_logits(
-                gate_logits[allowed], clean_at_gate[allowed].float())
+                gate_logits[allowed], clean_at_gate[allowed].float(), reduction=reduction)
+            if batch_counts is not None:
+                bce = bce / max(batch_counts[1], 1)
     detail = None
     if diagnostics:
         site_error = (predicted.detach() - epsilon).square().mean(1)
@@ -265,6 +273,71 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             value[0] += float(site_error[selected].sum())
             value[1] += int(selected.sum())
     return mse, bce, detail
+
+
+def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
+                    bce_weight, microbatch_size, loss_options):
+    batch_counts = None
+    if microbatch_size < len(rows):
+        fine, parents = radar_parent_sites(
+            [torch.as_tensor(row["fine_zyx"]) for row in rows], device)
+        if not len(parents):
+            return None
+        allowed_count = 0
+        if loss_options["generated_bce"]:
+            faulty = _clouds(rows, "faulty_xyz", device)
+            allowed_count = int((~torch.isin(_keys(fine), _keys(faulty))).sum())
+            del faulty
+        batch_counts = (len(parents), allowed_count)
+        del fine, parents
+
+    mse_total = bce_total = 0.0
+    processed = False
+    for start in range(0, len(rows), microbatch_size):
+        result = _losses(rows[start:start + microbatch_size], autoencoder, model, alpha_bars, device,
+                         **loss_options, batch_counts=batch_counts)
+        if result is None:
+            continue
+        mse, bce, _ = result
+        loss = mse + bce_weight * bce
+        if not torch.isfinite(loss):
+            raise RuntimeError(f"Nonfinite Stage II loss on {rows[start]['frame_id']}")
+        loss.backward()
+        processed = True
+        mse_total += float(mse.detach())
+        bce_total += float(bce.detach())
+        del result, mse, bce, loss
+    return (mse_total, bce_total, None) if processed else None
+
+
+def _train_batch(rows, autoencoder, model, optimizer, alpha_bars, device, args, loss_options):
+    configured_size = args.train_microbatch_size
+    size = min(configured_size or len(rows), len(rows))
+    while True:
+        optimizer.zero_grad(set_to_none=True)
+        try:
+            result = _backward_batch(rows, autoencoder, model, alpha_bars, device,
+                                     bce_weight=args.bce_weight, microbatch_size=size,
+                                     loss_options=loss_options)
+        except (MemoryError, RuntimeError) as error:
+            message_text = str(error).lower()
+            cuda_oom = isinstance(error, torch.cuda.OutOfMemoryError) or (
+                "cuda" in message_text and "out of memory" in message_text)
+            if configured_size is None or size == 1 or not cuda_oom:
+                raise
+        else:
+            break
+        # Release the failed graph before retrying and discard its partial gradients.
+        optimizer.zero_grad(set_to_none=True)
+        gc.collect()
+        torch.cuda.empty_cache()
+        size = max(1, size // 2)
+        print(f"CUDA memory allocation failed for batch starting {rows[0]['frame_id']}. "
+              f"Retrying with at most {size} frames at a time.", flush=True)
+    if result is not None:
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+    return result
 
 
 def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
@@ -289,6 +362,15 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     description = f"Stage II {args.architecture} {label}"
     if batch_total is None:
         description += f" {epoch:03d}"
+    loss_options = dict(
+        latent_scale=args.latent_scale, rollout_steps=args.rollout_steps,
+        gradient_steps=args.gradient_steps if optimizer is not None else 0,
+        seed=args.seed + epoch if optimizer is not None else args.seed,
+        generated_bce=optimizer is not None and args.bce_weight > 0,
+        deterministic_noise=optimizer is None or args.configuration_id is not None,
+        conditioner=conditioner, diagnostics=optimizer is None,
+        activation_checkpoint=optimizer is not None and args.activation_checkpoint,
+    )
     for batch_index, rows in enumerate(tqdm(
             loader, desc=description,
             unit="batch", total=batch_total, dynamic_ncols=True)):
@@ -300,41 +382,28 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
                 first_wait = compute_start - previous_end
             else:
                 steady_wait += compute_start - previous_end
-        if optimizer is not None:
-            optimizer.zero_grad(set_to_none=True)
-        with torch.set_grad_enabled(optimizer is not None):
-            result = _losses(
-                rows, autoencoder, model, alpha_bars, device,
-                latent_scale=args.latent_scale,
-                rollout_steps=args.rollout_steps,
-                gradient_steps=args.gradient_steps if optimizer is not None else 0,
-                seed=args.seed + epoch if optimizer is not None else args.seed,
-                generated_bce=optimizer is not None and args.bce_weight > 0,
-                deterministic_noise=(optimizer is None or
-                                     args.configuration_id is not None),
-                conditioner=conditioner,
-                diagnostics=optimizer is None,
-                activation_checkpoint=(optimizer is not None and
-                                       args.activation_checkpoint))
-            if result is None:
-                if timed:
-                    torch.cuda.synchronize(device)
-                    compute_time += time.perf_counter() - compute_start
-                    previous_end = time.perf_counter()
-                    timed_batches += 1
-                continue
-            mse, bce, detail = result
-            loss = mse + args.bce_weight * bce
-            if not torch.isfinite(loss):
-                raise RuntimeError(f"Nonfinite Stage II loss on {rows[0]['frame_id']}")
-            if optimizer is not None:
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                optimizer.step()
+        if optimizer is None:
+            with torch.no_grad():
+                result = _losses(rows, autoencoder, model, alpha_bars, device, **loss_options)
+        else:
+            with torch.enable_grad():
+                result = _train_batch(rows, autoencoder, model, optimizer, alpha_bars, device, args, loss_options)
+        if result is None:
+            if timed:
+                torch.cuda.synchronize(device)
+                compute_time += time.perf_counter() - compute_start
+                previous_end = time.perf_counter()
+                timed_batches += 1
+            continue
+        mse, bce, detail = result
+        mse, bce = float(mse), float(bce)
+        loss = mse + args.bce_weight * bce
+        if optimizer is None and not math.isfinite(loss):
+            raise RuntimeError(f"Nonfinite Stage II loss on {rows[0]['frame_id']}")
         frames += len(rows)
-        mse_total += float(mse.detach()) * len(rows)
-        bce_total += float(bce.detach()) * len(rows)
-        total += float(loss.detach()) * len(rows)
+        mse_total += mse * len(rows)
+        bce_total += bce * len(rows)
+        total += loss * len(rows)
         if detail is not None:
             for name in ("timestep_error", "timestep_sites"):
                 detail_total[name] = [a + b for a, b in
@@ -670,6 +739,8 @@ def main() -> None:
     parser.add_argument("--lr-halving-patience", type=int, default=0,
                         help="Halve AdamW LR after this many consecutive epochs without lower validation noise MSE; 0 disables")
     parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--train-microbatch-size", type=int,
+                        help="Backpropagate smaller chunks before each optimizer step and retry CUDA OOMs")
     parser.add_argument("--benchmark-frames", type=int, default=0,
                         help="Time this many training frames after a 64-frame warmup without saving weights")
     parser.add_argument("--workers", type=int, default=4)
@@ -691,6 +762,8 @@ def main() -> None:
     parser.add_argument("--val-limit", type=int)
     parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
+    if args.train_microbatch_size is not None and args.train_microbatch_size < 1:
+        parser.error("--train-microbatch-size must be positive")
     if (args.batch_size < 1 or args.workers < 0 or args.prefetch_factor < 1 or args.epochs < 1 or
             args.lr_halving_patience < 0 or
             args.lr <= 0 or args.bce_weight < 0 or args.latent_scale <= 0 or
@@ -856,6 +929,8 @@ def main() -> None:
                       "peak_cuda_gib": (torch.cuda.max_memory_allocated(device) /
                                         1024 ** 3),
                       "trainable_parameters": sum(p.numel() for p in model.parameters())}
+            if args.train_microbatch_size is not None:
+                record["train_microbatch_size"] = args.train_microbatch_size
             with (args.output_root / "history.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record) + "\n")
             payload = {"identity": identity, "epoch": epoch,
