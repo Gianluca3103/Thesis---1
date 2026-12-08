@@ -396,14 +396,17 @@ def _add_occupancy_counts(accumulator: dict, predicted: torch.Tensor,
 
 def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
               *, threshold: float | None, split: str, conditioner=None,
-              compute_chamfer: bool = False) -> dict:
-    """Score all frames, or collect exact full-scene threshold counts."""
+              compute_chamfer: bool = False, loss_only: bool = False) -> dict:
+    """Evaluate generated occupancy losses, metrics, or a calibration sweep."""
+    if loss_only and (threshold is None or compute_chamfer):
+        raise ValueError("Loss-only validation requires a fixed threshold and no Chamfer scoring")
     model.eval()
     if threshold is not None:
         missing = empty_accumulator()
         faulty_total = empty_accumulator()
         completed_total = empty_accumulator()
-        bce_sum = bce_sites = 0
+        occupied_bce_sum = empty_bce_sum = 0.0
+        occupied_sites = empty_sites = validation_frames = 0
         by_fault = {}
         sample_seconds = conditioning_seconds = 0.0
         latent_squared = latent_absolute = latent_cosine = latent_values = latent_sites = 0
@@ -413,10 +416,13 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                        "baseline_tp": 0, "baseline_predicted": 0,
                        "target": 0, "frames": 0}
                 for name in ("calibration", "heldout")}
+    phase = "occupancy BCE" if loss_only else ("sweep" if threshold is None else "metrics")
     with torch.no_grad():
         for rows in tqdm(loader, desc=f"Stage II {args.architecture} {split}"
-                         + (" sweep" if threshold is None else " metrics"),
+                         f" {phase}",
                          unit="batch", dynamic_ncols=True):
+            if threshold is not None:
+                validation_frames += len(rows)
             if compute_chamfer:
                 torch.cuda.synchronize(device)
                 phase_start = time.perf_counter()
@@ -447,7 +453,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                                             fine)
                 if not bool(torch.isfinite(gate_logits).all()):
                     raise RuntimeError(f"Nonfinite generated logits on {rows[0]['frame_id']}")
-                probability = gate_logits.sigmoid()
+                if not loss_only:
+                    probability = gate_logits.sigmoid()
                 # Ground truth enters only after all model scores are fixed.
                 clean = _clouds(rows, "full_clean_xyz", device)
                 clean_at_gate = torch.isin(_keys(fine), _keys(clean))
@@ -464,12 +471,16 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                     latent_sites += len(parents)
                 if threshold is not None:
                     allowed = ~observed_at_gate
-                    if bool(allowed.any()):
-                        bce_sum += float(F.binary_cross_entropy_with_logits(
-                            gate_logits[allowed],
-                            clean_at_gate[allowed].float(),
-                            reduction="sum"))
-                        bce_sites += int(allowed.sum())
+                    targets = clean_at_gate[allowed]
+                    bce = F.binary_cross_entropy_with_logits(
+                        gate_logits[allowed], targets.float(), reduction="none")
+                    occupied_bce_sum += float(bce[targets].sum())
+                    empty_bce_sum += float(bce[~targets].sum())
+                    occupied_count = int(targets.sum())
+                    occupied_sites += occupied_count
+                    empty_sites += len(targets) - occupied_count
+            if loss_only:
+                continue
             for batch, row in enumerate(rows):
                 selected = (fine[:, 0] == batch) & ~observed_at_gate
                 local = fine[selected].clone()
@@ -511,9 +522,17 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                     add_frame(group["completed"], completed, clean)
     if threshold is not None:
         result = {"split": split, "threshold": threshold,
-                "validation_generated_bce": bce_sum / max(bce_sites, 1),
-                "missing_cell_additions": summarize(missing),
-                "full_scene": completion_summary(faulty_total, completed_total)}
+                  "validation_generated_bce": (occupied_bce_sum + empty_bce_sum) /
+                  max(occupied_sites + empty_sites, 1),
+                  "validation_occupied_bce": occupied_bce_sum / occupied_sites if occupied_sites else None,
+                  "validation_empty_bce": empty_bce_sum / empty_sites if empty_sites else None,
+                  "validation_occupied_voxels": occupied_sites,
+                  "validation_empty_voxels": empty_sites,
+                  "validation_frames": validation_frames}
+        if loss_only:
+            return result
+        result.update(missing_cell_additions=summarize(missing),
+                      full_scene=completion_summary(faulty_total, completed_total))
         if compute_chamfer:
             result["by_fault"] = {key: {
                 "missing_cell_additions": summarize(value["missing"]),
@@ -665,6 +684,8 @@ def main() -> None:
                         help="Recompute denoiser activations during backward to reduce GPU memory; does not change model or loss")
     parser.add_argument("--validation-steps", type=int, default=64)
     parser.add_argument("--reconstruction-val-every", type=int, default=5)
+    parser.add_argument("--validation-bce-every-epoch", action="store_true",
+                        help="Measure full-rollout validation BCE on epochs between reconstruction metrics")
     parser.add_argument("--calibration-frames", type=int, default=260)
     parser.add_argument("--train-limit", type=int)
     parser.add_argument("--val-limit", type=int)
@@ -808,10 +829,16 @@ def main() -> None:
             lr_halved = halve_lr_on_plateau(
                 optimizer, early_stop, args.lr_halving_patience)
             full = None
-            if epoch == 1 or epoch % args.reconstruction_val_every == 0 or epoch == args.epochs:
-                full = _evaluate(val_loader, autoencoder, model, alpha_bars,
-                                 device, args, threshold=0.5, split="val",
-                                 conditioner=conditioner)
+            metrics_due = epoch == 1 or epoch % args.reconstruction_val_every == 0 or epoch == args.epochs
+            if metrics_due or args.validation_bce_every_epoch:
+                occupancy = _evaluate(val_loader, autoencoder, model, alpha_bars,
+                                      device, args, threshold=0.5, split="val",
+                                      conditioner=conditioner, loss_only=not metrics_due)
+                val.update({key: value for key, value in occupancy.items() if key.startswith("validation_")})
+                val["validation_total_loss"] = val["noise_mse"] + args.bce_weight * val["validation_generated_bce"]
+                if metrics_due:
+                    full = occupancy
+            if full is not None:
                 current = (full["missing_cell_additions"]["iou_0p2m"]
                            if args.configuration_id is not None else
                            full["full_scene"]["completed"]["iou"])
@@ -838,16 +865,24 @@ def main() -> None:
             if improved:
                 _atomic_save(args.output_root / "best_iou.ckpt", payload)
             validation = f"val mse={val['noise_mse']:.5f}"
-            if full is not None:
-                val_bce = full["validation_generated_bce"]
-                val_loss = val["noise_mse"] + args.bce_weight * val_bce
-                validation = f"val loss={val_loss:.5f} mse={val['noise_mse']:.5f} bce={val_bce:.5f}"
+            if "validation_generated_bce" in val:
+                validation = (f"val loss={val['validation_total_loss']:.5f} mse={val['noise_mse']:.5f} "
+                              f"bce={val['validation_generated_bce']:.5f}")
             text = (f"Epoch {epoch:03d} | train loss={train['total_loss']:.5f} "
                     f"mse={train['noise_mse']:.5f} bce={train['generated_bce']:.5f} | "
                     f"{validation} | lr={train_lr:.2e} | {record['epoch_seconds']:.1f}s")
             if lr_halved:
                 text += f" next_lr={optimizer.param_groups[0]['lr']:.2e}"
             print(text, flush=True)
+            if "validation_generated_bce" in val:
+                parts = []
+                for label in ("occupied", "empty"):
+                    loss = val[f"validation_{label}_bce"]
+                    count = val[f"validation_{label}_voxels"]
+                    if loss is not None:
+                        parts.append(f"{label}={loss:.5f} ({count:,} voxels)")
+                print(f"  Validation BCE on {val['validation_frames']:,} frames | "
+                      + " | ".join(parts), flush=True)
             if full is not None:
                 scene = full["full_scene"]
                 missing = full["missing_cell_additions"]

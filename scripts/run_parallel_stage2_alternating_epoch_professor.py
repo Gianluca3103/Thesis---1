@@ -6,6 +6,7 @@ import argparse
 from contextlib import ExitStack
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -237,6 +238,8 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
     if args.radar_from_scratch:
         patience = 15
         training["lr_halving_patience"] = 5
+        if args.radar_bce_weight is not None:
+            training["bce_weight"] = args.radar_bce_weight
     radar_args = shared + cli_options({
         "vod_root": args.vod, "support_cache_root": cache / "radar_support6vox_1p6m",
         "radar_cache_root": cache / "radar_filtered_cache6vox_1p6m",
@@ -292,7 +295,7 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
                    *radar_args, *cli_options(training), *resume,
                    "--output-root", str(radar_out), "--epochs", str(args.radar_epochs),
                    "--workers", str(args.workers), "--prefetch-factor", "2",
-                   "--activation-checkpoint"]
+                   "--activation-checkpoint", "--validation-bce-every-epoch"]
         print(f"{'Resuming the fresh radar run' if resume else 'Training radar SpConv from scratch'}: {radar_out}",
               flush=True)
         run_logged(command, repo, env, radar_out / "train.log", append=True)
@@ -363,9 +366,15 @@ def main() -> None:
                         help="Train a fresh radar SpConv denoiser with the frozen conditioning assets")
     parser.add_argument("--radar-epochs", type=int, default=100,
                         help="Maximum number of epochs when training radar from scratch")
+    parser.add_argument("--radar-bce-weight", type=float,
+                        help="Override the occupancy BCE coefficient for a fresh radar run")
     args = parser.parse_args()
     if args.radar_from_scratch and (args.tune_radar or args.radar_epochs < 1):
         parser.error("Fresh radar training requires a positive epoch limit and a fixed batch size")
+    if args.radar_bce_weight is not None and (not args.radar_from_scratch or
+                                             not math.isfinite(args.radar_bce_weight) or
+                                             args.radar_bce_weight < 0):
+        parser.error("--radar-bce-weight requires a fresh radar run and a finite nonnegative weight")
     data = args.data or args.base / "sensor_fusion_outputs/sensor_fusion_outputs"
     source = args.run or data / "stage2_parallel_ground_voxel_radar_6vox_1p6m_radar_plus50"
     if not (source / "parallel_completion.json").is_file():
@@ -375,7 +384,10 @@ def main() -> None:
     import fcntl
 
     standard_out = source / "alternating_epoch_grad32"
-    out = args.out or (source / "radar_scratch_grad32" if args.radar_from_scratch else
+    scratch_name = "radar_scratch_grad32"
+    if args.radar_bce_weight not in (None, 1.0):
+        scratch_name += f"_bce{args.radar_bce_weight:g}"
+    out = args.out or (source / scratch_name if args.radar_from_scratch else
                        source / "alternating_epoch_grad32_tuned" if args.tune_radar else standard_out)
     out.mkdir(parents=True, exist_ok=True)
     use_shared_lock = args.tune_radar or args.radar_from_scratch
