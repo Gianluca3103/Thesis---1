@@ -240,6 +240,8 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
         training["lr_halving_patience"] = 5
         if args.radar_bce_weight is not None:
             training["bce_weight"] = args.radar_bce_weight
+        if args.radar_prediction_type != "epsilon":
+            training["prediction_type"] = args.radar_prediction_type
     radar_args = shared + cli_options({
         "vod_root": args.vod, "support_cache_root": cache / "radar_support6vox_1p6m",
         "radar_cache_root": cache / "radar_filtered_cache6vox_1p6m",
@@ -370,6 +372,8 @@ def main() -> None:
                         help="Maximum number of epochs when training radar from scratch")
     parser.add_argument("--radar-bce-weight", type=float,
                         help="Override the occupancy BCE coefficient for a fresh radar run")
+    parser.add_argument("--radar-prediction-type", choices=("epsilon", "x0"), default="epsilon",
+                        help="Predict noise or the normalized clean latent in a fresh radar run")
     parser.add_argument("--radar-microbatch-size", type=int,
                         help="Limit frames per training forward and backward while keeping the effective batch size")
     args = parser.parse_args()
@@ -381,6 +385,8 @@ def main() -> None:
         parser.error("--radar-bce-weight requires a fresh radar run and a finite nonnegative weight")
     if args.radar_microbatch_size is not None and (not args.radar_from_scratch or args.radar_microbatch_size < 1):
         parser.error("--radar-microbatch-size requires radar training and a positive frame limit")
+    if args.radar_prediction_type != "epsilon" and not args.radar_from_scratch:
+        parser.error("--radar-prediction-type x0 requires --radar-from-scratch")
     data = args.data or args.base / "sensor_fusion_outputs/sensor_fusion_outputs"
     source = args.run or data / "stage2_parallel_ground_voxel_radar_6vox_1p6m_radar_plus50"
     if not (source / "parallel_completion.json").is_file():
@@ -393,6 +399,8 @@ def main() -> None:
     scratch_name = "radar_scratch_grad32"
     if args.radar_bce_weight not in (None, 1.0):
         scratch_name += f"_bce{args.radar_bce_weight:g}"
+    if args.radar_prediction_type != "epsilon":
+        scratch_name += f"_{args.radar_prediction_type}"
     out = args.out or (source / scratch_name if args.radar_from_scratch else
                        source / "alternating_epoch_grad32_tuned" if args.tune_radar else standard_out)
     out.mkdir(parents=True, exist_ok=True)

@@ -1,13 +1,14 @@
 """CPU checks for target-free Stage II sites and calibrated selection."""
 
 import unittest
+from unittest.mock import patch
 
 import torch
 
 from models.radar_lidar_stage2.minkowski_completion import (
     gather_codes, gather_logits, radar_anchor_features, radar_parent_sites,
     voxelize_bxyz)
-from scripts.train_stage2_minkowski_completion import _prepare, _sample, _select_threshold
+from scripts.train_stage2_minkowski_completion import _losses, _prepare, _sample, _select_threshold
 
 
 class MinkowskiCompletionSitesTest(unittest.TestCase):
@@ -118,6 +119,55 @@ class MinkowskiCompletionSitesTest(unittest.TestCase):
         self.assertTrue(torch.allclose(results[0][0], results[1][0]))
         self.assertTrue(torch.allclose(results[0][1], results[1][1]))
         self.assertGreater(results[1][2], results[0][2])
+
+    def test_x0_rollout_uses_clean_prediction_and_recovers_noise(self):
+        class CleanDenoiser(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.tensor(0.1))
+                self.inputs = []
+
+            def forward(self, parents, noisy, faulty, radar, present, timestep):
+                self.inputs.append((noisy.detach().clone(), int(timestep[0]), torch.is_grad_enabled()))
+                return 0.25 + self.weight * noisy
+
+        model = CleanDenoiser()
+        parents = torch.tensor([[0, 0, 0, 0], [0, 2, 0, 0]])
+        faulty = torch.zeros((2, 3))
+        present = torch.zeros(2, dtype=torch.bool)
+        radar = torch.zeros((2, 4))
+        alpha = torch.linspace(0.999, 0.001, 1000)
+        decoded = _sample(model, parents, faulty, present, radar, alpha,
+                          ["00001"], steps=4, seed=3103, gradient_steps=2,
+                          prediction_type="x0")
+        self.assertEqual([grad_enabled for _, _, grad_enabled in model.inputs],
+                         [False, False, True, True])
+        for (noisy, timestep, _), (next_noisy, next_step, _) in zip(model.inputs, model.inputs[1:]):
+            clean = (0.25 + model.weight.detach() * noisy).clamp(-2, 2)
+            recovered_noise = (noisy - alpha[timestep].sqrt() * clean) / (1 - alpha[timestep]).sqrt()
+            expected = alpha[next_step].sqrt() * clean + (1 - alpha[next_step]).sqrt() * recovered_noise
+            torch.testing.assert_close(next_noisy, expected)
+        torch.testing.assert_close(decoded.detach(), 0.25 + model.weight.detach() * model.inputs[-1][0])
+        decoded.square().mean().backward()
+        self.assertGreater(float(model.weight.grad.abs()), 0)
+
+    def test_x0_mse_supervises_the_normalized_clean_latent(self):
+        sites = torch.tensor([[0, 0, 0, 0]])
+        target = torch.tensor([[2.0, -4.0]])
+        present = torch.ones(1, dtype=torch.bool)
+        prepared = (sites, sites, target, present, torch.zeros_like(target), present,
+                    torch.zeros((1, 4)), present, ~present)
+        model = lambda *inputs: target / 4
+        args = {"latent_scale": 4.0, "rollout_steps": 4, "gradient_steps": 0,
+                "seed": 3103, "generated_bce": False, "deterministic_noise": True}
+        with patch("scripts.train_stage2_minkowski_completion._prepare", return_value=prepared):
+            x0_mse, _, _ = _losses([{"frame_id": "00001"}], None, model,
+                                   torch.linspace(0.999, 0.001, 1000), torch.device("cpu"),
+                                   **args, prediction_type="x0")
+            epsilon_mse, _, _ = _losses([{"frame_id": "00001"}], None, model,
+                                        torch.linspace(0.999, 0.001, 1000), torch.device("cpu"), **args)
+        self.assertEqual(float(x0_mse), 0.0)
+        self.assertGreater(float(epsilon_mse), 0.0)
 
     def test_inference_condition_does_not_read_clean_lidar(self):
         class FakeEncoder:

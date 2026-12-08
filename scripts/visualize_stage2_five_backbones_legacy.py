@@ -236,7 +236,8 @@ def main() -> None:
                 x0 = _sample(model, parents, faulty / training["latent_scale"],
                              present, radar, alpha_bars, [frame_id],
                              steps=training["validation_steps"],
-                             seed=training["seed"], gradient_steps=0)
+                              seed=training["seed"], gradient_steps=0,
+                              prediction_type=training.get("prediction_type", "epsilon"))
                 decoded = decode_codes(autoencoder, parents,
                                        x0 * training["latent_scale"])
                 probabilities = gather_logits(decoded.coordinates,

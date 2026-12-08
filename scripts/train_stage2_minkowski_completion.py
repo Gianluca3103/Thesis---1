@@ -172,8 +172,10 @@ def _prepare(rows: list[dict], autoencoder, device: torch.device,
 
 def _sample(model, parents, faulty, present, radar, alpha_bars,
             frame_ids, *, steps: int, seed: int, gradient_steps: int,
-            activation_checkpoint: bool = False):
+            activation_checkpoint: bool = False, prediction_type: str = "epsilon"):
     """Full-noise DDIM; only final gradient_steps retain an autograd graph."""
+    if prediction_type not in ("epsilon", "x0"):
+        raise ValueError(f"Unknown Stage II prediction type: {prediction_type}")
     schedule = torch.linspace(999, 0, steps, device=parents.device).round().long()
     if not bool((schedule[:-1] > schedule[1:]).all()):
         raise ValueError("Sampling steps must be distinct")
@@ -192,13 +194,17 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
         with torch.set_grad_enabled(retain_grad):
             inputs = (parents, xt, faulty, radar, present,
                       step.expand(len(frame_ids)))
-            epsilon = (checkpoint(model, *inputs, use_reentrant=False)
-                       if retain_grad and activation_checkpoint else model(*inputs))
+            prediction = (checkpoint(model, *inputs, use_reentrant=False)
+                          if retain_grad and activation_checkpoint else model(*inputs))
             alpha = alpha_bars[step]
-            x0 = ((xt - (1 - alpha).sqrt() * epsilon) /
-                  alpha.sqrt()).clamp(-2, 2)
+            if prediction_type == "x0":
+                x0 = prediction.clamp(-2, 2)
+            else:
+                x0 = ((xt - (1 - alpha).sqrt() * prediction) / alpha.sqrt()).clamp(-2, 2)
             if index + 1 == steps:
                 return x0
+            epsilon = ((xt - alpha.sqrt() * x0) / (1 - alpha).sqrt()
+                       if prediction_type == "x0" else prediction)
             next_alpha = alpha_bars[schedule[index + 1]]
             xt = next_alpha.sqrt() * x0 + (1 - next_alpha).sqrt() * epsilon
     raise AssertionError("Empty sampling schedule")
@@ -207,8 +213,8 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
 def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             rollout_steps, gradient_steps, seed, generated_bce,
             deterministic_noise: bool, conditioner=None,
-             diagnostics: bool = False, activation_checkpoint: bool = False,
-             batch_counts: tuple[int, int] | None = None):
+            diagnostics: bool = False, activation_checkpoint: bool = False,
+            batch_counts: tuple[int, int] | None = None, prediction_type: str = "epsilon"):
     prepared = _prepare(rows, autoencoder, device, training_target=True,
                         conditioner=conditioner)
     if prepared is None:
@@ -228,14 +234,16 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
     alpha = alpha_bars[batch_time[parents[:, 0].long()], None]
     epsilon = torch.randn(target.shape, device=device, dtype=target.dtype,
                           generator=generator)
-    xt = alpha.sqrt() * (target / latent_scale) + (1 - alpha).sqrt() * epsilon
+    clean_latent = target / latent_scale
+    xt = alpha.sqrt() * clean_latent + (1 - alpha).sqrt() * epsilon
     inputs = (parents, xt, faulty / latent_scale, radar,
               faulty_present, batch_time)
     predicted = (checkpoint(model, *inputs, use_reentrant=False)
                  if activation_checkpoint and torch.is_grad_enabled()
                  else model(*inputs))
     reduction = "sum" if batch_counts is not None else "mean"
-    mse = F.mse_loss(predicted, epsilon, reduction=reduction)
+    expected = clean_latent if prediction_type == "x0" else epsilon
+    mse = F.mse_loss(predicted, expected, reduction=reduction)
     if batch_counts is not None:
         mse = mse / (batch_counts[0] * predicted.shape[1])
     bce = mse.new_zeros(())
@@ -244,7 +252,8 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                      radar, alpha_bars, [row["frame_id"] for row in rows],
                      steps=rollout_steps, seed=seed,
                      gradient_steps=gradient_steps,
-                     activation_checkpoint=activation_checkpoint)
+                     activation_checkpoint=activation_checkpoint,
+                     prediction_type=prediction_type)
         decoded = decode_codes(autoencoder, parents, x0 * latent_scale)
         gate_logits = gather_logits(decoded.coordinates, decoded.logits, fine)
         allowed = ~observed_at_gate
@@ -255,7 +264,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                 bce = bce / max(batch_counts[1], 1)
     detail = None
     if diagnostics:
-        site_error = (predicted.detach() - epsilon).square().mean(1)
+        site_error = (predicted.detach() - expected).square().mean(1)
         site_time = batch_time[parents[:, 0].long()]
         bins = torch.div(site_time, 200, rounding_mode="floor").clamp(max=4)
         detail = {"timestep_error": torch.bincount(
@@ -362,6 +371,8 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     description = f"Stage II {args.architecture} {label}"
     if batch_total is None:
         description += f" {epoch:03d}"
+    prediction_type = getattr(args, "prediction_type", "epsilon")
+    mse_prefix = "x0" if prediction_type == "x0" else "noise"
     loss_options = dict(
         latent_scale=args.latent_scale, rollout_steps=args.rollout_steps,
         gradient_steps=args.gradient_steps if optimizer is not None else 0,
@@ -370,6 +381,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         deterministic_noise=optimizer is None or args.configuration_id is not None,
         conditioner=conditioner, diagnostics=optimizer is None,
         activation_checkpoint=optimizer is not None and args.activation_checkpoint,
+        prediction_type=prediction_type,
     )
     for batch_index, rows in enumerate(tqdm(
             loader, desc=description,
@@ -421,19 +433,19 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
             timed_batches += 1
     if frames == 0:
         raise RuntimeError(f"No radar-gated partial-loss frames in {label}")
-    result = {"frames": frames, "noise_mse": mse_total / max(frames, 1),
+    result = {"frames": frames, f"{mse_prefix}_mse": mse_total / max(frames, 1),
             "generated_bce": bce_total / max(frames, 1),
             "total_loss": total / max(frames, 1)}
     if optimizer is None:
-        result["noise_by_timestep"] = [
+        result[f"{mse_prefix}_by_timestep"] = [
             error / max(sites, 1) for error, sites in
             zip(detail_total["timestep_error"], detail_total["timestep_sites"])]
-        result["noise_occupied_mse"] = (detail_total["occupied_error"] /
-                                        max(detail_total["occupied_sites"], 1))
-        result["noise_empty_mse"] = (detail_total["empty_error"] /
-                                     max(detail_total["empty_sites"], 1))
-        result["noise_by_fault"] = {key: value[0] / max(value[1], 1)
-                                    for key, value in detail_total["by_fault"].items()}
+        result[f"{mse_prefix}_occupied_mse"] = (detail_total["occupied_error"] /
+                                               max(detail_total["occupied_sites"], 1))
+        result[f"{mse_prefix}_empty_mse"] = (detail_total["empty_error"] /
+                                            max(detail_total["empty_sites"], 1))
+        result[f"{mse_prefix}_by_fault"] = {key: value[0] / max(value[1], 1)
+                                            for key, value in detail_total["by_fault"].items()}
     if timing_active and timed_batches:
         result["timing"] = {
             "first_batch_data_wait_seconds": first_wait,
@@ -513,7 +525,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                 x0 = _sample(model, parents, faulty / args.latent_scale, present,
                              radar, alpha_bars, [row["frame_id"] for row in rows],
                              steps=args.validation_steps, seed=args.seed,
-                             gradient_steps=0)
+                             gradient_steps=0,
+                             prediction_type=getattr(args, "prediction_type", "epsilon"))
                 if compute_chamfer:
                     torch.cuda.synchronize(device)
                     sample_seconds += time.perf_counter() - phase_start
@@ -750,6 +763,8 @@ def main() -> None:
     parser.add_argument("--bce-weight", type=float, default=1.0)
     parser.add_argument("--latent-scale", type=float, default=4.0)
     parser.add_argument("--rollout-steps", type=int, default=64)
+    parser.add_argument("--prediction-type", choices=("epsilon", "x0"), default="epsilon",
+                        help="Predict additive noise or the normalized clean latent directly")
     parser.add_argument("--gradient-steps", type=int, default=4)
     parser.add_argument("--activation-checkpoint", action="store_true",
                         help="Recompute denoiser activations during backward to reduce GPU memory; does not change model or loss")
@@ -762,6 +777,8 @@ def main() -> None:
     parser.add_argument("--val-limit", type=int)
     parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
+    mse_key = "x0_mse" if args.prediction_type == "x0" else "noise_mse"
+    mse_label = "x0_mse" if args.prediction_type == "x0" else "mse"
     if args.train_microbatch_size is not None and args.train_microbatch_size < 1:
         parser.error("--train-microbatch-size must be positive")
     if (args.batch_size < 1 or args.workers < 0 or args.prefetch_factor < 1 or args.epochs < 1 or
@@ -788,8 +805,9 @@ def main() -> None:
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
     if args.configuration_id is not None and (
-            args.faulty_lidar_encoder == "minkowski" or args.bce_weight != 0):
-        parser.error("Architecture matrix requires a structural LiDAR encoder and pure MSE")
+            args.faulty_lidar_encoder == "minkowski" or args.bce_weight != 0
+            or args.prediction_type != "epsilon"):
+        parser.error("Architecture matrix requires a structural LiDAR encoder and pure noise MSE")
     device = torch.device("cuda")
     torch.manual_seed(args.seed)
     torch.cuda.manual_seed_all(args.seed)
@@ -851,6 +869,8 @@ def main() -> None:
     # Preserve compatibility with already-running fixed-LR checkpoints.
     if args.lr_halving_patience:
         identity["training"]["lr_halving_patience"] = args.lr_halving_patience
+    if args.prediction_type != "epsilon":
+        identity["training"]["prediction_type"] = args.prediction_type
     args.output_root.mkdir(parents=True, exist_ok=True)
     first, best = 1, -1.0
     checkpoint = args.checkpoint if args.phase == "evaluate" else args.resume
@@ -884,7 +904,8 @@ def main() -> None:
                                               batch_size=args.batch_size)
         print(f"Stage II {args.architecture}: {sum(p.numel() for p in model.parameters()):,} "
               f"trainable parameters; {n_train} train / {n_val} val frames; "
-              "frozen audited LiDAR decoder; radar width 768", flush=True)
+              f"frozen audited LiDAR decoder; radar width 768; "
+              f"prediction target {args.prediction_type}", flush=True)
         for epoch in range(first, args.epochs + 1):
             if early_stop["stopped"]:
                 print(message(early_stop), flush=True)
@@ -898,7 +919,7 @@ def main() -> None:
             val = _epoch(val_loader, autoencoder, model, None,
                          alpha_bars, device, args, epoch, label="val",
                          conditioner=conditioner)
-            early_stop = advance(early_stop, val["noise_mse"], epoch)
+            early_stop = advance(early_stop, val[mse_key], epoch)
             lr_halved = halve_lr_on_plateau(
                 optimizer, early_stop, args.lr_halving_patience)
             full = None
@@ -908,7 +929,7 @@ def main() -> None:
                                       device, args, threshold=0.5, split="val",
                                       conditioner=conditioner, loss_only=not metrics_due)
                 val.update({key: value for key, value in occupancy.items() if key.startswith("validation_")})
-                val["validation_total_loss"] = val["noise_mse"] + args.bce_weight * val["validation_generated_bce"]
+                val["validation_total_loss"] = val[mse_key] + args.bce_weight * val["validation_generated_bce"]
                 if metrics_due:
                     full = occupancy
             if full is not None:
@@ -939,12 +960,12 @@ def main() -> None:
             _atomic_save(args.output_root / "last.ckpt", payload)
             if improved:
                 _atomic_save(args.output_root / "best_iou.ckpt", payload)
-            validation = f"val mse={val['noise_mse']:.5f}"
+            validation = f"val {mse_label}={val[mse_key]:.5f}"
             if "validation_generated_bce" in val:
-                validation = (f"val loss={val['validation_total_loss']:.5f} mse={val['noise_mse']:.5f} "
+                validation = (f"val loss={val['validation_total_loss']:.5f} {mse_label}={val[mse_key]:.5f} "
                               f"bce={val['validation_generated_bce']:.5f}")
             text = (f"Epoch {epoch:03d} | train loss={train['total_loss']:.5f} "
-                    f"mse={train['noise_mse']:.5f} bce={train['generated_bce']:.5f} | "
+                    f"{mse_label}={train[mse_key]:.5f} bce={train['generated_bce']:.5f} | "
                     f"{validation} | lr={train_lr:.2e} | {record['epoch_seconds']:.1f}s")
             if lr_halved:
                 text += f" next_lr={optimizer.param_groups[0]['lr']:.2e}"
@@ -995,6 +1016,7 @@ def main() -> None:
                "checkpoint_epoch": int(torch.load(
                    checkpoint, map_location="cpu", weights_only=False)["epoch"]),
                "checkpoint_sha256": sha256(checkpoint),
+               "prediction_type": args.prediction_type,
                "primary_threshold": selected,
                "checkpoint_selection_metric": (
                    "validation_missing_cell_iou_0p2m_at_0p5"

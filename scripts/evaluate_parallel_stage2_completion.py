@@ -58,16 +58,17 @@ class ParallelFrames(Dataset):
 
 @torch.no_grad()
 def radar_added_xyz(rows, decoder, model, conditioner, schedule, device, *,
-                    scale, steps, seed, threshold) -> list[np.ndarray]:
+                    scale, steps, seed, threshold, prediction_type="epsilon") -> list[np.ndarray]:
     """Run the saved radar branch with its original gate and decoder."""
     return [xyz for xyz, _ in radar_scored_xyz(
         rows, decoder, model, conditioner, schedule, device,
-        scale=scale, steps=steps, seed=seed, threshold=threshold)]
+        scale=scale, steps=steps, seed=seed, threshold=threshold,
+        prediction_type=prediction_type)]
 
 
 @torch.no_grad()
 def radar_scored_xyz(rows, decoder, model, conditioner, schedule, device, *,
-                     scale, steps, seed, threshold):
+                     scale, steps, seed, threshold, prediction_type="epsilon"):
     prepared = _prepare(rows, decoder, device, training_target=False, conditioner=conditioner)
     if prepared is None:
         return [(np.empty((0, 3), dtype=np.float32), np.empty(0, dtype=np.float32))
@@ -75,7 +76,7 @@ def radar_scored_xyz(rows, decoder, model, conditioner, schedule, device, *,
     fine, parents, _, _, lidar, present, radar, _, observed = prepared
     correction = _sample(model, parents, lidar / scale, present, radar, schedule,
                          [row["frame_id"] for row in rows], steps=steps,
-                         seed=seed, gradient_steps=0)
+                          seed=seed, gradient_steps=0, prediction_type=prediction_type)
     decoded = decode_codes(decoder, parents, correction * scale)
     logits = gather_logits(decoded.coordinates, decoded.logits, fine)
     if not bool(torch.isfinite(logits).all()):
@@ -360,6 +361,8 @@ def main() -> None:
         "threshold": args.radar_threshold, "scale": radar_train["latent_scale"],
         "steps": radar_train["validation_steps"] if args.radar_steps is None else args.radar_steps,
         "seed": radar_train["seed"]}
+    if radar_train.get("prediction_type", "epsilon") != "epsilon":
+        radar_settings["prediction_type"] = radar_train["prediction_type"]
     if (not 0 <= ground_settings["threshold"] <= 1 or
             not 0 <= radar_settings["threshold"] <= 1.001 or
             not 2 <= ground_settings["steps"] <= 1000 or
