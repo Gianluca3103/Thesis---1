@@ -1,0 +1,238 @@
+"""Compare trained radar Stage II checkpoints on the same validation gate."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+from tqdm import tqdm
+
+from models.lidar_minkowski_ae import SparseVoxelAutoencoder
+from models.radar_lidar_stage1.sparse import encode_keys
+from models.radar_lidar_stage2.benchmark_backbones import build_backbone
+from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
+from models.radar_lidar_stage2.minkowski_completion import voxelize_bxyz
+from models.radar_lidar_stage2.parallel_threshold_sweep import BranchSweep
+from models.radar_lidar_stage2.sparse_geometry import GRID
+from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
+from models.radar_lidar_stage2.stage2_io import sha256
+from scripts.evaluate_parallel_stage2_completion import _verify_manifest, radar_scored_xyz
+from scripts.train_ground_lidar_completion import _occupancy
+from scripts.train_stage2_minkowski_completion import REVISION, _build_loader
+
+
+RUNS = {
+    "Original epsilon": "radar_stage2/voxel_voxel",
+    "Epsilon, BCE 1": "radar_scratch_grad32/radar",
+    "Epsilon, BCE 2": "radar_scratch_grad32_bce2/radar",
+    "Direct x0, BCE 2": "radar_scratch_grad32_bce2_x0/radar",
+    "8-step epsilon, MSE 0.2 / BCE 1": "radar_scratch_steps8_grad8_mse0.2/radar",
+}
+REFERENCE_THRESHOLD = 0.503
+
+
+def eligible_target(row: dict) -> torch.Tensor:
+    """Return unobserved, occupied fine gate cells in single-frame BZYX order."""
+    gate = row["fine_zyx"].long()
+    gate = torch.cat((gate.new_zeros((len(gate), 1)), gate), dim=1)
+    occupied = {}
+    for key in ("full_clean_xyz", "faulty_xyz"):
+        points = torch.as_tensor(row[key], dtype=torch.float32)
+        coords = voxelize_bxyz(points, torch.zeros(len(points), dtype=torch.long))
+        occupied[key] = encode_keys(coords[:, [0, 3, 2, 1]].long(), GRID.shape_zyx)
+    keys = encode_keys(gate, GRID.shape_zyx)
+    return gate[torch.isin(keys, occupied["full_clean_xyz"]) &
+                ~torch.isin(keys, occupied["faulty_xyz"])]
+
+
+def collect_scores(name, loader, model, decoder, conditioner, schedule, device, training, targets):
+    options = dict(steps=training["validation_steps"], scale=training["latent_scale"],
+                   seed=training["seed"], prediction_type=training.get("prediction_type", "epsilon"))
+    sweep = BranchSweep(REFERENCE_THRESHOLD, {})
+    for rows in tqdm(loader, desc=f"Generate validation scores | {name}", unit="batch"):
+        predictions = radar_scored_xyz(rows, decoder, model, conditioner, schedule, device,
+                                       threshold=sweep.thresholds[0], **options)
+        for row, (xyz, scores) in zip(rows, predictions, strict=True):
+            frame_id = row["frame_id"]
+            if frame_id not in targets:
+                targets[frame_id] = eligible_target(row)
+            sweep.add(_occupancy(xyz), scores, targets[frame_id])
+    return sweep
+
+
+def score_thresholds(sweep: BranchSweep, name: str, floors: dict | None) -> tuple[dict, dict]:
+    if floors is None:
+        reference = sweep.score(REFERENCE_THRESHOLD, name)
+        if not reference["predicted"]:
+            raise ValueError("The reference checkpoint produced no predictions at threshold 0.503")
+        floors = {field: reference[field] for field in ("precision", "precision_0p2m")}
+    sweep.reference = floors
+    comparison = sweep.select(name)
+    best = max(comparison["exact_sweep"],
+               key=lambda row: row["exact_tp"] /
+               max(row["predicted"] + row["eligible_target"] - row["exact_tp"], 1))
+    comparison["at_0p5"] = sweep.score(0.5, name)
+    comparison["best_exact_iou"] = sweep.score(best["threshold"], name)
+    return comparison, floors
+
+
+def markdown(report: dict) -> str:
+    lines = [f'# Radar threshold comparison ({report["frames"]:,} validation frames)', "",
+             "Metrics cover unobserved cells inside the radar gate. "
+             "Sweep: 0.01 to 1.00 in 0.01 increments, plus the original 0.503 threshold."]
+    floors = report.get("precision_floors")
+    if floors is not None:
+        lines += ["", f'Shared precision floors from the original radar checkpoint at '
+                  f'{REFERENCE_THRESHOLD:g} are **{floors["precision"]:.2%} exact** and '
+                  f'**{floors["precision_0p2m"]:.2%} within 0.2 m**.']
+    lines += ["", "| Model | Epoch | Steps | Threshold policy | Threshold | Exact P / R | "
+              "Exact IoU | 0.2 m P / R | 0.2 m IoU | Exact FP |",
+              "|---|---:|---:|---|---:|---:|---:|---:|---:|---:|"]
+    for name in RUNS:
+        run = report["models"].get(name, {})
+        if "comparison" not in run:
+            status = run.get("status", "Pending")
+            lines.append(f"| {name} | — | — | {status} | — | — | — | — | — | — |")
+            continue
+        policies = [("Fixed 0.50", "at_0p5"), ("Best exact IoU", "best_exact_iou"),
+                    ("Matched precision", "selected")]
+        if name == next(iter(RUNS)):
+            policies.insert(1, ("Original threshold", "baseline_replay"))
+        for policy, key in policies:
+            score = run["comparison"][key]
+            prefix = f'| {name} | {run["epoch"]} | {run["steps"]} | {policy}'
+            if score is None:
+                lines.append(prefix + " · no threshold met both floors | — | — | — | — | — | — |")
+                continue
+            lines.append(prefix + f' | {score["threshold"]:g} | '
+                         f'{score["precision"]:.2%} / {score["recall"]:.2%} | {score["iou"]:.2%} | '
+                         f'{score["precision_0p2m"]:.2%} / {score["recall_0p2m"]:.2%} | '
+                         f'{score["iou_0p2m"]:.2%} | {score["false_positive"]:,} |')
+    return "\n".join(lines) + "\n"
+
+
+def write_report(folder: Path, report: dict) -> None:
+    for name, content in (("threshold_comparison.json", json.dumps(report, indent=2) + "\n"),
+                          ("threshold_comparison.md", markdown(report))):
+        path = folder / name
+        temporary = path.with_suffix(path.suffix + ".tmp")
+        temporary.write_text(content, encoding="utf-8")
+        temporary.replace(path)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", type=Path, required=True)
+    parser.add_argument("--run", type=Path)
+    parser.add_argument("--lidar-decoder", type=Path)
+    parser.add_argument("--output-root", type=Path)
+    parser.add_argument("--workers", type=int, default=24)
+    parser.add_argument("--batch-size", type=int, default=32)
+    args = parser.parse_args()
+    if args.batch_size < 1 or args.workers < 0:
+        parser.error("Batch size must be positive and workers nonnegative")
+    if not torch.cuda.is_available():
+        parser.error("CUDA is required for radar evaluation")
+
+    data = args.base / "sensor_fusion_outputs/sensor_fusion_outputs"
+    source = args.run or data / "stage2_parallel_ground_voxel_radar_6vox_1p6m_radar_plus50"
+    output = args.output_root or source / "radar_five_model_thresholds"
+    cache = data / "e2e_pointnetpp1024_lpcr_stage2_partial_only_20261124"
+    paths = SimpleNamespace(
+        vod_root=Path("/mnt/3D10B36523559581/View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC"),
+        data_cache_root=cache / "fixed_frames", faulty_root=cache / "partial_loss_faults",
+        support_cache_root=cache / "radar_support6vox_1p6m", fault_region_root=cache / "fault_regions",
+        radar_cache_root=cache / "radar_filtered_cache6vox_1p6m", radar_encoder="voxel",
+        min_distinct_radar_voxels=6, workers=args.workers, prefetch_factor=2, seed=3103)
+    decoder_rel = "minkowski_lidar_ae_stage2grid_20261125/model/best.ckpt"
+    decoder_paths = [args.lidar_decoder] if args.lidar_decoder else [
+        args.base / "sensor_fusion_outputs" / decoder_rel, data / decoder_rel]
+    radar_checkpoint = source / "radar_assets/best_encoder.ckpt"
+    faulty_checkpoint = source / "radar_stage2/faulty_lidar_voxel/best.ckpt"
+    device = torch.device("cuda")
+    schedule = cosine_alpha_bars(device=device)
+    ae_model = conditioner = loader = None
+    targets = {}
+    floors = None
+    output.mkdir(parents=True, exist_ok=True)
+    previous_path = output / "threshold_comparison.json"
+    previous = json.loads(previous_path.read_text(encoding="utf-8")) if previous_path.is_file() else {}
+    report = {"frames": 0, "models": dict(previous.get("models", {}))}
+    for index, (name, relative) in enumerate(RUNS.items()):
+        checkpoint = source / relative / "best_iou.ckpt"
+        if not checkpoint.is_file():
+            if index == 0:
+                parser.error(f"Missing original checkpoint needed for matched precision: {checkpoint}")
+            report["models"][name] = {"status": "Checkpoint missing", "checkpoint": str(checkpoint)}
+            write_report(output, report)
+            print(f"Skipping {name}, checkpoint missing: {checkpoint}", flush=True)
+            continue
+        saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        identity = saved["identity"]
+        if (identity["revision"] != REVISION or identity["grid"] != asdict(GRID) or
+                identity["architecture"] != "spconv_unet" or
+                identity["radar_encoder"] != "voxel" or identity["faulty_lidar_encoder"] != "voxel" or
+                identity.get("min_distinct_radar_voxels") != 6):
+            parser.error(f"Unexpected radar experiment configuration in {checkpoint}")
+        _verify_manifest(identity, paths, "val")
+        frozen_hashes = (identity["lidar_checkpoint_sha256"], identity["radar_checkpoint_sha256"],
+                         identity["faulty_lidar_checkpoint_sha256"])
+        if index == 0:
+            reference_hashes = frozen_hashes
+            loader, report["frames"] = _build_loader(paths, "val", limit=None, batch_size=args.batch_size)
+        if frozen_hashes != reference_hashes:
+            parser.error(f"Frozen assets in {checkpoint} differ from the original checkpoint")
+        digest = sha256(checkpoint)
+        prior = previous.get("models", {}).get(name, {})
+        if (prior.get("checkpoint_sha256") == digest and previous.get("frames") == report["frames"]
+                and (index == 0 or previous.get("precision_floors") == floors)):
+            report["models"][name] = prior
+            floors = previous["precision_floors"]
+            report["precision_floors"] = floors
+            write_report(output, report)
+            print(f"Reusing saved sweep for {name} (epoch {prior['epoch']})", flush=True)
+            continue
+        if index == 0:
+            report["models"].clear()
+        if ae_model is None:
+            decoder_checkpoint = next((path for path in decoder_paths
+                                       if path.is_file() and sha256(path) == reference_hashes[0]), None)
+            if (decoder_checkpoint is None or sha256(radar_checkpoint) != reference_hashes[1]
+                    or sha256(faulty_checkpoint) != reference_hashes[2]):
+                parser.error("Frozen radar, faulty-LiDAR, or decoder checkpoints do not match")
+            ae = torch.load(decoder_checkpoint, map_location="cpu", weights_only=True)
+            if ae["grid"] != asdict(GRID) or ae["model"] != {"width": 32, "levels": 1}:
+                parser.error("Expected the audited stride-2 width-32 Minkowski decoder")
+            ae_model = SparseVoxelAutoencoder(width=32, levels=1).to(device)
+            ae_model.load_state_dict(ae["model_state"])
+            ae_model.eval().requires_grad_(False)
+            conditioner = FrozenConditioning(
+                radar_variant="voxel", lidar_variant="voxel", radar_checkpoint=radar_checkpoint,
+                lidar_checkpoint=faulty_checkpoint, device=device,
+                expected_decoder_sha256=reference_hashes[0],
+                expected_fault_manifests={split: sha256(paths.faulty_root / split / "manifest.json")
+                                          for split in ("train", "val")})
+        model = build_backbone(identity["architecture"], width=identity["backbone_width"]).to(device)
+        model.load_state_dict(saved["model"])
+        model.eval().requires_grad_(False)
+        training = identity["training"]
+        print(f"Scoring {name}, epoch {saved['epoch']} with {training['validation_steps']} steps", flush=True)
+        sweep = collect_scores(name, loader, model, ae_model, conditioner, schedule, device, training, targets)
+        comparison, floors = score_thresholds(sweep, name, floors)
+        report["precision_floors"] = floors
+        report["models"][name] = dict(epoch=saved["epoch"], steps=training["validation_steps"],
+                                     checkpoint=str(checkpoint), checkpoint_sha256=digest,
+                                     comparison=comparison)
+        write_report(output, report)
+        del sweep, model, saved
+
+    print("\n" + markdown(report))
+    print(f"Table: {output / 'threshold_comparison.md'}")
+
+
+if __name__ == "__main__":
+    main()

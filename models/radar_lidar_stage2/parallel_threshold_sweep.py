@@ -21,6 +21,7 @@ class BranchSweep:
         self.exact_tp = np.zeros_like(self.predicted)
         self.target_count = 0
         self.frames: list[tuple[np.ndarray, np.ndarray, torch.Tensor]] = []
+        self._scores: dict[int, dict] = {}
 
     def add(self, cells: torch.Tensor, scores: np.ndarray, target: torch.Tensor) -> None:
         keys = encode_keys(cells, GRID.shape_zyx).numpy().astype(np.int32)
@@ -33,6 +34,7 @@ class BranchSweep:
         self.exact_tp += hits.sum() - np.r_[0, hits.cumsum()][cuts]
         self.target_count += len(target)
         self.frames.append((keys, scores, target))
+        self._scores.clear()
 
     def _exact(self, index: int) -> dict:
         tp, predicted = int(self.exact_tp[index]), int(self.predicted[index])
@@ -52,6 +54,8 @@ class BranchSweep:
             for key, value in occupancy_counts(prediction, reference).items():
                 counts[key] += value
             counts["frames"] += 1
+            counts["empty_prediction_frames"] += int(len(prediction) == 0)
+            counts["empty_target_frames"] += int(len(reference) == 0)
         if counts["predicted"] != self.predicted[index] or counts["exact_tp"] != self.exact_tp[index]:
             raise RuntimeError(f"Exact and tolerant threshold paths disagree for {branch}")
         result = summarize(counts)
@@ -59,12 +63,19 @@ class BranchSweep:
                       false_positive_0p2m=counts["predicted"] - counts["tolerant_tp_0p2m"])
         return result
 
+    def score(self, threshold: float, branch: str) -> dict:
+        index = self.thresholds.index(threshold)
+        total = int(self.predicted[index])
+        # Equal totals on nested sets imply the same predictions in every frame.
+        if total not in self._scores:
+            self._scores[total] = self._tolerant(index, branch)
+        return dict(self._scores[total], threshold=threshold)
+
     def select(self, branch: str) -> dict:
         floor = self.reference["precision"]
         floor_near = self.reference["precision_0p2m"]
         exact = [self._exact(index) for index in range(len(self.thresholds))]
-        baseline = self._tolerant(self.baseline_index, branch)
-        by_prediction_count = {baseline["predicted"]: baseline}
+        baseline = self.score(self.thresholds[self.baseline_index], branch)
         checked = [baseline]
         best = None
         # Predictions are nested as the threshold rises, so recall is greatest
@@ -75,12 +86,7 @@ class BranchSweep:
             if index == self.baseline_index:
                 score = baseline
             else:
-                # Equal totals on nested sets imply the same predictions in
-                # every frame, so the one-to-one matching can be reused.
-                total = row["predicted"]
-                if total not in by_prediction_count:
-                    by_prediction_count[total] = self._tolerant(index, branch)
-                score = dict(by_prediction_count[total], threshold=row["threshold"])
+                score = self.score(row["threshold"], branch)
                 checked.append(score)
             if score["precision_0p2m"] >= floor_near:
                 best = score
