@@ -92,6 +92,12 @@ class PreviousStage1Sparse(nn.Module):
                 return self._encode_and_levels(points, valid, 0.0, 0)
         return self._encode_and_levels(points, valid, 0.0, 0)
 
+    def encode_stride2(self, points: torch.Tensor, valid: torch.Tensor) -> SparseSites:
+        """Encode measured points through the native stride-2 radar level."""
+        fine, _ = self.point(points, valid, defer_diagnostics=True)
+        levels, _ = self.backbone(fine, defer_diagnostics=True, max_levels=2)
+        return levels[1]
+
     def _encode(self, points: torch.Tensor, valid: torch.Tensor,
                 input_mask_rate: float, mask_salt: int) -> SparseSites:
         bottleneck, _ = self._encode_and_levels(points, valid, input_mask_rate, mask_salt)

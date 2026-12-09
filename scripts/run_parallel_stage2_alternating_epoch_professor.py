@@ -18,6 +18,7 @@ import torch
 
 COMMIT = "c383bce3f940afd6f735890015c3b6aabf9fd3be"
 GRADIENT_STEPS = 32
+SHARED_GRID_SPCONV = "spconv_unet_shared_grid"
 
 
 def sha256(path: Path) -> str:
@@ -252,7 +253,7 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
         "radar_cache_root": cache / "radar_filtered_cache6vox_1p6m",
         "radar_feature_root": cache / "radar_features", "min_distinct_radar_voxels": 6,
         "radar_checkpoint": encoder, "lidar_checkpoint": decoder, "faulty_lidar_checkpoint": faulty,
-        "architecture": "spconv_unet", "radar_encoder": "voxel", "faulty_lidar_encoder": "voxel",
+        "architecture": args.radar_architecture, "radar_encoder": "voxel", "faulty_lidar_encoder": "voxel",
         "early_stop_patience": patience,
     })
 
@@ -283,6 +284,8 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
                 "training": training, "workers": args.workers, "prefetch_factor": 2,
                 "activation_checkpoint": True, "epochs": args.radar_epochs,
                 "early_stop_patience": patience}
+        if args.radar_architecture != "spconv_unet":
+            plan["architecture"] = args.radar_architecture
         if args.radar_metrics_only and args.radar_prediction_type == "epsilon":
             plan["metrics_only_validation"] = True
         last = radar_out / "last.ckpt"
@@ -379,6 +382,8 @@ def main() -> None:
                         help="Train a fresh radar SpConv denoiser with the frozen conditioning assets")
     parser.add_argument("--radar-epochs", type=int, default=100,
                         help="Maximum number of epochs when training radar from scratch")
+    parser.add_argument("--radar-architecture", choices=("spconv_unet", SHARED_GRID_SPCONV),
+                        default="spconv_unet", help="Denoiser architecture for a fresh radar run")
     parser.add_argument("--radar-steps", type=int,
                         help="Use this many denoising steps in fresh radar training and scoring")
     parser.add_argument("--radar-mse-weight", type=float,
@@ -394,6 +399,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.radar_from_scratch and (args.tune_radar or args.radar_epochs < 1):
         parser.error("Fresh radar training requires a positive epoch limit and a fixed batch size")
+    if args.radar_architecture != "spconv_unet" and not args.radar_from_scratch:
+        parser.error("Changing the radar architecture requires --radar-from-scratch")
     if args.radar_steps is not None and (not args.radar_from_scratch or not 2 <= args.radar_steps <= 1000):
         parser.error("--radar-steps requires a fresh radar run and a step count from 2 to 1000")
     if args.radar_metrics_only and not args.radar_from_scratch:
@@ -426,6 +433,8 @@ def main() -> None:
         scratch_name += f"_bce{args.radar_bce_weight:g}"
     if args.radar_prediction_type != "epsilon":
         scratch_name += f"_{args.radar_prediction_type}"
+    if args.radar_architecture == SHARED_GRID_SPCONV:
+        scratch_name += "_shared_grid"
     out = args.out or (source / scratch_name if args.radar_from_scratch else
                        source / "alternating_epoch_grad32_tuned" if args.tune_radar else standard_out)
     out.mkdir(parents=True, exist_ok=True)

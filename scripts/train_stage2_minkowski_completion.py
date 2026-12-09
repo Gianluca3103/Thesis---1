@@ -38,7 +38,7 @@ from models.radar_lidar_stage2.fault_region import FaultRegionCache, cache_ident
 from models.radar_lidar_stage2.minkowski_completion import (
     SparseLatentDenoiser, decode_codes, gather_codes, gather_logits,
     radar_anchor_features, radar_parent_sites, voxelize_bxyz)
-from models.radar_lidar_stage2.benchmark_backbones import ARCHITECTURES, build_backbone
+from models.radar_lidar_stage2.benchmark_backbones import ARCHITECTURES, SHARED_GRID_SPCONV, build_backbone
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
@@ -738,7 +738,7 @@ def main() -> None:
     parser.add_argument("--radar-checkpoint", type=Path, required=True)
     parser.add_argument("--lidar-checkpoint", type=Path, required=True)
     parser.add_argument("--faulty-lidar-checkpoint", type=Path)
-    parser.add_argument("--architecture", choices=ARCHITECTURES,
+    parser.add_argument("--architecture", choices=(*ARCHITECTURES, SHARED_GRID_SPCONV),
                         default="minkowski_unet")
     parser.add_argument("--backbone-width", type=int)
     parser.add_argument("--radar-encoder", choices=("voxel", "pointnet2"),
@@ -820,10 +820,13 @@ def main() -> None:
     if (args.faulty_lidar_encoder != "minkowski" and
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
+    shared_grid = args.architecture == SHARED_GRID_SPCONV
+    if shared_grid and (args.radar_encoder != "voxel" or args.faulty_lidar_encoder != "voxel"):
+        parser.error("Shared-grid SpConv requires the voxel LiDAR and radar encoders")
     if args.configuration_id is not None and (
             args.faulty_lidar_encoder == "minkowski" or args.mse_weight != 1.0 or args.bce_weight != 0
-            or args.prediction_type != "epsilon"):
-        parser.error("Architecture matrix requires a structural LiDAR encoder and pure noise MSE")
+            or args.prediction_type != "epsilon" or shared_grid):
+        parser.error("Architecture matrix requires a matrix backbone, structural LiDAR encoder, and pure noise MSE")
     device = torch.device("cuda")
     torch.manual_seed(args.seed)
     torch.cuda.manual_seed_all(args.seed)
@@ -843,7 +846,7 @@ def main() -> None:
             lidar_variant=args.faulty_lidar_encoder,
             radar_checkpoint=args.radar_checkpoint,
             lidar_checkpoint=args.faulty_lidar_checkpoint,
-            device=device,
+            device=device, shared_grid=shared_grid,
             expected_decoder_sha256=sha256(args.lidar_checkpoint),
             expected_fault_manifests={
                 split: sha256(args.faulty_root / split / "manifest.json")
@@ -882,6 +885,8 @@ def main() -> None:
     if args.min_distinct_radar_voxels != 12:
         identity["min_distinct_radar_voxels"] = args.min_distinct_radar_voxels
         identity["radar_width"] = conditioner.radar_model.encoder_width
+    if shared_grid:
+        identity["radar_width"] = conditioner.radar_channels
     # Preserve compatibility with already-running fixed-LR checkpoints.
     if args.lr_halving_patience:
         identity["training"]["lr_halving_patience"] = args.lr_halving_patience
@@ -922,7 +927,8 @@ def main() -> None:
                                               batch_size=args.batch_size)
         print(f"Stage II {args.architecture}: {sum(p.numel() for p in model.parameters()):,} "
               f"trainable parameters; {n_train} train / {n_val} val frames; "
-              f"frozen audited LiDAR decoder; radar width 768; "
+              f"frozen audited LiDAR decoder; "
+              f"radar conditioning width {conditioner.radar_channels if conditioner else 768}; "
               f"{args.rollout_steps} denoising steps ({args.gradient_steps} with gradients), "
               f"{args.validation_steps} evaluation steps; prediction target {args.prediction_type}; "
               f"loss = {args.mse_weight:g} * MSE + {args.bce_weight:g} * BCE", flush=True)

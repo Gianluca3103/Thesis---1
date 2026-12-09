@@ -7,7 +7,7 @@ neighbors. This reference backend is correct but slower than optimized spconv.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from itertools import product
+from itertools import islice, product
 
 import torch
 from torch import nn
@@ -321,10 +321,11 @@ class SparseBackbone(nn.Module):
         self.blocks = nn.ModuleList(SparseResidual(c) for c in channels)
         self.channels = channels
 
-    def forward(self, sites: SparseSites, *, defer_diagnostics: bool = False) -> tuple[list[SparseSites], list[dict]]:
+    def forward(self, sites: SparseSites, *, defer_diagnostics: bool = False,
+                max_levels: int | None = None) -> tuple[list[SparseSites], list[dict]]:
         x = sites.replace_features(F.silu(self.stem(sites).features))
         levels, stats = [], []
-        for i, block in enumerate(self.blocks):
+        for i, block in enumerate(islice(self.blocks, max_levels)):
             pre_down = len(x.coords)
             if i:
                 x = self.down[i-1](x)

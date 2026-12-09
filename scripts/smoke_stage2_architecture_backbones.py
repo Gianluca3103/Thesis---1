@@ -11,7 +11,7 @@ import torch
 from torch.nn import functional as F
 
 from models.radar_lidar_stage2.benchmark_backbones import (
-    ARCHITECTURES, build_backbone, hilbert_indices,
+    ARCHITECTURES, SHARED_GRID_SPCONV, build_backbone, hilbert_indices,
 )
 from models.radar_lidar_stage2.minkowski_completion import SparseLatentDenoiser
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
@@ -21,7 +21,7 @@ from scripts.train_stage2_minkowski_completion import _sample
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capacity", type=Path)
-    parser.add_argument("--architectures", nargs="+", choices=ARCHITECTURES,
+    parser.add_argument("--architectures", nargs="+", choices=(*ARCHITECTURES, SHARED_GRID_SPCONV),
                         default=ARCHITECTURES)
     args = parser.parse_args()
     choices = (json.loads(args.capacity.read_text(encoding="utf-8"))
@@ -45,7 +45,8 @@ def main() -> None:
             width=choices.get(architecture, {}).get("width")).to(device)
         noisy = torch.randn((len(parents), 64), device=device)
         faulty = torch.randn_like(noisy)
-        radar = torch.randn((len(parents), 768), device=device)
+        radar_width = 64 if architecture == SHARED_GRID_SPCONV else 768
+        radar = torch.randn((len(parents), radar_width), device=device)
         present = torch.tensor([1, 0, 1, 1, 0, 1, 0], device=device,
                                dtype=torch.bool)
         timestep = torch.tensor([100, 800], device=device)

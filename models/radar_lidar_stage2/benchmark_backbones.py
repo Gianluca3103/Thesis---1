@@ -23,6 +23,8 @@ from .minkowski_completion import (
 from .sparse_geometry import GRID
 
 
+SHARED_GRID_SPCONV = "spconv_unet_shared_grid"
+
 ARCHITECTURES = (
     "minkowski_unet", "spconv_unet", "trellis_transformer",
     "voxel_mamba", "tfdm_mamba",
@@ -44,18 +46,18 @@ def _validate(parents, noisy, faulty, radar, present, timestep, radar_channels):
 class CommonFusion(nn.Module):
     """The baseline's radar adapter, positional/time encoding and concatenation."""
 
-    def __init__(self, radar_channels=RADAR_CHANNELS):
+    def __init__(self, radar_channels=RADAR_CHANNELS, output_channels=96):
         super().__init__()
         self.radar_channels = radar_channels
         self.radar_adapter = nn.Sequential(
             nn.LayerNorm(radar_channels), nn.Linear(radar_channels, 64), nn.SiLU())
-        self.input = nn.Linear(64 * 3 + 1 + 3 + 16, 96)
+        self.input = nn.Linear(64 * 3 + 1 + 3 + 16, output_channels)
 
     def forward(self, parents, noisy, faulty, radar, present, timestep):
         _validate(parents, noisy, faulty, radar, present, timestep,
                   self.radar_channels)
         if not len(parents):
-            return noisy.new_empty((0, 96))
+            return noisy.new_empty((0, self.input.out_features))
         batch = parents[:, 0].long()
         phase = timestep[batch].to(noisy.dtype) / 999.0
         frequencies = 2.0 ** torch.arange(8, device=noisy.device,
@@ -137,6 +139,68 @@ class SpConvUNet(nn.Module):
         coarse_bxyz = torch.cat((refined.indices[:, :1],
                                  refined.indices[:, [3, 2, 1]] * 2), 1)
         return _aligned(coarse_bxyz, output, parents)
+
+
+class SharedGridSpConvUNet(nn.Module):
+    """Four-resolution denoiser over the common stride-2, 64-channel latent."""
+
+    widths = (64, 128, 256, 256)
+
+    def __init__(self):
+        super().__init__()
+        try:
+            import spconv.pytorch as spconv
+        except ImportError as exc:
+            raise RuntimeError("Install the CUDA SpConv package") from exc
+        self.spconv = spconv
+        self.fusion = CommonFusion(radar_channels=LATENT_CHANNELS, output_channels=self.widths[0])
+        transitions = list(zip(self.widths[:-1], self.widths[1:]))
+        self.encoder = nn.ModuleList(
+            spconv.SubMConv3d(width, width, 3, padding=1, indice_key=f"shared_encoder_{level}")
+            for level, width in enumerate(self.widths))
+        self.encoder_norm = nn.ModuleList(nn.LayerNorm(width) for width in self.widths)
+        self.down = nn.ModuleList(
+            spconv.SparseConv3d(low, high, 2, stride=2, indice_key=f"shared_down_{level}")
+            for level, (low, high) in enumerate(transitions))
+        self.up = nn.ModuleList(
+            spconv.SparseInverseConv3d(high, low, 2, indice_key=f"shared_down_{level}")
+            for level, (low, high) in enumerate(transitions))
+        self.decoder = nn.ModuleList(
+            spconv.SubMConv3d(width, width, 3, padding=1, indice_key=f"shared_decoder_{level}")
+            for level, width in enumerate(self.widths[:-1]))
+        self.skip_norm = nn.ModuleList(nn.LayerNorm(width) for width in self.widths[:-1])
+        self.decoder_norm = nn.ModuleList(nn.LayerNorm(width) for width in self.widths[:-1])
+        self.head = nn.Linear(self.widths[0], LATENT_CHANNELS)
+
+    def forward(self, parents, noisy, faulty, radar, present, timestep):
+        features = self.fusion(parents, noisy, faulty, radar, present, timestep)
+        if not len(parents):
+            return noisy
+        compact = torch.cat((parents[:, :1], parents[:, [3, 2, 1]] // 2), 1)
+        sparse = self.spconv.SparseConvTensor(
+            features, compact.int(), GRID.shape_at(1), batch_size=len(timestep))
+        skips = []
+        for level, (block, norm) in enumerate(zip(self.encoder, self.encoder_norm)):
+            if level:
+                sparse = self.down[level - 1](sparse)
+            encoded = block(sparse)
+            sparse = encoded.replace_feature(F.silu(norm(encoded.features + sparse.features)))
+            skips.append(sparse)
+
+        for level in reversed(range(len(self.up))):
+            skip = skips[level]
+            raised = self.up[level](sparse)
+            values = raised.features
+            if not torch.equal(raised.indices, skip.indices):
+                values = _aligned(raised.indices[:, [0, 3, 2, 1]], values,
+                                  skip.indices[:, [0, 3, 2, 1]])
+            merged = skip.replace_feature(F.silu(self.skip_norm[level](values + skip.features)))
+            refined = self.decoder[level](merged)
+            sparse = refined.replace_feature(
+                F.silu(self.decoder_norm[level](refined.features + merged.features)))
+
+        output_sites = torch.cat((sparse.indices[:, :1], sparse.indices[:, [3, 2, 1]] * 2), 1)
+        return _aligned(output_sites, self.head(sparse.features), parents)
 
 
 def _window_pack(coords: torch.Tensor, values: torch.Tensor, side: int = 4):
@@ -401,6 +465,10 @@ def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
         if width is not None:
             raise ValueError("SpConv width is fixed to match the Minkowski topology")
         return SpConvUNet(radar_channels=radar_channels)
+    if architecture == SHARED_GRID_SPCONV:
+        if width is not None:
+            raise ValueError("Shared-grid SpConv widths are fixed to 64, 128, 256, 256")
+        return SharedGridSpConvUNet()
     if architecture == "trellis_transformer":
         return TrellisSparseTransformer(radar_channels=radar_channels,
                                         width=width or 160)

@@ -15,7 +15,7 @@ from tqdm import tqdm
 
 from models.lidar_minkowski_ae import SparseVoxelAutoencoder
 from models.radar_lidar_stage1.sparse import encode_keys
-from models.radar_lidar_stage2.benchmark_backbones import build_backbone
+from models.radar_lidar_stage2.benchmark_backbones import SHARED_GRID_SPCONV, build_backbone
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.clean_selected_metrics import empty_accumulator, summarize, voxel_centers
 from models.radar_lidar_stage2.eligible_occupancy_metrics import occupancy_counts
@@ -383,6 +383,7 @@ def main() -> None:
     decoder.eval().requires_grad_(False)
     conditioner = None
     lidar_variant = identity["faulty_lidar_encoder"]
+    shared_grid = identity["architecture"] == SHARED_GRID_SPCONV
     if lidar_variant != "minkowski":
         if (args.faulty_lidar_checkpoint is None or identity["faulty_lidar_checkpoint_sha256"]
                 != sha256(args.faulty_lidar_checkpoint)):
@@ -390,7 +391,7 @@ def main() -> None:
         conditioner = FrozenConditioning(
             radar_variant=args.radar_encoder, lidar_variant=lidar_variant,
             radar_checkpoint=args.radar_checkpoint, lidar_checkpoint=args.faulty_lidar_checkpoint,
-            device=device, expected_decoder_sha256=decoder_hash,
+            device=device, expected_decoder_sha256=decoder_hash, shared_grid=shared_grid,
             expected_fault_manifests={split: sha256(args.faulty_root / split / "manifest.json")
                                       for split in ("train", "val")})
 
@@ -398,8 +399,8 @@ def main() -> None:
     result = {"ground_epoch": ground["epoch"], "radar_epoch": radar["epoch"],
               "ground_sha256": sha256(args.ground_checkpoint), "radar_sha256": radar_hash,
               "radar_encoder": {"variant": args.radar_encoder, "sha256": encoder_hash,
-                                "width": (conditioner.radar_model.encoder_width
-                                          if args.radar_encoder == "voxel" else identity["radar_width"])},
+                                "width": identity["radar_width"] if shared_grid or args.radar_encoder != "voxel"
+                                else conditioner.radar_model.encoder_width},
               "ground": ground_settings, "radar": radar_settings,
               "radar_gate": {"min_distinct_radar_voxels": args.min_distinct_radar_voxels,
                              "radius_m": 1.6},
