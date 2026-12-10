@@ -40,14 +40,18 @@ def empty_accumulator() -> dict:
             "chamfer_squared_l2_m2_sum": 0.0}
 
 
-def add_frame(accumulator: dict, predicted: torch.Tensor,
-              target: torch.Tensor) -> None:
+def add_occupancy_frame(accumulator: dict, predicted: torch.Tensor, target: torch.Tensor) -> None:
     counts = occupancy_counts(predicted, target, tolerance_m=0.2)
     accumulator["frames"] += 1
     for key, value in counts.items():
         accumulator[key] += value
     accumulator["empty_prediction_frames"] += int(len(predicted) == 0)
     accumulator["empty_target_frames"] += int(len(target) == 0)
+
+
+def add_frame(accumulator: dict, predicted: torch.Tensor,
+              target: torch.Tensor) -> None:
+    add_occupancy_frame(accumulator, predicted, target)
     chamfer = voxel_center_chamfer(predicted, target)
     if chamfer is not None:
         accumulator["chamfer_paired_frames"] += 1

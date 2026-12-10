@@ -307,7 +307,8 @@ def run(args: argparse.Namespace, data: Path, source: Path, out: Path) -> None:
                    *radar_args, *cli_options(training), *resume,
                    "--output-root", str(radar_out), "--epochs", str(args.radar_epochs),
                    "--workers", str(args.workers), "--prefetch-factor", "2",
-                   "--activation-checkpoint"]
+                   "--activation-checkpoint", "--reconstruction-val-every", "1",
+                   "--select-tuned-iou-checkpoints"]
         metrics_only = args.radar_metrics_only or args.radar_prediction_type == "x0"
         command.append("--metrics-only-validation" if metrics_only else "--validation-bce-every-epoch")
         if args.radar_microbatch_size is not None:
@@ -389,7 +390,7 @@ def main() -> None:
     parser.add_argument("--radar-mse-weight", type=float,
                         help="Override the regression MSE coefficient for a fresh radar run")
     parser.add_argument("--radar-metrics-only", action="store_true",
-                        help="Score reconstruction every five epochs and skip validation losses")
+                        help="Score full reconstruction metrics each epoch and skip validation loss passes")
     parser.add_argument("--radar-bce-weight", type=float,
                         help="Override the occupancy BCE coefficient for a fresh radar run")
     parser.add_argument("--radar-prediction-type", choices=("epsilon", "x0"), default="epsilon",

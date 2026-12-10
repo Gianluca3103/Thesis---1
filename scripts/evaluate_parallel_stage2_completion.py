@@ -345,6 +345,8 @@ def main() -> None:
     for split in splits:
         _verify_manifest(identity, args, split)
 
+    if args.radar_threshold is None and args.stage2_report is None and "iou_selection" in radar:
+        args.radar_threshold = radar["iou_selection"]["threshold"]
     if args.radar_threshold is None:
         report_path = args.stage2_report or args.stage2_checkpoint.with_name("selected_val_test.json")
         report = json.loads(report_path.read_text(encoding="utf-8"))
