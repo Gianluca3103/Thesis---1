@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 
-def baseline_counts(report: dict) -> tuple[int, int]:
+def baseline_counts(report: dict, *, allow_other_epochs: bool = False) -> tuple[int, int]:
     counts = set()
     for model in report["models"].values():
         if "comparison" not in model:
@@ -25,7 +25,7 @@ def baseline_counts(report: dict) -> tuple[int, int]:
                 if index == len(lines) - 1:
                     break  # Training can be interrupted while writing its final line.
                 raise
-            if record["epoch"] != model["epoch"]:
+            if not allow_other_epochs and record["epoch"] != model["epoch"]:
                 continue
             scored = record["reconstruction"]
             if scored is None or scored["split"] != "val":

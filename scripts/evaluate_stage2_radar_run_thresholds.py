@@ -33,9 +33,10 @@ from scripts.train_ground_lidar_completion import _occupancy
 from scripts.train_stage2_minkowski_completion import REVISION, _build_loader
 
 
-FOUR_STEP_X0_BEST = {
-    1: "radar_scratch_steps4_grad4_mse0.2_x0_shared_grid/radar/best_iou.ckpt",
-    2: "radar_scratch_steps4_grad4_mse0.2_bce2_x0_shared_grid/radar/best_iou.ckpt",
+X0_BEST = {
+    (4, 1): "radar_scratch_steps4_grad4_mse0.2_x0_shared_grid/radar/best_iou.ckpt",
+    (4, 2): "radar_scratch_steps4_grad4_mse0.2_bce2_x0_shared_grid/radar/best_iou.ckpt",
+    (8, 2): "radar_scratch_steps8_grad8_mse0.2_bce2_x0_shared_grid/radar/best_iou.ckpt",
 }
 RUNS = {
     "Original epsilon": "radar_stage2/voxel_voxel/best_iou.ckpt",
@@ -45,8 +46,9 @@ RUNS = {
     "8-step epsilon, MSE 0.2 / BCE 1": "radar_scratch_steps8_grad8_mse0.2/radar/best_iou.ckpt",
     "4-step shared-grid, best": "radar_scratch_steps4_grad4_mse0.2_shared_grid/radar/best_iou.ckpt",
     "4-step shared-grid, final": "radar_scratch_steps4_grad4_mse0.2_shared_grid/radar/last.ckpt",
-    "4-step direct x0, shared-grid": FOUR_STEP_X0_BEST[1],
-    "4-step direct x0, shared-grid, BCE 2": FOUR_STEP_X0_BEST[2],
+    "4-step direct x0, shared-grid": X0_BEST[4, 1],
+    "4-step direct x0, shared-grid, BCE 2": X0_BEST[4, 2],
+    "8-step direct x0, shared-grid, BCE 2": X0_BEST[8, 2],
 }
 REFERENCE_THRESHOLD = 0.503
 
@@ -307,7 +309,8 @@ def x0_iou_table(report: dict) -> str:
     tp, union = report["baseline_tp"], report["baseline_union"]
     baseline = tp / union
     lines = [
-        f'# Four-step direct x0, BCE {report.get("bce_weight", 1)} ({report["frames"]:,} validation frames)',
+        f'# {report.get("steps", 4)}-step direct x0, BCE {report.get("bce_weight", 1)} '
+        f'({report["frames"]:,} validation frames)',
         "",
         f'Faulty-LiDAR full-scene exact IoU **{baseline:.2%}**.',
         "Each checkpoint is tested at every distinct cutoff for both exact-IoU objectives.",
@@ -348,15 +351,22 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--full-scene-top-three", action="store_true",
                       help="Shortlist by full-scene exact IoU, then test every score for the top three")
-    mode.add_argument("--four-step-x0-iou", action="store_true",
-                      help="Test both exact-IoU objectives on saved four-step direct x0 checkpoints")
+    mode.add_argument("--x0-iou", "--four-step-x0-iou", dest="x0_iou", action="store_true",
+                      help="Test both exact-IoU objectives on saved direct x0 checkpoints")
+    parser.add_argument("--x0-steps", type=int, choices=(4, 8),
+                        help="Select the direct x0 rollout length (default: 4)")
     parser.add_argument("--x0-bce-weight", type=int, choices=(1, 2),
-                        help="Select the BCE-weighted run for four-step direct x0 testing (default: 1)")
+                        help="Select the BCE-weighted direct x0 run")
+    parser.add_argument("--best-only", action="store_true",
+                        help="Sweep only the best full-scene direct x0 checkpoint")
     parser.add_argument("--extra-checkpoint", type=Path, action="append", default=[],
-                        help="Include another saved checkpoint in four-step direct x0 testing")
+                        help="Include another saved checkpoint in direct x0 testing")
     args = parser.parse_args()
-    if not args.four_step_x0_iou and (args.extra_checkpoint or args.x0_bce_weight is not None):
-        parser.error("--extra-checkpoint and --x0-bce-weight require --four-step-x0-iou")
+    if not args.x0_iou and (args.extra_checkpoint or args.x0_bce_weight is not None
+                            or args.x0_steps is not None or args.best_only):
+        parser.error("Direct x0 checkpoint options require --x0-iou")
+    if args.best_only and args.extra_checkpoint:
+        parser.error("--best-only and --extra-checkpoint cannot be combined")
     if args.batch_size < 1 or args.workers < 0:
         parser.error("Batch size must be positive and workers nonnegative")
     if not torch.cuda.is_available():
@@ -414,18 +424,29 @@ def main() -> None:
 
     targets = {}
     output.mkdir(parents=True, exist_ok=True)
-    if args.four_step_x0_iou:
-        bce_weight = args.x0_bce_weight or 1
-        best_path = source / FOUR_STEP_X0_BEST[bce_weight]
-        report_name = ("four_step_x0_iou_thresholds" if bce_weight == 1
-                       else "four_step_x0_bce2_iou_thresholds")
+    if args.x0_iou:
+        steps = args.x0_steps or 4
+        bce_weight = args.x0_bce_weight or (2 if steps == 8 else 1)
+        if (steps, bce_weight) not in X0_BEST:
+            parser.error(f"No configured direct x0 run for {steps} steps and BCE {bce_weight}")
+        best_path = source / X0_BEST[steps, bce_weight]
+        tuned_best = best_path.with_name("best_full_scene_iou.ckpt")
+        if tuned_best.is_file():
+            best_path = tuned_best
+        prefix = "four_step" if steps == 4 else "eight_step"
+        bce_suffix = "_bce2" if bce_weight == 2 else ""
+        checkpoint_suffix = "_best" if args.best_only else ""
+        report_name = f"{prefix}_x0{bce_suffix}{checkpoint_suffix}_iou_thresholds"
         result_path = output / f"{report_name}.json"
         markdown_path = output / f"{report_name}.md"
         final_path = best_path.with_name("last.ckpt")
         if not best_path.is_file():
-            parser.error(f"Missing four-step direct x0 best checkpoint: {best_path}")
-        checkpoints = [best_path, *([final_path] if final_path.is_file() else []), *args.extra_checkpoint]
-        result = {"bce_weight": bce_weight, "checkpoints": []}
+            parser.error(f"Missing {steps}-step direct x0 best checkpoint: {best_path}")
+        checkpoints = [best_path]
+        if not args.best_only and final_path.is_file():
+            checkpoints.append(final_path)
+        checkpoints.extend(args.extra_checkpoint)
+        result = {"steps": steps, "bce_weight": bce_weight, "checkpoints": []}
         baseline = None
         seen = set()
         for checkpoint in checkpoints:
@@ -443,8 +464,8 @@ def main() -> None:
             if checkpoint in (best_path, final_path) and training.get("bce_weight") != bce_weight:
                 parser.error(f"Expected BCE weight {bce_weight} in {checkpoint}")
             if (identity["architecture"] != SHARED_GRID_SPCONV or
-                    training.get("prediction_type") != "x0" or training["validation_steps"] != 4):
-                parser.error(f"Expected a four-step shared-grid direct x0 checkpoint: {checkpoint}")
+                    training.get("prediction_type") != "x0" or training["validation_steps"] != steps):
+                parser.error(f"Expected a {steps}-step shared-grid direct x0 checkpoint: {checkpoint}")
             if loader is None:
                 reference_hashes = hashes
                 loader, result["frames"] = _build_loader(paths, "val", limit=None, batch_size=args.batch_size)
@@ -452,12 +473,14 @@ def main() -> None:
                 parser.error(f"Frozen assets in {checkpoint} differ from the run's best checkpoint")
             model, decoder, conditioner = load_model(saved)
             scores, hits, target_count = collect_exact_scores(
-                f"Four-step direct x0, epoch {saved['epoch']}", loader, model, decoder,
+                f"{steps}-step direct x0, epoch {saved['epoch']}", loader, model, decoder,
                 conditioner, schedule, device, training, targets)
             if baseline is None:
                 history_entry = {"epoch": saved["epoch"], "checkpoint": str(best_path),
                                  "comparison": {"exact_sweep": [{"eligible_target": target_count}]}}
-                baseline = baseline_counts({"frames": result["frames"], "models": {"best": history_entry}})
+                baseline = baseline_counts(
+                    {"frames": result["frames"], "models": {"best": history_entry}},
+                    allow_other_epochs=True)
                 result["baseline_tp"], result["baseline_union"] = baseline
                 expected_targets = target_count
             if target_count != expected_targets:
