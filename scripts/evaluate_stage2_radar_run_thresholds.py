@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
+import sys
+import tempfile
 from types import SimpleNamespace
 
 import numpy as np
@@ -320,6 +323,14 @@ def x0_iou_table(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def configure_worker_tempdir() -> None:
+    if sys.platform != "linux" or len(os.fsencode(tempfile.gettempdir())) <= 64:
+        return
+    # Worker sockets append a generated directory and filename to this path.
+    os.environ["TMPDIR"] = "/tmp"
+    tempfile.tempdir = "/tmp"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
@@ -342,6 +353,8 @@ def main() -> None:
         parser.error("Batch size must be positive and workers nonnegative")
     if not torch.cuda.is_available():
         parser.error("CUDA is required for radar evaluation")
+    if args.workers:
+        configure_worker_tempdir()
 
     data = args.base / "sensor_fusion_outputs/sensor_fusion_outputs"
     source = args.run or data / "stage2_parallel_ground_voxel_radar_6vox_1p6m_radar_plus50"
