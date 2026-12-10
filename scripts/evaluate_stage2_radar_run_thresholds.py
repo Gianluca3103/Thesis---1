@@ -33,6 +33,7 @@ RUNS = {
     "8-step epsilon, MSE 0.2 / BCE 1": "radar_scratch_steps8_grad8_mse0.2/radar/best_iou.ckpt",
     "4-step shared-grid, best": "radar_scratch_steps4_grad4_mse0.2_shared_grid/radar/best_iou.ckpt",
     "4-step shared-grid, final": "radar_scratch_steps4_grad4_mse0.2_shared_grid/radar/last.ckpt",
+    "4-step direct x0, shared-grid": "radar_scratch_steps4_grad4_mse0.2_x0_shared_grid/radar/best_iou.ckpt",
 }
 REFERENCE_THRESHOLD = 0.503
 
@@ -66,6 +67,40 @@ def collect_scores(name, loader, model, decoder, conditioner, schedule, device, 
     return sweep
 
 
+def exact_iou(row: dict) -> float:
+    return row["exact_tp"] / max(row["predicted"] + row["eligible_target"] - row["exact_tp"], 1)
+
+
+def best_matched_iou(comparison: dict, score_at=None) -> tuple[bool, dict | None]:
+    """Maximize exact IoU subject to both reference precision floors.
+
+    The first feasible threshold is already known. Existing tolerant scores
+    can settle the comparison if every other contender has been measured.
+    """
+    if "best_matched_exact_iou" in comparison:
+        return True, comparison["best_matched_exact_iou"]
+    selected = comparison["selected"]
+    if selected is None:
+        return True, None
+    reference = comparison["reference"]
+    measured = {row["predicted"]: row for row in (
+        *comparison["tolerant_checked"], comparison["at_0p5"], comparison["best_exact_iou"])}
+    contenders = (row for row in comparison["exact_sweep"]
+                  if row["threshold"] > selected["threshold"] and row["predicted"]
+                  and row["precision"] >= reference["precision"]
+                  and exact_iou(row) > selected["iou"])
+    for row in sorted(contenders, key=exact_iou, reverse=True):
+        score = measured.get(row["predicted"])
+        if score is None:
+            if score_at is None:
+                return False, None
+            score = score_at(row["threshold"])
+            measured[row["predicted"]] = score
+        if score["precision_0p2m"] >= reference["precision_0p2m"]:
+            return True, dict(score, threshold=row["threshold"])
+    return True, selected
+
+
 def score_thresholds(sweep: BranchSweep, name: str, floors: dict | None) -> tuple[dict, dict]:
     if floors is None:
         reference = sweep.score(REFERENCE_THRESHOLD, name)
@@ -74,16 +109,17 @@ def score_thresholds(sweep: BranchSweep, name: str, floors: dict | None) -> tupl
         floors = {field: reference[field] for field in ("precision", "precision_0p2m")}
     sweep.reference = floors
     comparison = sweep.select(name)
-    best = max(comparison["exact_sweep"],
-               key=lambda row: row["exact_tp"] /
-               max(row["predicted"] + row["eligible_target"] - row["exact_tp"], 1))
+    best = max(comparison["exact_sweep"], key=exact_iou)
     comparison["at_0p5"] = sweep.score(0.5, name)
     comparison["best_exact_iou"] = sweep.score(best["threshold"], name)
+    _, comparison["best_matched_exact_iou"] = best_matched_iou(
+        comparison, score_at=lambda threshold: sweep.score(threshold, name))
     return comparison, floors
 
 
-def markdown(report: dict) -> str:
-    lines = [f'# Radar threshold comparison ({report["frames"]:,} validation frames)', "",
+def markdown(report: dict, *, matched_iou_only: bool = False) -> str:
+    title = "Best exact IoU at shared precision floors" if matched_iou_only else "Radar threshold comparison"
+    lines = [f'# {title} ({report["frames"]:,} validation frames)', "",
              "Metrics cover unobserved cells inside the radar gate. "
              "Sweep: 0.01 to 1.00 in 0.01 increments, plus the original 0.503 threshold."]
     floors = report.get("precision_floors")
@@ -94,19 +130,31 @@ def markdown(report: dict) -> str:
     lines += ["", "| Model | Epoch | Steps | Threshold policy | Threshold | Exact P / R | "
               "Exact IoU | 0.2 m P / R | 0.2 m IoU | Exact FP |",
               "|---|---:|---:|---|---:|---:|---:|---:|---:|---:|"]
-    for name in RUNS:
-        run = report["models"].get(name, {})
+    models = report["models"]
+    names = RUNS
+    if matched_iou_only:
+        matches = {name: run["comparison"].get("best_matched_exact_iou")
+                   for name, run in models.items() if "comparison" in run}
+        names = sorted(RUNS, key=lambda name: (matches.get(name) or {}).get("iou", -1),
+                       reverse=True)
+    for name in names:
+        run = models.get(name, {})
         if "comparison" not in run:
             status = run.get("status", "Pending")
             lines.append(f"| {name} | — | — | {status} | — | — | — | — | — | — |")
             continue
-        policies = [("Fixed 0.50", "at_0p5"), ("Best exact IoU", "best_exact_iou"),
-                    ("Matched precision", "selected")]
-        if name == next(iter(RUNS)):
-            policies.insert(1, ("Original threshold", "baseline_replay"))
+        policies = [("Best exact IoU at shared precision", "best_matched_exact_iou")]
+        if not matched_iou_only:
+            policies.extend([("Fixed 0.50", "at_0p5"), ("Best exact IoU", "best_exact_iou"),
+                             ("Highest recall at shared precision", "selected")])
+            if name == next(iter(RUNS)):
+                policies.append(("Original threshold", "baseline_replay"))
         for policy, key in policies:
-            score = run["comparison"][key]
             prefix = f'| {name} | {run["epoch"]} | {run["steps"]} | {policy}'
+            if key not in run["comparison"]:
+                lines.append(prefix + " · pending | — | — | — | — | — | — |")
+                continue
+            score = run["comparison"][key]
             if score is None:
                 lines.append(prefix + " · no threshold met both floors | — | — | — | — | — | — |")
                 continue
@@ -119,7 +167,8 @@ def markdown(report: dict) -> str:
 
 def write_report(folder: Path, report: dict) -> None:
     for name, content in (("threshold_comparison.json", json.dumps(report, indent=2) + "\n"),
-                          ("threshold_comparison.md", markdown(report))):
+                          ("threshold_comparison.md", markdown(report)),
+                          ("best_matched_iou.md", markdown(report, matched_iou_only=True))):
         path = folder / name
         temporary = path.with_suffix(path.suffix + ".tmp")
         temporary.write_text(content, encoding="utf-8")
@@ -190,15 +239,19 @@ def main() -> None:
             parser.error(f"Frozen assets in {checkpoint} differ from the original checkpoint")
         digest = sha256(checkpoint)
         prior = previous.get("models", {}).get(name, {})
-        if (prior.get("checkpoint_sha256") == digest and previous.get("frames") == report["frames"]
-                and (index == 0 or previous.get("precision_floors") == floors)):
-            report["models"][name] = prior
-            floors = previous["precision_floors"]
-            report["precision_floors"] = floors
-            write_report(output, report)
-            print(f"Reusing saved sweep for {name} (epoch {prior['epoch']})", flush=True)
-            continue
-        if index == 0:
+        compatible = (prior.get("checkpoint_sha256") == digest and previous.get("frames") == report["frames"]
+                      and (index == 0 or previous.get("precision_floors") == floors))
+        if compatible:
+            proved, matched = best_matched_iou(prior["comparison"])
+            if proved:
+                comparison = dict(prior["comparison"], best_matched_exact_iou=matched)
+                report["models"][name] = dict(prior, comparison=comparison)
+                floors = previous["precision_floors"]
+                report["precision_floors"] = floors
+                write_report(output, report)
+                print(f"Reusing saved sweep for {name} (epoch {prior['epoch']})", flush=True)
+                continue
+        if index == 0 and not compatible:
             report["models"].clear()
         shared_grid = identity["architecture"] == SHARED_GRID_SPCONV
         if ae_model is None:
@@ -228,6 +281,8 @@ def main() -> None:
         print(f"Scoring {name}, epoch {saved['epoch']} with {training['validation_steps']} steps", flush=True)
         sweep = collect_scores(name, loader, model, ae_model, conditioner, schedule, device, training, targets)
         comparison, floors = score_thresholds(sweep, name, floors)
+        if index == 0 and previous.get("precision_floors") != floors:
+            report["models"].clear()
         report["precision_floors"] = floors
         report["models"][name] = dict(epoch=saved["epoch"], steps=training["validation_steps"],
                                      checkpoint=str(checkpoint), checkpoint_sha256=digest,
@@ -235,8 +290,9 @@ def main() -> None:
         write_report(output, report)
         del sweep, model, saved
 
-    print("\n" + markdown(report))
-    print(f"Table: {output / 'threshold_comparison.md'}")
+    print("\n" + markdown(report, matched_iou_only=True))
+    print(f"Best matched-IoU table: {output / 'best_matched_iou.md'}")
+    print(f"Full threshold table: {output / 'threshold_comparison.md'}")
 
 
 if __name__ == "__main__":
