@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,10 @@ from scripts.train_ground_lidar_completion import _occupancy
 from scripts.train_stage2_minkowski_completion import REVISION, _build_loader
 
 
+FOUR_STEP_X0_BEST = {
+    1: "radar_scratch_steps4_grad4_mse0.2_x0_shared_grid/radar/best_iou.ckpt",
+    2: "radar_scratch_steps4_grad4_mse0.2_bce2_x0_shared_grid/radar/best_iou.ckpt",
+}
 RUNS = {
     "Original epsilon": "radar_stage2/voxel_voxel/best_iou.ckpt",
     "Epsilon, BCE 1": "radar_scratch_grad32/radar/best_iou.ckpt",
@@ -40,7 +45,8 @@ RUNS = {
     "8-step epsilon, MSE 0.2 / BCE 1": "radar_scratch_steps8_grad8_mse0.2/radar/best_iou.ckpt",
     "4-step shared-grid, best": "radar_scratch_steps4_grad4_mse0.2_shared_grid/radar/best_iou.ckpt",
     "4-step shared-grid, final": "radar_scratch_steps4_grad4_mse0.2_shared_grid/radar/last.ckpt",
-    "4-step direct x0, shared-grid": "radar_scratch_steps4_grad4_mse0.2_x0_shared_grid/radar/best_iou.ckpt",
+    "4-step direct x0, shared-grid": FOUR_STEP_X0_BEST[1],
+    "4-step direct x0, shared-grid, BCE 2": FOUR_STEP_X0_BEST[2],
 }
 REFERENCE_THRESHOLD = 0.503
 
@@ -301,7 +307,7 @@ def x0_iou_table(report: dict) -> str:
     tp, union = report["baseline_tp"], report["baseline_union"]
     baseline = tp / union
     lines = [
-        f'# Four-step direct x0 threshold comparison ({report["frames"]:,} validation frames)',
+        f'# Four-step direct x0, BCE {report.get("bce_weight", 1)} ({report["frames"]:,} validation frames)',
         "",
         f'Faulty-LiDAR full-scene exact IoU **{baseline:.2%}**.',
         "Each checkpoint is tested at every distinct cutoff for both exact-IoU objectives.",
@@ -344,11 +350,13 @@ def main() -> None:
                       help="Shortlist by full-scene exact IoU, then test every score for the top three")
     mode.add_argument("--four-step-x0-iou", action="store_true",
                       help="Test both exact-IoU objectives on saved four-step direct x0 checkpoints")
+    parser.add_argument("--x0-bce-weight", type=int, choices=(1, 2),
+                        help="Select the BCE-weighted run for four-step direct x0 testing (default: 1)")
     parser.add_argument("--extra-checkpoint", type=Path, action="append", default=[],
                         help="Include another saved checkpoint in four-step direct x0 testing")
     args = parser.parse_args()
-    if args.extra_checkpoint and not args.four_step_x0_iou:
-        parser.error("--extra-checkpoint requires --four-step-x0-iou")
+    if not args.four_step_x0_iou and (args.extra_checkpoint or args.x0_bce_weight is not None):
+        parser.error("--extra-checkpoint and --x0-bce-weight require --four-step-x0-iou")
     if args.batch_size < 1 or args.workers < 0:
         parser.error("Batch size must be positive and workers nonnegative")
     if not torch.cuda.is_available():
@@ -407,23 +415,33 @@ def main() -> None:
     targets = {}
     output.mkdir(parents=True, exist_ok=True)
     if args.four_step_x0_iou:
-        best_path = source / RUNS["4-step direct x0, shared-grid"]
+        bce_weight = args.x0_bce_weight or 1
+        best_path = source / FOUR_STEP_X0_BEST[bce_weight]
+        report_name = ("four_step_x0_iou_thresholds" if bce_weight == 1
+                       else "four_step_x0_bce2_iou_thresholds")
+        result_path = output / f"{report_name}.json"
+        markdown_path = output / f"{report_name}.md"
         final_path = best_path.with_name("last.ckpt")
         if not best_path.is_file():
             parser.error(f"Missing four-step direct x0 best checkpoint: {best_path}")
         checkpoints = [best_path, *([final_path] if final_path.is_file() else []), *args.extra_checkpoint]
-        result = {"checkpoints": []}
+        result = {"bce_weight": bce_weight, "checkpoints": []}
         baseline = None
         seen = set()
         for checkpoint in checkpoints:
-            saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
-            digest = sha256(checkpoint)
+            with checkpoint.open("rb") as stream:
+                # The trainer can atomically replace the file while evaluation runs.
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                stream.seek(0)
+                saved = torch.load(stream, map_location="cpu", weights_only=True)
             if digest in seen:
                 continue
             seen.add(digest)
             identity = saved["identity"]
             training = identity["training"]
             hashes = checkpoint_assets(saved, paths, checkpoint)
+            if checkpoint in (best_path, final_path) and training.get("bce_weight") != bce_weight:
+                parser.error(f"Expected BCE weight {bce_weight} in {checkpoint}")
             if (identity["architecture"] != SHARED_GRID_SPCONV or
                     training.get("prediction_type") != "x0" or training["validation_steps"] != 4):
                 parser.error(f"Expected a four-step shared-grid direct x0 checkpoint: {checkpoint}")
@@ -450,13 +468,12 @@ def main() -> None:
                 "checkpoint_sha256": digest, "gate_targets": target_count,
                 "thresholds": {"gate": gate, "full_scene": full}})
             del scores, hits, model, saved
-            result_path = output / "four_step_x0_iou_thresholds.json"
             temporary = result_path.with_suffix(".json.tmp")
             temporary.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
             temporary.replace(result_path)
-            (output / "four_step_x0_iou_thresholds.md").write_text(x0_iou_table(result), encoding="utf-8")
+            markdown_path.write_text(x0_iou_table(result), encoding="utf-8")
         print("\n" + x0_iou_table(result))
-        print(f"Table: {output / 'four_step_x0_iou_thresholds.md'}")
+        print(f"Table: {markdown_path}")
         return
 
     floors = None
