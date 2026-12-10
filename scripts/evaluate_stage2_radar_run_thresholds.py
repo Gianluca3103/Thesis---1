@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import torch
 from tqdm import tqdm
 
@@ -16,11 +17,12 @@ from models.radar_lidar_stage1.sparse import encode_keys
 from models.radar_lidar_stage2.benchmark_backbones import SHARED_GRID_SPCONV, build_backbone
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.minkowski_completion import voxelize_bxyz
-from models.radar_lidar_stage2.parallel_threshold_sweep import BranchSweep
+from models.radar_lidar_stage2.parallel_threshold_sweep import BranchSweep, best_full_scene_breakpoint
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
 from scripts.evaluate_parallel_stage2_completion import _verify_manifest, radar_scored_xyz
+from scripts.rank_stage2_radar_full_scene_iou import baseline_counts, best_threshold
 from scripts.train_ground_lidar_completion import _occupancy
 from scripts.train_stage2_minkowski_completion import REVISION, _build_loader
 
@@ -52,18 +54,25 @@ def eligible_target(row: dict) -> torch.Tensor:
                 ~torch.isin(keys, occupied["faulty_xyz"])]
 
 
-def collect_scores(name, loader, model, decoder, conditioner, schedule, device, training, targets):
+def scored_frames(name, loader, model, decoder, conditioner, schedule, device, training, targets, *, minimum):
     options = dict(steps=training["validation_steps"], scale=training["latent_scale"],
                    seed=training["seed"], prediction_type=training.get("prediction_type", "epsilon"))
-    sweep = BranchSweep(REFERENCE_THRESHOLD, {})
     for rows in tqdm(loader, desc=f"Generate validation scores | {name}", unit="batch"):
         predictions = radar_scored_xyz(rows, decoder, model, conditioner, schedule, device,
-                                       threshold=sweep.thresholds[0], **options)
+                                       threshold=minimum, **options)
         for row, (xyz, scores) in zip(rows, predictions, strict=True):
             frame_id = row["frame_id"]
             if frame_id not in targets:
                 targets[frame_id] = eligible_target(row)
-            sweep.add(_occupancy(xyz), scores, targets[frame_id])
+            yield _occupancy(xyz), scores, targets[frame_id]
+
+
+def collect_scores(name, loader, model, decoder, conditioner, schedule, device, training, targets):
+    sweep = BranchSweep(REFERENCE_THRESHOLD, {})
+    for coords, scores, target in scored_frames(
+            name, loader, model, decoder, conditioner, schedule, device, training, targets,
+            minimum=sweep.thresholds[0]):
+        sweep.add(coords, scores, target)
     return sweep
 
 
@@ -175,6 +184,98 @@ def write_report(folder: Path, report: dict) -> None:
         temporary.replace(path)
 
 
+def exhaustive_table(results: dict) -> str:
+    baseline = results["baseline_tp"] / results["baseline_union"]
+    lines = [
+        f'# Top three by full-scene exact IoU on {results["frames"]:,} validation frames',
+        "",
+        f'Faulty-LiDAR baseline **{baseline:.2%}**. '
+        "The saved threshold grid selects the shortlist. Every distinct score is then tested.",
+        "",
+        "| Model | Epoch | Steps | Best threshold | Full-scene IoU | Gain (pp) | Added TP | Added FP |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    completed = sorted(results["models"].items(),
+                       key=lambda item: item[1]["full_scene_exact_iou"], reverse=True)
+    for name, row in completed:
+        score = row["full_scene_exact_iou"]
+        threshold = "No additions" if row["threshold"] is None else f'{row["threshold"]:.9g}'
+        lines.append(f'| {name} | {row["epoch"]} | {row["steps"]} | {threshold} | '
+                     f'{score:.2%} | {(score - baseline) * 100:+.2f} | '
+                     f'{row["exact_tp"]:,} | {row["false_positive"]:,} |')
+    return "\n".join(lines) + "\n"
+
+
+def evaluate_top_three(report, output, loader, load_model, schedule, device, targets):
+    tp, union = baseline_counts(report)
+    ranked = [(best_threshold(run["comparison"]["exact_sweep"], tp, union)[1], name, run)
+              for name, run in report["models"].items() if "comparison" in run]
+    ranked.sort(key=lambda result: result[0], reverse=True)
+    shortlist = []
+    selected_runs = set()
+    for entry in ranked:
+        run_folder = Path(entry[2]["checkpoint"]).parent
+        if run_folder in selected_runs:
+            continue
+        selected_runs.add(run_folder)
+        shortlist.append(entry)
+        if len(shortlist) == 3:
+            break
+    if len(shortlist) < 3:
+        raise ValueError("At least three scored checkpoints are needed for the exhaustive comparison")
+    print("Selected for exhaustive testing: " + ", ".join(name for _, name, _ in shortlist), flush=True)
+
+    result_path = output / "full_scene_iou_top3.json"
+    previous = json.loads(result_path.read_text(encoding="utf-8")) if result_path.is_file() else {}
+    result = {"frames": report["frames"], "baseline_tp": tp, "baseline_union": union, "models": {}}
+    cache_matches = all(previous.get(field) == result[field]
+                        for field in ("frames", "baseline_tp", "baseline_union"))
+    for coarse_iou, name, run in shortlist:
+        checkpoint = Path(run["checkpoint"])
+        digest = run["checkpoint_sha256"]
+        prior = previous.get("models", {}).get(name, {})
+        if sha256(checkpoint) != digest:
+            raise ValueError(f"{name} changed after the initial sweep. Rerun the comparison.")
+        if cache_matches and prior.get("checkpoint_sha256") == digest:
+            row = prior
+        else:
+            saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            model, decoder, conditioner = load_model(saved)
+            probabilities, hits, target_count = [], [], 0
+            for coords, scores, target in scored_frames(
+                    name, loader, model, decoder, conditioner, schedule, device,
+                    saved["identity"]["training"], targets, minimum=0.0):
+                keys = encode_keys(coords, GRID.shape_zyx).numpy()
+                true_keys = encode_keys(target, GRID.shape_zyx).numpy()
+                hits.append(np.isin(keys, true_keys))
+                probabilities.append(scores)
+                target_count += len(target)
+            expected_targets = run["comparison"]["exact_sweep"][0]["eligible_target"]
+            if target_count != expected_targets:
+                raise RuntimeError(f"Validation targets changed during the {name} sweep")
+            row = best_full_scene_breakpoint(
+                np.concatenate(probabilities), np.concatenate(hits),
+                baseline_tp=tp, baseline_union=union)
+            row.update(epoch=run["epoch"], steps=run["steps"], checkpoint_sha256=digest)
+            del probabilities, hits, model, saved
+        row["coarse_full_scene_exact_iou"] = float(coarse_iou)
+        result["models"][name] = row
+        # Keep valid completed runs available if the GPU process is interrupted.
+        saved_result = dict(result, models={**(previous.get("models", {}) if cache_matches else {}),
+                                            **result["models"]})
+        temporary = result_path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(saved_result, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(result_path)
+        (output / "full_scene_iou_top3.md").write_text(exhaustive_table(result), encoding="utf-8")
+
+    # Retain exactly this run's shortlist in the final report.
+    temporary = result_path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(result_path)
+    print("\n" + exhaustive_table(result))
+    print(f"Table: {output / 'full_scene_iou_top3.md'}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
@@ -183,6 +284,8 @@ def main() -> None:
     parser.add_argument("--output-root", type=Path)
     parser.add_argument("--workers", type=int, default=24)
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--full-scene-top-three", action="store_true",
+                        help="Shortlist by full-scene exact IoU, then test every score for the top three")
     args = parser.parse_args()
     if args.batch_size < 1 or args.workers < 0:
         parser.error("Batch size must be positive and workers nonnegative")
@@ -207,6 +310,36 @@ def main() -> None:
     device = torch.device("cuda")
     schedule = cosine_alpha_bars(device=device)
     ae_model = conditioner = loader = None
+    reference_hashes = None
+
+    def load_model(saved):
+        nonlocal ae_model, conditioner
+        identity = saved["identity"]
+        shared_grid = identity["architecture"] == SHARED_GRID_SPCONV
+        if ae_model is None:
+            decoder_checkpoint = next((path for path in decoder_paths
+                                       if path.is_file() and sha256(path) == reference_hashes[0]), None)
+            if (decoder_checkpoint is None or sha256(radar_checkpoint) != reference_hashes[1]
+                    or sha256(faulty_checkpoint) != reference_hashes[2]):
+                parser.error("Frozen radar, faulty-LiDAR, or decoder checkpoints do not match")
+            ae = torch.load(decoder_checkpoint, map_location="cpu", weights_only=True)
+            if ae["grid"] != asdict(GRID) or ae["model"] != {"width": 32, "levels": 1}:
+                parser.error("Expected the audited stride-2 width-32 Minkowski decoder")
+            ae_model = SparseVoxelAutoencoder(width=32, levels=1).to(device)
+            ae_model.load_state_dict(ae["model_state"])
+            ae_model.eval().requires_grad_(False)
+        if conditioner is None or conditioner.shared_grid != shared_grid:
+            conditioner = None
+            conditioner = FrozenConditioning(
+                radar_variant="voxel", lidar_variant="voxel", radar_checkpoint=radar_checkpoint,
+                lidar_checkpoint=faulty_checkpoint, device=device, shared_grid=shared_grid,
+                expected_decoder_sha256=reference_hashes[0],
+                expected_fault_manifests={split: sha256(paths.faulty_root / split / "manifest.json")
+                                          for split in ("train", "val")})
+        model = build_backbone(identity["architecture"], width=identity["backbone_width"]).to(device)
+        model.load_state_dict(saved["model"])
+        return model.eval().requires_grad_(False), ae_model, conditioner
+
     targets = {}
     floors = None
     output.mkdir(parents=True, exist_ok=True)
@@ -241,6 +374,12 @@ def main() -> None:
         prior = previous.get("models", {}).get(name, {})
         compatible = (prior.get("checkpoint_sha256") == digest and previous.get("frames") == report["frames"]
                       and (index == 0 or previous.get("precision_floors") == floors))
+        if compatible and args.full_scene_top_three:
+            report["models"][name] = prior
+            floors = previous["precision_floors"]
+            report["precision_floors"] = floors
+            print(f"Reusing saved grid sweep for {name} (epoch {prior['epoch']})", flush=True)
+            continue
         if compatible:
             proved, matched = best_matched_iou(prior["comparison"])
             if proved:
@@ -253,33 +392,10 @@ def main() -> None:
                 continue
         if index == 0 and not compatible:
             report["models"].clear()
-        shared_grid = identity["architecture"] == SHARED_GRID_SPCONV
-        if ae_model is None:
-            decoder_checkpoint = next((path for path in decoder_paths
-                                       if path.is_file() and sha256(path) == reference_hashes[0]), None)
-            if (decoder_checkpoint is None or sha256(radar_checkpoint) != reference_hashes[1]
-                    or sha256(faulty_checkpoint) != reference_hashes[2]):
-                parser.error("Frozen radar, faulty-LiDAR, or decoder checkpoints do not match")
-            ae = torch.load(decoder_checkpoint, map_location="cpu", weights_only=True)
-            if ae["grid"] != asdict(GRID) or ae["model"] != {"width": 32, "levels": 1}:
-                parser.error("Expected the audited stride-2 width-32 Minkowski decoder")
-            ae_model = SparseVoxelAutoencoder(width=32, levels=1).to(device)
-            ae_model.load_state_dict(ae["model_state"])
-            ae_model.eval().requires_grad_(False)
-        if conditioner is None or conditioner.shared_grid != shared_grid:
-            conditioner = None
-            conditioner = FrozenConditioning(
-                radar_variant="voxel", lidar_variant="voxel", radar_checkpoint=radar_checkpoint,
-                lidar_checkpoint=faulty_checkpoint, device=device, shared_grid=shared_grid,
-                expected_decoder_sha256=reference_hashes[0],
-                expected_fault_manifests={split: sha256(paths.faulty_root / split / "manifest.json")
-                                          for split in ("train", "val")})
-        model = build_backbone(identity["architecture"], width=identity["backbone_width"]).to(device)
-        model.load_state_dict(saved["model"])
-        model.eval().requires_grad_(False)
+        model, decoder, conditioner = load_model(saved)
         training = identity["training"]
         print(f"Scoring {name}, epoch {saved['epoch']} with {training['validation_steps']} steps", flush=True)
-        sweep = collect_scores(name, loader, model, ae_model, conditioner, schedule, device, training, targets)
+        sweep = collect_scores(name, loader, model, decoder, conditioner, schedule, device, training, targets)
         comparison, floors = score_thresholds(sweep, name, floors)
         if index == 0 and previous.get("precision_floors") != floors:
             report["models"].clear()
@@ -290,6 +406,9 @@ def main() -> None:
         write_report(output, report)
         del sweep, model, saved
 
+    if args.full_scene_top_three:
+        evaluate_top_three(report, output, loader, load_model, schedule, device, targets)
+        return
     print("\n" + markdown(report, matched_iou_only=True))
     print(f"Best matched-IoU table: {output / 'best_matched_iou.md'}")
     print(f"Full threshold table: {output / 'threshold_comparison.md'}")
