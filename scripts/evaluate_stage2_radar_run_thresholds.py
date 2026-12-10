@@ -17,7 +17,9 @@ from models.radar_lidar_stage1.sparse import encode_keys
 from models.radar_lidar_stage2.benchmark_backbones import SHARED_GRID_SPCONV, build_backbone
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.minkowski_completion import voxelize_bxyz
-from models.radar_lidar_stage2.parallel_threshold_sweep import BranchSweep, best_full_scene_breakpoint
+from models.radar_lidar_stage2.parallel_threshold_sweep import (
+    BranchSweep, best_full_scene_breakpoint, best_iou_breakpoints,
+)
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
@@ -74,6 +76,18 @@ def collect_scores(name, loader, model, decoder, conditioner, schedule, device, 
             minimum=sweep.thresholds[0]):
         sweep.add(coords, scores, target)
     return sweep
+
+
+def collect_exact_scores(name, loader, model, decoder, conditioner, schedule, device, training, targets):
+    probabilities, hits, target_count = [], [], 0
+    for coords, scores, target in scored_frames(
+            name, loader, model, decoder, conditioner, schedule, device, training, targets, minimum=0.0):
+        keys = encode_keys(coords, GRID.shape_zyx).numpy()
+        true_keys = encode_keys(target, GRID.shape_zyx).numpy()
+        hits.append(np.isin(keys, true_keys))
+        probabilities.append(scores)
+        target_count += len(target)
+    return np.concatenate(probabilities), np.concatenate(hits), target_count
 
 
 def exact_iou(row: dict) -> float:
@@ -241,21 +255,13 @@ def evaluate_top_three(report, output, loader, load_model, schedule, device, tar
         else:
             saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
             model, decoder, conditioner = load_model(saved)
-            probabilities, hits, target_count = [], [], 0
-            for coords, scores, target in scored_frames(
-                    name, loader, model, decoder, conditioner, schedule, device,
-                    saved["identity"]["training"], targets, minimum=0.0):
-                keys = encode_keys(coords, GRID.shape_zyx).numpy()
-                true_keys = encode_keys(target, GRID.shape_zyx).numpy()
-                hits.append(np.isin(keys, true_keys))
-                probabilities.append(scores)
-                target_count += len(target)
+            probabilities, hits, target_count = collect_exact_scores(
+                name, loader, model, decoder, conditioner, schedule, device,
+                saved["identity"]["training"], targets)
             expected_targets = run["comparison"]["exact_sweep"][0]["eligible_target"]
             if target_count != expected_targets:
                 raise RuntimeError(f"Validation targets changed during the {name} sweep")
-            row = best_full_scene_breakpoint(
-                np.concatenate(probabilities), np.concatenate(hits),
-                baseline_tp=tp, baseline_union=union)
+            row = best_full_scene_breakpoint(probabilities, hits, baseline_tp=tp, baseline_union=union)
             row.update(epoch=run["epoch"], steps=run["steps"], checkpoint_sha256=digest)
             del probabilities, hits, model, saved
         row["coarse_full_scene_exact_iou"] = float(coarse_iou)
@@ -276,6 +282,44 @@ def evaluate_top_three(report, output, loader, load_model, schedule, device, tar
     print(f"Table: {output / 'full_scene_iou_top3.md'}")
 
 
+def checkpoint_assets(saved, paths, checkpoint):
+    identity = saved["identity"]
+    if (identity["revision"] != REVISION or identity["grid"] != asdict(GRID) or
+            identity["architecture"] not in ("spconv_unet", SHARED_GRID_SPCONV) or
+            identity["radar_encoder"] != "voxel" or identity["faulty_lidar_encoder"] != "voxel" or
+            identity.get("min_distinct_radar_voxels") != 6):
+        raise ValueError(f"Unexpected radar experiment configuration in {checkpoint}")
+    _verify_manifest(identity, paths, "val")
+    return (identity["lidar_checkpoint_sha256"], identity["radar_checkpoint_sha256"],
+            identity["faulty_lidar_checkpoint_sha256"])
+
+
+def x0_iou_table(report: dict) -> str:
+    tp, union = report["baseline_tp"], report["baseline_union"]
+    baseline = tp / union
+    lines = [
+        f'# Four-step direct x0 threshold comparison ({report["frames"]:,} validation frames)',
+        "",
+        f'Faulty-LiDAR full-scene exact IoU **{baseline:.2%}**.',
+        "Each checkpoint is tested at every distinct cutoff for both exact-IoU objectives.",
+        "",
+        "| Objective | Epoch | Best threshold | In-gate exact IoU | Full-scene exact IoU | Full-scene gain (pp) | Added TP | Added FP |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for key, title in (("gate", "In-gate"), ("full_scene", "Full-scene")):
+        ordered = sorted(report["checkpoints"],
+                         key=lambda run: run["thresholds"][key]["iou"], reverse=True)
+        for run in ordered:
+            row = run["thresholds"][key]
+            added_tp, added_fp = row["exact_tp"], row["false_positive"]
+            gate = added_tp / (run["gate_targets"] + added_fp)
+            scene = (tp + added_tp) / (union + added_fp)
+            threshold = "No additions" if row["threshold"] is None else f'{row["threshold"]:.9g}'
+            lines.append(f'| {title} | {run["epoch"]} | {threshold} | {gate:.2%} | {scene:.2%} | '
+                         f'{(scene - baseline) * 100:+.2f} | {added_tp:,} | {added_fp:,} |')
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
@@ -284,9 +328,16 @@ def main() -> None:
     parser.add_argument("--output-root", type=Path)
     parser.add_argument("--workers", type=int, default=24)
     parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--full-scene-top-three", action="store_true",
-                        help="Shortlist by full-scene exact IoU, then test every score for the top three")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--full-scene-top-three", action="store_true",
+                      help="Shortlist by full-scene exact IoU, then test every score for the top three")
+    mode.add_argument("--four-step-x0-iou", action="store_true",
+                      help="Test both exact-IoU objectives on saved four-step direct x0 checkpoints")
+    parser.add_argument("--extra-checkpoint", type=Path, action="append", default=[],
+                        help="Include another saved checkpoint in four-step direct x0 testing")
     args = parser.parse_args()
+    if args.extra_checkpoint and not args.four_step_x0_iou:
+        parser.error("--extra-checkpoint requires --four-step-x0-iou")
     if args.batch_size < 1 or args.workers < 0:
         parser.error("Batch size must be positive and workers nonnegative")
     if not torch.cuda.is_available():
@@ -341,8 +392,61 @@ def main() -> None:
         return model.eval().requires_grad_(False), ae_model, conditioner
 
     targets = {}
-    floors = None
     output.mkdir(parents=True, exist_ok=True)
+    if args.four_step_x0_iou:
+        best_path = source / RUNS["4-step direct x0, shared-grid"]
+        final_path = best_path.with_name("last.ckpt")
+        if not best_path.is_file():
+            parser.error(f"Missing four-step direct x0 best checkpoint: {best_path}")
+        checkpoints = [best_path, *([final_path] if final_path.is_file() else []), *args.extra_checkpoint]
+        result = {"checkpoints": []}
+        baseline = None
+        seen = set()
+        for checkpoint in checkpoints:
+            saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            digest = sha256(checkpoint)
+            if digest in seen:
+                continue
+            seen.add(digest)
+            identity = saved["identity"]
+            training = identity["training"]
+            hashes = checkpoint_assets(saved, paths, checkpoint)
+            if (identity["architecture"] != SHARED_GRID_SPCONV or
+                    training.get("prediction_type") != "x0" or training["validation_steps"] != 4):
+                parser.error(f"Expected a four-step shared-grid direct x0 checkpoint: {checkpoint}")
+            if loader is None:
+                reference_hashes = hashes
+                loader, result["frames"] = _build_loader(paths, "val", limit=None, batch_size=args.batch_size)
+            if hashes != reference_hashes:
+                parser.error(f"Frozen assets in {checkpoint} differ from the run's best checkpoint")
+            model, decoder, conditioner = load_model(saved)
+            scores, hits, target_count = collect_exact_scores(
+                f"Four-step direct x0, epoch {saved['epoch']}", loader, model, decoder,
+                conditioner, schedule, device, training, targets)
+            if baseline is None:
+                history_entry = {"epoch": saved["epoch"], "checkpoint": str(best_path),
+                                 "comparison": {"exact_sweep": [{"eligible_target": target_count}]}}
+                baseline = baseline_counts({"frames": result["frames"], "models": {"best": history_entry}})
+                result["baseline_tp"], result["baseline_union"] = baseline
+                expected_targets = target_count
+            if target_count != expected_targets:
+                raise RuntimeError(f"Validation targets changed during the {checkpoint.name} sweep")
+            gate, full = best_iou_breakpoints(scores, hits, ((0, target_count), baseline))
+            result["checkpoints"].append({
+                "epoch": saved["epoch"], "checkpoint": str(checkpoint),
+                "checkpoint_sha256": digest, "gate_targets": target_count,
+                "thresholds": {"gate": gate, "full_scene": full}})
+            del scores, hits, model, saved
+            result_path = output / "four_step_x0_iou_thresholds.json"
+            temporary = result_path.with_suffix(".json.tmp")
+            temporary.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(result_path)
+            (output / "four_step_x0_iou_thresholds.md").write_text(x0_iou_table(result), encoding="utf-8")
+        print("\n" + x0_iou_table(result))
+        print(f"Table: {output / 'four_step_x0_iou_thresholds.md'}")
+        return
+
+    floors = None
     previous_path = output / "threshold_comparison.json"
     previous = json.loads(previous_path.read_text(encoding="utf-8")) if previous_path.is_file() else {}
     report = {"frames": 0, "models": dict(previous.get("models", {}))}
@@ -357,14 +461,7 @@ def main() -> None:
             continue
         saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
         identity = saved["identity"]
-        if (identity["revision"] != REVISION or identity["grid"] != asdict(GRID) or
-                identity["architecture"] not in ("spconv_unet", SHARED_GRID_SPCONV) or
-                identity["radar_encoder"] != "voxel" or identity["faulty_lidar_encoder"] != "voxel" or
-                identity.get("min_distinct_radar_voxels") != 6):
-            parser.error(f"Unexpected radar experiment configuration in {checkpoint}")
-        _verify_manifest(identity, paths, "val")
-        frozen_hashes = (identity["lidar_checkpoint_sha256"], identity["radar_checkpoint_sha256"],
-                         identity["faulty_lidar_checkpoint_sha256"])
+        frozen_hashes = checkpoint_assets(saved, paths, checkpoint)
         if index == 0:
             reference_hashes = frozen_hashes
             loader, report["frames"] = _build_loader(paths, "val", limit=None, batch_size=args.batch_size)

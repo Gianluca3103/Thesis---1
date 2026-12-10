@@ -12,33 +12,42 @@ from .eligible_occupancy_metrics import occupancy_counts
 from .sparse_geometry import GRID
 
 
-def best_full_scene_breakpoint(probability: np.ndarray, occupied: np.ndarray, *,
-                               baseline_tp: int, baseline_union: int) -> dict:
-    """Find the exact-scene IoU optimum over all distinct predicted scores."""
+def best_iou_breakpoints(probability: np.ndarray, occupied: np.ndarray,
+                         baselines: tuple[tuple[int, int], ...]) -> list[dict]:
+    """Maximize each IoU objective over one shared ordering of score cutoffs."""
     if (probability.ndim != 1 or occupied.shape != probability.shape
             or not np.isfinite(probability).all()
             or np.any(probability < 0) or np.any(probability > 1)
-            or not 0 <= baseline_tp <= baseline_union or not baseline_union):
-        raise ValueError("Invalid cached occupancy scores or full-scene baseline")
-    best = {"threshold": None, "exact_tp": 0, "false_positive": 0,
-            "full_scene_exact_iou": baseline_tp / baseline_union}
+            or any(not 0 <= tp <= union or not union for tp, union in baselines)):
+        raise ValueError("Invalid cached occupancy scores or IoU baseline")
+
+    best = [{"threshold": None, "exact_tp": 0, "false_positive": 0, "iou": tp / union}
+            for tp, union in baselines]
     if not len(probability):
         return best
-
     order = np.argsort(probability)[::-1]
     descending = probability[order]
     # Include every voxel at a tied score before measuring that threshold.
     ends = np.flatnonzero(np.r_[descending[:-1] != descending[1:], True])
     true = np.cumsum(occupied[order], dtype=np.int64)[ends]
     false = ends + 1 - true
-    iou = (baseline_tp + true) / (baseline_union + false)
-    # Descending thresholds also visit smaller prediction sets first.
-    index = int(np.argmax(iou))
-    tp, fp = int(true[index]), int(false[index])
-    if (baseline_tp + tp) * baseline_union > baseline_tp * (baseline_union + fp):
-        best = {"threshold": float(descending[ends[index]]), "exact_tp": tp,
-                "false_positive": fp, "full_scene_exact_iou": float(iou[index])}
+    for goal, (baseline_tp, baseline_union) in enumerate(baselines):
+        iou = (baseline_tp + true) / (baseline_union + false)
+        # Descending thresholds also visit smaller prediction sets first.
+        index = int(np.argmax(iou))
+        tp, fp = int(true[index]), int(false[index])
+        if (baseline_tp + tp) * baseline_union > baseline_tp * (baseline_union + fp):
+            best[goal] = {"threshold": float(descending[ends[index]]), "exact_tp": tp,
+                          "false_positive": fp, "iou": float(iou[index])}
     return best
+
+
+def best_full_scene_breakpoint(probability: np.ndarray, occupied: np.ndarray, *,
+                               baseline_tp: int, baseline_union: int) -> dict:
+    """Find the exact-scene IoU optimum over all distinct predicted scores."""
+    result, = best_iou_breakpoints(probability, occupied, ((baseline_tp, baseline_union),))
+    result["full_scene_exact_iou"] = result.pop("iou")
+    return result
 
 
 class BranchSweep:
