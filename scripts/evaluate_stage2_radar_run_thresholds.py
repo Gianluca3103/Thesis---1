@@ -13,7 +13,7 @@ from tqdm import tqdm
 
 from models.lidar_minkowski_ae import SparseVoxelAutoencoder
 from models.radar_lidar_stage1.sparse import encode_keys
-from models.radar_lidar_stage2.benchmark_backbones import build_backbone
+from models.radar_lidar_stage2.benchmark_backbones import SHARED_GRID_SPCONV, build_backbone
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.minkowski_completion import voxelize_bxyz
 from models.radar_lidar_stage2.parallel_threshold_sweep import BranchSweep
@@ -26,11 +26,13 @@ from scripts.train_stage2_minkowski_completion import REVISION, _build_loader
 
 
 RUNS = {
-    "Original epsilon": "radar_stage2/voxel_voxel",
-    "Epsilon, BCE 1": "radar_scratch_grad32/radar",
-    "Epsilon, BCE 2": "radar_scratch_grad32_bce2/radar",
-    "Direct x0, BCE 2": "radar_scratch_grad32_bce2_x0/radar",
-    "8-step epsilon, MSE 0.2 / BCE 1": "radar_scratch_steps8_grad8_mse0.2/radar",
+    "Original epsilon": "radar_stage2/voxel_voxel/best_iou.ckpt",
+    "Epsilon, BCE 1": "radar_scratch_grad32/radar/best_iou.ckpt",
+    "Epsilon, BCE 2": "radar_scratch_grad32_bce2/radar/best_iou.ckpt",
+    "Direct x0, BCE 2": "radar_scratch_grad32_bce2_x0/radar/best_iou.ckpt",
+    "8-step epsilon, MSE 0.2 / BCE 1": "radar_scratch_steps8_grad8_mse0.2/radar/best_iou.ckpt",
+    "4-step shared-grid, best": "radar_scratch_steps4_grad4_mse0.2_shared_grid/radar/best_iou.ckpt",
+    "4-step shared-grid, final": "radar_scratch_steps4_grad4_mse0.2_shared_grid/radar/last.ckpt",
 }
 REFERENCE_THRESHOLD = 0.503
 
@@ -163,7 +165,7 @@ def main() -> None:
     previous = json.loads(previous_path.read_text(encoding="utf-8")) if previous_path.is_file() else {}
     report = {"frames": 0, "models": dict(previous.get("models", {}))}
     for index, (name, relative) in enumerate(RUNS.items()):
-        checkpoint = source / relative / "best_iou.ckpt"
+        checkpoint = source / relative
         if not checkpoint.is_file():
             if index == 0:
                 parser.error(f"Missing original checkpoint needed for matched precision: {checkpoint}")
@@ -174,7 +176,7 @@ def main() -> None:
         saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
         identity = saved["identity"]
         if (identity["revision"] != REVISION or identity["grid"] != asdict(GRID) or
-                identity["architecture"] != "spconv_unet" or
+                identity["architecture"] not in ("spconv_unet", SHARED_GRID_SPCONV) or
                 identity["radar_encoder"] != "voxel" or identity["faulty_lidar_encoder"] != "voxel" or
                 identity.get("min_distinct_radar_voxels") != 6):
             parser.error(f"Unexpected radar experiment configuration in {checkpoint}")
@@ -198,6 +200,7 @@ def main() -> None:
             continue
         if index == 0:
             report["models"].clear()
+        shared_grid = identity["architecture"] == SHARED_GRID_SPCONV
         if ae_model is None:
             decoder_checkpoint = next((path for path in decoder_paths
                                        if path.is_file() and sha256(path) == reference_hashes[0]), None)
@@ -210,9 +213,11 @@ def main() -> None:
             ae_model = SparseVoxelAutoencoder(width=32, levels=1).to(device)
             ae_model.load_state_dict(ae["model_state"])
             ae_model.eval().requires_grad_(False)
+        if conditioner is None or conditioner.shared_grid != shared_grid:
+            conditioner = None
             conditioner = FrozenConditioning(
                 radar_variant="voxel", lidar_variant="voxel", radar_checkpoint=radar_checkpoint,
-                lidar_checkpoint=faulty_checkpoint, device=device,
+                lidar_checkpoint=faulty_checkpoint, device=device, shared_grid=shared_grid,
                 expected_decoder_sha256=reference_hashes[0],
                 expected_fault_manifests={split: sha256(paths.faulty_root / split / "manifest.json")
                                           for split in ("train", "val")})
