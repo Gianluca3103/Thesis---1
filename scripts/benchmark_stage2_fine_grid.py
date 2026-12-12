@@ -14,6 +14,7 @@ import torch
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
+    parser.add_argument("--spconv-levels", type=int, choices=(3, 4), default=4)
     parser.add_argument("--frames", type=int, default=96,
                         help="Measured frames per trial after 64 warmup frames")
     args = parser.parse_args()
@@ -26,7 +27,8 @@ def main() -> None:
     radar = cache / "radar_filtered_cache6vox_1p6m"
     vod = (args.base.parent / "View-of-Delft" / "view_of_delft_detection_PUBLIC" /
            "view_of_delft_PUBLIC")
-    last = run / "spconv" / "last.ckpt"
+    denoiser = "spconv_3level" if args.spconv_levels == 3 else "spconv"
+    last = run / denoiser / "last.ckpt"
     resume = last.is_file()
     training = {
         "lr": 2e-4, "latent_scale": 4.0, "prediction_type": "x0",
@@ -35,7 +37,8 @@ def main() -> None:
     }
     if resume:
         identity = torch.load(last, map_location="meta", weights_only=True)["identity"]
-        if identity["architecture"] != "spconv_unet_fine_grid":
+        if (identity["architecture"] != "spconv_unet_fine_grid" or
+                identity.get("spconv_levels", 4) != args.spconv_levels):
             raise ValueError(f"Expected a fine-grid SpConv checkpoint at {last}")
         training.update(identity["training"])
         training.pop("batch_size")
@@ -51,7 +54,7 @@ def main() -> None:
         "--lidar-checkpoint", str(autoencoders / "clean_lidar" / "best.ckpt"),
         "--faulty-lidar-checkpoint", str(autoencoders / "faulty_lidar_voxel" / "best.ckpt"),
         "--radar-checkpoint", str(autoencoders / "radar_voxel" / "best.ckpt"),
-        "--architecture", "spconv_unet_fine_grid",
+        "--architecture", "spconv_unet_fine_grid", "--spconv-levels", str(args.spconv_levels),
         "--radar-encoder", "voxel", "--faulty-lidar-encoder", "voxel",
         "--benchmark-frames", str(args.frames), "--benchmark-timing",
     ]
@@ -133,7 +136,8 @@ def main() -> None:
                     key=lambda trial: trial["frames_per_second"], reverse=True)
     best = ranked[0] if ranked else None
     report = output / "results.json"
-    report.write_text(json.dumps({"selected": best, "trials": trials}, indent=2) + "\n")
+    report.write_text(json.dumps({"spconv_levels": args.spconv_levels, "selected": best,
+                                  "trials": trials}, indent=2) + "\n")
     if best is None:
         raise RuntimeError(f"No trial left 10% GPU memory headroom. See {report}")
     print(f"Fastest with memory headroom: {best['name']} at "

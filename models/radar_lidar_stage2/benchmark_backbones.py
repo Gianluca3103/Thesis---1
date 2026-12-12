@@ -147,18 +147,22 @@ class SpConvUNet(nn.Module):
 
 
 class SpConvGridUNet(nn.Module):
-    """Four-resolution sparse U-Net returning features on its input sites."""
+    """Sparse U-Net returning features on its input sites."""
 
     widths = (64, 128, 256, 256)
 
-    def __init__(self, fusion: nn.Module, *, output_channels: int, latent_stride: int):
+    def __init__(self, fusion: nn.Module, *, output_channels: int, latent_stride: int,
+                 levels: int = 4):
         super().__init__()
+        if levels not in (3, 4):
+            raise ValueError("SpConv U-Net supports three or four levels")
         try:
             import spconv.pytorch as spconv
         except ImportError as exc:
             raise RuntimeError("Install the CUDA SpConv package") from exc
         self.spconv = spconv
         self.latent_stride = latent_stride
+        self.widths = self.widths[:levels]
         self.fusion = fusion
         transitions = list(zip(self.widths[:-1], self.widths[1:]))
         self.encoder = nn.ModuleList(
@@ -213,11 +217,11 @@ class SpConvGridUNet(nn.Module):
 class SharedGridSpConvUNet(SpConvGridUNet):
     """Fuse the noisy LiDAR latent with measured LiDAR and radar features."""
 
-    def __init__(self, *, latent_channels=LATENT_CHANNELS, latent_stride=2):
+    def __init__(self, *, latent_channels=LATENT_CHANNELS, latent_stride=2, levels: int = 4):
         super().__init__(
             CommonFusion(radar_channels=latent_channels, output_channels=self.widths[0],
                          latent_channels=latent_channels, latent_stride=latent_stride),
-            output_channels=latent_channels, latent_stride=latent_stride)
+            output_channels=latent_channels, latent_stride=latent_stride, levels=levels)
 
     def forward(self, parents, noisy, faulty, radar, present, timestep):
         features = self.fusion(parents, noisy, faulty, radar, present, timestep)
@@ -479,7 +483,9 @@ class TFDMDerivedMambaDenoiser(nn.Module):
 
 
 def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
-                   width: int | None = None) -> nn.Module:
+                   width: int | None = None, spconv_levels: int = 4) -> nn.Module:
+    if spconv_levels != 4 and architecture not in (SHARED_GRID_SPCONV, FINE_GRID_SPCONV):
+        raise ValueError("Changing SpConv levels requires a shared-grid or fine-grid SpConv U-Net")
     if architecture == "minkowski_unet":
         if width is not None:
             raise ValueError("The Minkowski baseline topology is fixed")
@@ -490,10 +496,11 @@ def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
         return SpConvUNet(radar_channels=radar_channels)
     if architecture in (SHARED_GRID_SPCONV, FINE_GRID_SPCONV):
         if width is not None:
-            raise ValueError("Shared-grid SpConv widths are fixed to 64, 128, 256, 256")
+            raise ValueError("Shared-grid SpConv uses a fixed channel progression")
         if architecture == FINE_GRID_SPCONV:
-            return SharedGridSpConvUNet(latent_channels=FINE_CHANNELS, latent_stride=1)
-        return SharedGridSpConvUNet()
+            return SharedGridSpConvUNet(latent_channels=FINE_CHANNELS, latent_stride=1,
+                                        levels=spconv_levels)
+        return SharedGridSpConvUNet(levels=spconv_levels)
     if architecture == "trellis_transformer":
         return TrellisSparseTransformer(radar_channels=radar_channels,
                                         width=width or 160)

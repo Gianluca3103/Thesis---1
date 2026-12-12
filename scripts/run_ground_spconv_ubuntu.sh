@@ -4,7 +4,13 @@
 
   BASE="${BASE:-$HOME}"
   CACHE="${CACHE:-$BASE/Cache}"
-  OUT="${OUT:-$BASE/sensor_fusion_outputs/stage2_ground_ransac_spconv}"
+  SPCONV_LEVELS="${SPCONV_LEVELS:-4}"
+  case "$SPCONV_LEVELS" in
+    3) RUN_NAME=stage2_ground_ransac_spconv_3level ;;
+    4) RUN_NAME=stage2_ground_ransac_spconv ;;
+    *) printf 'SPCONV_LEVELS must be 3 or 4\n' >&2; exit 2 ;;
+  esac
+  OUT="${OUT:-$BASE/sensor_fusion_outputs/$RUN_NAME}"
   CODE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
   EPOCHS="${EPOCHS:-75}"
   BATCH_SIZE="${BATCH_SIZE:-2}"
@@ -30,7 +36,7 @@
   if [[ -s "$OUT/last.ckpt" ]]; then resume=(--resume); fi
 
   "$STAGE2_PY" -u -m scripts.train_ground_lidar_completion \
-    --backbone spconv --data-cache-root "$CACHE/fixed_frames" \
+    --backbone spconv --spconv-levels "$SPCONV_LEVELS" --data-cache-root "$CACHE/fixed_frames" \
     --faulty-root "$CACHE/partial_loss_faults" --fault-region-root "$CACHE/fault_regions" \
     --epochs "$EPOCHS" --batch-size "$BATCH_SIZE" --workers "$WORKERS" \
     --steps "$STEPS" --reconstruction-every 1 --output-root "$OUT" \

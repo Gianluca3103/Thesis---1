@@ -374,10 +374,14 @@ def main() -> None:
             not 2 <= radar_settings["steps"] <= 1000):
         parser.error("Invalid diffusion steps or occupancy threshold")
     view = RangeView(**ground_identity["view"])
-    ground_model = build_ground_model(config.get("backbone", "dense"), config["width"]).to(device)
+    ground_model = build_ground_model(
+        config.get("backbone", "dense"), config["width"],
+        spconv_levels=config.get("spconv_levels", 4)).to(device)
     ground_model.load_state_dict(ground["model"])
     ground_model.eval().requires_grad_(False)
-    radar_model = build_backbone(identity["architecture"], width=identity["backbone_width"]).to(device)
+    radar_model = build_backbone(
+        identity["architecture"], width=identity["backbone_width"],
+        spconv_levels=identity.get("spconv_levels", 4)).to(device)
     radar_model.load_state_dict(radar["model"])
     radar_model.eval().requires_grad_(False)
     fine_grid = identity["architecture"] == FINE_GRID_SPCONV

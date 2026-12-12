@@ -12,6 +12,12 @@
   GRADIENT_STEPS="${GRADIENT_STEPS:-$STEPS}"
   AE_EPOCHS="${AE_EPOCHS:-100}"
   STAGE2_EPOCHS="${STAGE2_EPOCHS:-100}"
+  SPCONV_LEVELS="${SPCONV_LEVELS:-4}"
+  case "$SPCONV_LEVELS" in
+    3) DENOISER_NAME=spconv_3level ;;
+    4) DENOISER_NAME=spconv ;;
+    *) printf 'SPCONV_LEVELS must be 3 or 4\n' >&2; exit 2 ;;
+  esac
   MODE="${1:-train}"
   BATCH_SIZE="${BATCH_SIZE:-}"
   MICROBATCH_SIZE=1
@@ -51,13 +57,13 @@
   cd "$CODE"
   export PYTHONPATH="$CODE${PYTHONPATH:+:$PYTHONPATH}"
   RADAR="$CACHE/radar_filtered_cache6vox_1p6m"
-  DENOISER="$OUT/spconv"
+  DENOISER="$OUT/$DENOISER_NAME"
   mkdir -p "$DENOISER"
   resume=()
   if [[ -s "$DENOISER/last.ckpt" ]]; then resume=(--resume "$DENOISER/last.ckpt"); fi
 
-  printf '\nFine-grid SpConv | batch %s | workers %s | activation checkpointing %s\n' \
-    "$BATCH_SIZE" "$WORKERS" "$checkpointing"
+  printf '\nFine-grid SpConv | batch %s | workers %s | activation checkpointing %s | %s levels\n' \
+    "$BATCH_SIZE" "$WORKERS" "$checkpointing" "$SPCONV_LEVELS"
   "$STAGE2_PY" -u -m scripts.train_stage2_minkowski_completion \
     --vod-root "$VOD" --data-cache-root "$CACHE/fixed_frames" \
     --support-cache-root "$CACHE/radar_support6vox_1p6m" --min-distinct-radar-voxels 6 \
@@ -66,7 +72,8 @@
     --lidar-checkpoint "$OUT/autoencoders/clean_lidar/best.ckpt" \
     --faulty-lidar-checkpoint "$OUT/autoencoders/faulty_lidar_voxel/best.ckpt" \
     --radar-checkpoint "$OUT/autoencoders/radar_voxel/best.ckpt" \
-    --architecture spconv_unet_fine_grid --radar-encoder voxel --faulty-lidar-encoder voxel \
+    --architecture spconv_unet_fine_grid --spconv-levels "$SPCONV_LEVELS" \
+    --radar-encoder voxel --faulty-lidar-encoder voxel \
     --prediction-type x0 --mse-weight 0.2 --bce-weight 2 \
     --rollout-steps "$STEPS" --gradient-steps "$GRADIENT_STEPS" --validation-steps "$STEPS" \
     --select-tuned-iou-checkpoints --epochs "$STAGE2_EPOCHS" \

@@ -13,9 +13,10 @@ from models.radar_lidar_stage2.ground_spconv_diffusion import ground_voxel_input
 
 
 class FixtureUNet(nn.Module):
-    def __init__(self, fusion, *, output_channels, latent_stride):
+    def __init__(self, fusion, *, output_channels, latent_stride, levels):
         super().__init__()
         assert latent_stride == 1
+        assert levels == 3
         self.fusion = fusion
         self.output = nn.Linear(64, output_channels)
 
@@ -47,7 +48,7 @@ class GroundSpConvTest(unittest.TestCase):
 
     def test_losses_and_target_free_sampling_use_the_same_voxel_setup(self):
         with patch("models.radar_lidar_stage2.ground_spconv_diffusion.SpConvGridUNet", FixtureUNet):
-            model = build_ground_model("spconv", 64)
+            model = build_ground_model("spconv", 64, spconv_levels=3)
         schedule = alpha_schedule(torch.device("cpu"))
         zeros = torch.zeros_like(self.candidates, dtype=torch.float32)
         offsets = torch.zeros((2, 3, 2, 3))

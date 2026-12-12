@@ -54,12 +54,14 @@ class GroundRangeUNet(nn.Module):
         return geometry[:, :1], 0.25 * geometry[:, 1:].tanh()
 
 
-def build_ground_model(backbone: str, width: int) -> nn.Module:
+def build_ground_model(backbone: str, width: int, *, spconv_levels: int = 4) -> nn.Module:
     if backbone == "dense":
+        if spconv_levels != 4:
+            raise ValueError("Changing SpConv levels requires the ground SpConv backbone")
         return GroundRangeUNet(width)
     if backbone == "spconv" and width == GroundSpConvUNet.base_width:
-        return GroundSpConvUNet()
-    raise ValueError("Ground SpConv uses fixed widths 64, 128, 256, 256")
+        return GroundSpConvUNet(levels=spconv_levels)
+    raise ValueError("Ground SpConv uses a fixed channel progression starting at width 64")
 
 
 def alpha_schedule(device: torch.device, timesteps: int = 1000) -> torch.Tensor:

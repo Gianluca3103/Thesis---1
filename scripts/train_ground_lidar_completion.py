@@ -248,6 +248,8 @@ def main():
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--backbone", choices=("dense", "spconv"), default="dense")
+    parser.add_argument("--spconv-levels", type=int, choices=(3, 4), default=4,
+                        help="Use 64/128/256 channels with 3 levels or add a fourth 256-channel level")
     parser.add_argument("--width", type=int, help="Defaults to 24 for dense or 64 for SpConv")
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--bce-weight", type=float, default=1.0)
@@ -263,6 +265,8 @@ def main():
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
+    if args.spconv_levels != 4 and args.backbone != "spconv":
+        parser.error("--spconv-levels 3 requires the ground SpConv backbone")
     if args.width is None:
         args.width = GroundSpConvUNet.base_width if args.backbone == "spconv" else 24
     if (min(args.epochs, args.batch_size, args.reconstruction_every) < 1 or
@@ -283,6 +287,8 @@ def main():
                      if not isinstance(value, Path) and key not in ("epochs", "resume", "workers")}
     if args.backbone == "dense":
         del configuration["backbone"]
+    if args.spconv_levels == 4:
+        del configuration["spconv_levels"]
     identity = {"version": VERSION, "train": train.identity, "val": val.identity,
                 "view": asdict(view), "configuration": configuration}
     out = args.output_root
@@ -295,7 +301,7 @@ def main():
     saved = torch.load(last, map_location="cpu", weights_only=True) if args.resume else None
     if saved is not None and saved.get("identity") != identity:
         parser.error("Checkpoint and requested run do not match")
-    model = build_ground_model(args.backbone, args.width).to(device)
+    model = build_ground_model(args.backbone, args.width, spconv_levels=args.spconv_levels).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     state = restore(saved, args.early_stop_patience)
     start = 1
@@ -316,7 +322,8 @@ def main():
                           collate_fn=_rows)
 
     train_loader, val_loader = loader(train, True), loader(val)
-    print(f"Ground LiDAR {len(train)} train / {len(val)} val | {args.backbone} U-Net | "
+    widths = f" {'/'.join(map(str, model.backbone.widths))}" if args.backbone == "spconv" else ""
+    print(f"Ground LiDAR {len(train)} train / {len(val)} val | {args.backbone} U-Net{widths} | "
           f"{sum(parameter.numel() for parameter in model.parameters()):,} trainable parameters | "
           f"BCE weight {args.bce_weight:g} | Offset weight {args.offset_weight:g}", flush=True)
     for epoch in range(start, args.epochs + 1):

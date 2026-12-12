@@ -68,12 +68,12 @@ class GroundSpConvUNet(nn.Module):
 
     base_width = SpConvGridUNet.widths[0]
 
-    def __init__(self):
+    def __init__(self, *, levels: int = 4):
         super().__init__()
         width = self.base_width
         self.backbone = SpConvGridUNet(
             nn.Sequential(nn.Linear(SITE_CHANNELS + 4, width), nn.SiLU()),
-            output_channels=width, latent_stride=1)
+            output_channels=width, latent_stride=1, levels=levels)
         self.ray_head = nn.Sequential(nn.Linear(width + RAY_CHANNELS + 1, width), nn.SiLU())
         self.noise = nn.Linear(width, 1)
         self.geometry = nn.Sequential(nn.Linear(width + 1, width), nn.SiLU(), nn.Linear(width, 4))

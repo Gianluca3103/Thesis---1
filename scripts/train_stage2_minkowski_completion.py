@@ -807,6 +807,8 @@ def main() -> None:
     parser.add_argument("--faulty-lidar-checkpoint", type=Path)
     parser.add_argument("--architecture", choices=(*ARCHITECTURES, SHARED_GRID_SPCONV, FINE_GRID_SPCONV),
                         default="minkowski_unet")
+    parser.add_argument("--spconv-levels", type=int, choices=(3, 4), default=4,
+                        help="Use 64/128/256 channels with 3 levels or add a fourth 256-channel level")
     parser.add_argument("--backbone-width", type=int)
     parser.add_argument("--radar-encoder", choices=("voxel", "pointnet2"),
                         default="pointnet2")
@@ -895,6 +897,8 @@ def main() -> None:
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
     fine_grid = args.architecture == FINE_GRID_SPCONV
     shared_grid = fine_grid or args.architecture == SHARED_GRID_SPCONV
+    if args.spconv_levels != 4 and not shared_grid:
+        parser.error("--spconv-levels 3 requires a shared-grid or fine-grid SpConv U-Net")
     if shared_grid and (args.radar_encoder != "voxel" or args.faulty_lidar_encoder != "voxel"):
         parser.error("Shared-grid SpConv requires the voxel LiDAR and radar encoders")
     if args.configuration_id is not None and (
@@ -912,7 +916,8 @@ def main() -> None:
     autoencoder = build_lidar_autoencoder(**expected_ae).to(device)
     autoencoder.load_state_dict(saved_ae["model_state"])
     autoencoder.eval().requires_grad_(False)
-    model = build_backbone(args.architecture, width=args.backbone_width).to(device)
+    model = build_backbone(args.architecture, width=args.backbone_width,
+                           spconv_levels=args.spconv_levels).to(device)
     conditioner = None
     if args.faulty_lidar_encoder != "minkowski":
         conditioner = FrozenConditioning(
@@ -961,6 +966,8 @@ def main() -> None:
         identity["radar_width"] = conditioner.radar_model.encoder_width
     if shared_grid:
         identity["radar_width"] = conditioner.radar_channels
+    if args.spconv_levels != 4:
+        identity["spconv_levels"] = args.spconv_levels
     if fine_grid:
         identity["latent_sites"] = "radar-gate fine voxels, independent of clean/faulty LiDAR"
         identity["latent_channels"] = FINE_CHANNELS
@@ -1020,6 +1027,8 @@ def main() -> None:
         train_loader, n_train = _build_loader(args, "train", limit=args.train_limit,
                                               batch_size=args.batch_size)
         latent_layout = f"stride-1 latent, {FINE_CHANNELS} channels; " if fine_grid else ""
+        if shared_grid:
+            latent_layout += f"SpConv widths {'/'.join(map(str, model.widths))}; "
         print(f"Stage II {args.architecture}: {sum(p.numel() for p in model.parameters()):,} "
               f"trainable parameters; {n_train} train / {n_val} val frames; "
               f"frozen LiDAR decoder; {latent_layout}"
