@@ -146,12 +146,12 @@ class SpConvUNet(nn.Module):
         return _aligned(coarse_bxyz, output, parents)
 
 
-class SharedGridSpConvUNet(nn.Module):
-    """Four-resolution denoiser returning features on the input latent sites."""
+class SpConvGridUNet(nn.Module):
+    """Four-resolution sparse U-Net returning features on its input sites."""
 
     widths = (64, 128, 256, 256)
 
-    def __init__(self, *, latent_channels=LATENT_CHANNELS, latent_stride=2):
+    def __init__(self, fusion: nn.Module, *, output_channels: int, latent_stride: int):
         super().__init__()
         try:
             import spconv.pytorch as spconv
@@ -159,8 +159,7 @@ class SharedGridSpConvUNet(nn.Module):
             raise RuntimeError("Install the CUDA SpConv package") from exc
         self.spconv = spconv
         self.latent_stride = latent_stride
-        self.fusion = CommonFusion(radar_channels=latent_channels, output_channels=self.widths[0],
-                                   latent_channels=latent_channels, latent_stride=latent_stride)
+        self.fusion = fusion
         transitions = list(zip(self.widths[:-1], self.widths[1:]))
         self.encoder = nn.ModuleList(
             spconv.SubMConv3d(width, width, 3, padding=1, indice_key=f"shared_encoder_{level}")
@@ -177,16 +176,15 @@ class SharedGridSpConvUNet(nn.Module):
             for level, width in enumerate(self.widths[:-1]))
         self.skip_norm = nn.ModuleList(nn.LayerNorm(width) for width in self.widths[:-1])
         self.decoder_norm = nn.ModuleList(nn.LayerNorm(width) for width in self.widths[:-1])
-        self.head = nn.Linear(self.widths[0], latent_channels)
+        self.head = nn.Linear(self.widths[0], output_channels)
 
-    def forward(self, parents, noisy, faulty, radar, present, timestep):
-        features = self.fusion(parents, noisy, faulty, radar, present, timestep)
+    def forward_sites(self, parents, features, batch_size):
         if not len(parents):
-            return noisy
+            return features.new_empty((0, self.head.out_features))
         compact = torch.cat((parents[:, :1], parents[:, [3, 2, 1]] // self.latent_stride), 1)
         spatial_shape = tuple(size // self.latent_stride for size in GRID.shape_zyx)
         sparse = self.spconv.SparseConvTensor(
-            features, compact.int(), spatial_shape, batch_size=len(timestep))
+            features, compact.int(), spatial_shape, batch_size=batch_size)
         skips = []
         for level, (block, norm) in enumerate(zip(self.encoder, self.encoder_norm)):
             if level:
@@ -210,6 +208,22 @@ class SharedGridSpConvUNet(nn.Module):
         output_sites = torch.cat((sparse.indices[:, :1],
                                   sparse.indices[:, [3, 2, 1]] * self.latent_stride), 1)
         return _aligned(output_sites, self.head(sparse.features), parents)
+
+
+class SharedGridSpConvUNet(SpConvGridUNet):
+    """Fuse the noisy LiDAR latent with measured LiDAR and radar features."""
+
+    def __init__(self, *, latent_channels=LATENT_CHANNELS, latent_stride=2):
+        super().__init__(
+            CommonFusion(radar_channels=latent_channels, output_channels=self.widths[0],
+                         latent_channels=latent_channels, latent_stride=latent_stride),
+            output_channels=latent_channels, latent_stride=latent_stride)
+
+    def forward(self, parents, noisy, faulty, radar, present, timestep):
+        features = self.fusion(parents, noisy, faulty, radar, present, timestep)
+        if not len(parents):
+            return noisy
+        return self.forward_sites(parents, features, len(timestep))
 
 
 def _window_pack(coords: torch.Tensor, values: torch.Tensor, side: int = 4):

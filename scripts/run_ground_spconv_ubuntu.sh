@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+(
+  set -euo pipefail
+
+  BASE="${BASE:-$HOME}"
+  CACHE="${CACHE:-$BASE/Cache}"
+  OUT="${OUT:-$BASE/sensor_fusion_outputs/stage2_ground_ransac_spconv}"
+  CODE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+  EPOCHS="${EPOCHS:-75}"
+  BATCH_SIZE="${BATCH_SIZE:-2}"
+  WORKERS="${WORKERS:-4}"
+  STEPS="${STEPS:-16}"
+  limits=()
+  case "${1:-train}" in
+    train) ;;
+    smoke)
+      OUT="$OUT/smoke"
+      EPOCHS=1
+      STEPS=4
+      limits=(--train-limit 16 --val-limit 8)
+      ;;
+    *) printf 'Usage: %s [train|smoke]\n' "$0" >&2; exit 2 ;;
+  esac
+
+  source "$BASE/stage2-clean/env.sh"
+  cd "$CODE"
+  export PYTHONPATH="$CODE${PYTHONPATH:+:$PYTHONPATH}"
+  mkdir -p "$OUT"
+  resume=()
+  if [[ -s "$OUT/last.ckpt" ]]; then resume=(--resume); fi
+
+  "$STAGE2_PY" -u -m scripts.train_ground_lidar_completion \
+    --backbone spconv --data-cache-root "$CACHE/fixed_frames" \
+    --faulty-root "$CACHE/partial_loss_faults" --fault-region-root "$CACHE/fault_regions" \
+    --epochs "$EPOCHS" --batch-size "$BATCH_SIZE" --workers "$WORKERS" \
+    --steps "$STEPS" --reconstruction-every 1 --output-root "$OUT" \
+    "${limits[@]}" "${resume[@]}" 2>&1 | tee -a "$OUT/train.log"
+)

@@ -13,13 +13,16 @@ import torch
 from torch.utils.data import DataLoader, Dataset, Subset
 from tqdm import tqdm
 
-from models.lidar_minkowski_ae import SparseVoxelAutoencoder
+from models.lidar_minkowski_ae import build_lidar_autoencoder
 from models.radar_lidar_stage1.sparse import encode_keys
-from models.radar_lidar_stage2.benchmark_backbones import SHARED_GRID_SPCONV, build_backbone
+from models.radar_lidar_stage2.benchmark_backbones import (
+    FINE_GRID_SPCONV, SHARED_GRID_SPCONV, build_backbone,
+)
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.clean_selected_metrics import empty_accumulator, summarize, voxel_centers
 from models.radar_lidar_stage2.eligible_occupancy_metrics import occupancy_counts
-from models.radar_lidar_stage2.ground_range_diffusion import GroundRangeUNet, alpha_schedule
+from models.radar_lidar_stage2.fine_grid_latent import FINE_WIDTHS
+from models.radar_lidar_stage2.ground_range_diffusion import alpha_schedule, build_ground_model
 from models.radar_lidar_stage2.ground_range_geometry import (
     RangeView, fault_sector, ground_condition, in_roi, one_per_voxel, voxel_keys)
 from models.radar_lidar_stage2.mild_fault_data import PARTIAL_ONLY_TYPES
@@ -371,21 +374,23 @@ def main() -> None:
             not 2 <= radar_settings["steps"] <= 1000):
         parser.error("Invalid diffusion steps or occupancy threshold")
     view = RangeView(**ground_identity["view"])
-    ground_model = GroundRangeUNet(config["width"]).to(device)
+    ground_model = build_ground_model(config.get("backbone", "dense"), config["width"]).to(device)
     ground_model.load_state_dict(ground["model"])
     ground_model.eval().requires_grad_(False)
     radar_model = build_backbone(identity["architecture"], width=identity["backbone_width"]).to(device)
     radar_model.load_state_dict(radar["model"])
     radar_model.eval().requires_grad_(False)
+    fine_grid = identity["architecture"] == FINE_GRID_SPCONV
+    expected_ae = {"width": FINE_WIDTHS[0], "levels": 0} if fine_grid else {"width": 32, "levels": 1}
     ae = torch.load(args.lidar_checkpoint, map_location="cpu", weights_only=True)
-    if ae.get("grid") != asdict(GRID) or ae.get("model") != {"width": 32, "levels": 1}:
-        parser.error("Expected the audited stride-2 width-32 Minkowski decoder")
-    decoder = SparseVoxelAutoencoder(width=32, levels=1).to(device)
+    if ae.get("grid") != asdict(GRID) or ae.get("model") != expected_ae:
+        parser.error(f"{identity['architecture']} requires the Stage II LiDAR decoder with {expected_ae}")
+    decoder = build_lidar_autoencoder(**expected_ae).to(device)
     decoder.load_state_dict(ae["model_state"])
     decoder.eval().requires_grad_(False)
     conditioner = None
     lidar_variant = identity["faulty_lidar_encoder"]
-    shared_grid = identity["architecture"] == SHARED_GRID_SPCONV
+    shared_grid = fine_grid or identity["architecture"] == SHARED_GRID_SPCONV
     if lidar_variant != "minkowski":
         if (args.faulty_lidar_checkpoint is None or identity["faulty_lidar_checkpoint_sha256"]
                 != sha256(args.faulty_lidar_checkpoint)):
@@ -394,6 +399,7 @@ def main() -> None:
             radar_variant=args.radar_encoder, lidar_variant=lidar_variant,
             radar_checkpoint=args.radar_checkpoint, lidar_checkpoint=args.faulty_lidar_checkpoint,
             device=device, expected_decoder_sha256=decoder_hash, shared_grid=shared_grid,
+            fine_grid=fine_grid,
             expected_fault_manifests={split: sha256(args.faulty_root / split / "manifest.json")
                                       for split in ("train", "val")})
 

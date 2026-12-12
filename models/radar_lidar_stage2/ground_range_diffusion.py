@@ -1,4 +1,4 @@
-"""Dense LiDAR-only diffusion of range corrections around a RANSAC surface."""
+"""LiDAR-only diffusion of range corrections around a RANSAC surface."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import math
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+from .ground_spconv_diffusion import GroundSpConvUNet
 
 
 class ConvBlock(nn.Sequential):
@@ -52,6 +54,14 @@ class GroundRangeUNet(nn.Module):
         return geometry[:, :1], 0.25 * geometry[:, 1:].tanh()
 
 
+def build_ground_model(backbone: str, width: int) -> nn.Module:
+    if backbone == "dense":
+        return GroundRangeUNet(width)
+    if backbone == "spconv" and width == GroundSpConvUNet.base_width:
+        return GroundSpConvUNet()
+    raise ValueError("Ground SpConv uses fixed widths 64, 128, 256, 256")
+
+
 def alpha_schedule(device: torch.device, timesteps: int = 1000) -> torch.Tensor:
     # Cosine schedule with bounded betas, as in the other Stage II denoisers.
     time = torch.linspace(0, 1, timesteps + 1, dtype=torch.float64, device=device)
@@ -69,17 +79,26 @@ def _denoised(noisy: torch.Tensor, estimate: torch.Tensor,
     return ((noisy - (1 - alpha).sqrt() * estimate) / alpha.sqrt()).clamp(-1, 1)
 
 
-def diffusion_losses(model: GroundRangeUNet, condition: torch.Tensor,
+def _prediction(model, noisy, condition, time, spatial):
+    if spatial is None:
+        return model(noisy, condition, time), {}
+    estimate, per_ray = model(noisy, condition, time, spatial=spatial)
+    return estimate, {"spatial": spatial, "per_ray": per_ray}
+
+
+def diffusion_losses(model: nn.Module, condition: torch.Tensor,
                      candidate: torch.Tensor, residual: torch.Tensor,
                      positive: torch.Tensor, target_offset: torch.Tensor,
                      schedule: torch.Tensor, *, bce_weight: float,
-                     offset_weight: float, generator: torch.Generator | None = None):
+                     offset_weight: float, generator: torch.Generator | None = None,
+                     spatial=None):
     batch = len(condition)
     step = torch.randint(len(schedule), (batch,), device=condition.device, generator=generator)
     noise = torch.randn(residual.shape, device=residual.device, generator=generator)
     alpha = schedule[step, None, None, None]
     noisy = (alpha.sqrt() * residual + (1 - alpha).sqrt() * noise) * candidate
-    predicted_noise = model(noisy, condition, step / (len(schedule) - 1))
+    predicted_noise, geometry = _prediction(
+        model, noisy, condition, step / (len(schedule) - 1), spatial)
     # Empty candidate rays use zero clean correction. The occupancy head learns
     # which rays actually represent ground, including those near other surfaces.
     mse = _masked_mean((predicted_noise - noise).square(), candidate)
@@ -87,7 +106,7 @@ def diffusion_losses(model: GroundRangeUNet, condition: torch.Tensor,
     # Keep the decoded correction in the forward pass. Scale the backward path
     # to cancel the 1/sqrt(alpha) gain in the one-step estimate at high noise.
     decoded_correction = correction.detach() + alpha.sqrt() * (correction - correction.detach())
-    logits, offset = model.decode(decoded_correction, condition)
+    logits, offset = model.decode(decoded_correction, condition, **geometry)
     bce = _masked_mean(F.binary_cross_entropy_with_logits(
         logits, positive.float(), reduction="none"), candidate)
     position = F.smooth_l1_loss(offset, target_offset, beta=0.05, reduction="none")
@@ -97,9 +116,9 @@ def diffusion_losses(model: GroundRangeUNet, condition: torch.Tensor,
 
 
 @torch.no_grad()
-def reconstruct(model: GroundRangeUNet, condition: torch.Tensor,
+def reconstruct(model: nn.Module, condition: torch.Tensor,
                 candidate: torch.Tensor, schedule: torch.Tensor, *, steps: int,
-                initial_noise: torch.Tensor):
+                initial_noise: torch.Tensor, spatial=None):
     """DDIM reconstruction from Gaussian noise using only inference inputs."""
     if not 2 <= steps <= len(schedule):
         raise ValueError(f"Sampling requires 2 to {len(schedule)} steps")
@@ -109,10 +128,10 @@ def reconstruct(model: GroundRangeUNet, condition: torch.Tensor,
     selected = torch.linspace(len(schedule) - 1, 0, steps).round().long().tolist()
     for index, step in enumerate(selected):
         time = condition.new_full((len(condition),), step / (len(schedule) - 1))
-        estimate = model(noisy, condition, time)
+        estimate, geometry = _prediction(model, noisy, condition, time, spatial)
         correction = _denoised(noisy, estimate, schedule[step]) * candidate
         if index + 1 < steps:
             following = schedule[selected[index + 1]]
             noisy = (following.sqrt() * correction + (1 - following).sqrt() * estimate) * candidate
-    logits, offsets = model.decode(correction, condition)
+    logits, offsets = model.decode(correction, condition, **geometry)
     return correction, logits.sigmoid(), offsets

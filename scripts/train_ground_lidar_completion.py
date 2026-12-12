@@ -19,9 +19,10 @@ from models.radar_lidar_stage2.eligible_occupancy_metrics import occupancy_count
 from models.radar_lidar_stage2.fault_data import load_faulty
 from models.radar_lidar_stage2.fault_region import FaultRegionCache, cache_identity
 from models.radar_lidar_stage2.ground_range_diffusion import (
-    GroundRangeUNet, alpha_schedule, diffusion_losses, reconstruct)
+    alpha_schedule, build_ground_model, diffusion_losses, reconstruct)
 from models.radar_lidar_stage2.ground_range_geometry import (
     RangeView, added_points, ground_condition, ground_targets, scored_added_points, voxel_keys)
+from models.radar_lidar_stage2.ground_spconv_diffusion import GroundSpConvUNet, ground_voxel_inputs
 from models.radar_lidar_stage2.mild_fault_data import PARTIAL_ONLY_TYPES, PARTIAL_ONLY_VERSION
 from scripts.validation_early_stop import advance, halve_lr_on_plateau, restore
 
@@ -131,9 +132,13 @@ def sample_ground_candidates(model, rows, view, directions, condition, candidate
                     generator=torch.Generator(device=device).manual_seed(
                         seed + int(rows[index]["frame_id"])))
         for index in selected])
-    corrections, scores, offsets = reconstruct(
-        model, condition[selected], candidate[selected],
-        schedule, steps=steps, initial_noise=initial_noise)
+    condition, candidate = condition[selected], candidate[selected]
+    spatial = (ground_voxel_inputs([rows[index] for index in selected], condition,
+                                   candidate, view, directions)
+               if isinstance(model, GroundSpConvUNet) else None)
+    corrections, scores, offsets = reconstruct(model, condition, candidate, schedule,
+                                               steps=steps, initial_noise=initial_noise,
+                                               spatial=spatial)
     corrections = corrections[:, 0].cpu().numpy()
     scores = scores[:, 0].cpu().numpy()
     offsets = offsets.permute(0, 2, 3, 1).cpu().numpy()
@@ -159,6 +164,7 @@ def run_epoch(model, loader, args, device, schedule, epoch, *, optimizer=None,
     validation_rng = torch.Generator(device=device).manual_seed(args.seed)
     desc = f"Ground LiDAR {'train' if training else 'val'} {epoch:03d}"
     view = loader.dataset.view
+    directions = loader.dataset.directions
     for rows in tqdm(loader, desc=desc, unit="batch"):
         frame_count += len(rows)
         condition = _stack(rows, "condition", device)
@@ -167,13 +173,17 @@ def run_epoch(model, loader, args, device, schedule, epoch, *, optimizer=None,
                   if row["labelled"] and row["candidate"].any()]
         if usable:
             with torch.set_grad_enabled(training):
+                loss_condition, loss_candidate = condition[usable], candidate[usable]
+                spatial = (ground_voxel_inputs([rows[index] for index in usable], loss_condition,
+                                               loss_candidate, view, directions)
+                           if isinstance(model, GroundSpConvUNet) else None)
                 loss = diffusion_losses(
-                    model, condition[usable], candidate[usable],
+                    model, loss_condition, loss_candidate,
                     _stack(rows, "residual", device, channel=True)[usable],
                     _stack(rows, "positive", device, channel=True)[usable],
                     _stack(rows, "offset", device)[usable], schedule,
                     bce_weight=args.bce_weight, offset_weight=args.offset_weight,
-                    generator=None if training else validation_rng)
+                    generator=None if training else validation_rng, spatial=spatial)
                 if training:
                     optimizer.zero_grad(set_to_none=True)
                     loss["loss"].backward()
@@ -185,7 +195,6 @@ def run_epoch(model, loader, args, device, schedule, epoch, *, optimizer=None,
 
         if not sample:
             continue
-        directions = loader.dataset.directions
         generated_points = sample_added_ground(
             model, rows, view, directions, condition, candidate, schedule,
             steps=args.steps, threshold=args.threshold, seed=args.seed)
@@ -238,7 +247,8 @@ def main():
     parser.add_argument("--epochs", type=int, default=75)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument("--width", type=int, default=24)
+    parser.add_argument("--backbone", choices=("dense", "spconv"), default="dense")
+    parser.add_argument("--width", type=int, help="Defaults to 24 for dense or 64 for SpConv")
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--bce-weight", type=float, default=1.0)
     parser.add_argument("--offset-weight", type=float, default=1.0)
@@ -253,6 +263,8 @@ def main():
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
+    if args.width is None:
+        args.width = GroundSpConvUNet.base_width if args.backbone == "spconv" else 24
     if (min(args.epochs, args.batch_size, args.reconstruction_every) < 1 or
             min(args.workers, args.early_stop_patience, args.lr_halving_patience) < 0 or
             not 2 <= args.steps <= 1000 or not 0 < args.threshold < 1 or
@@ -261,12 +273,16 @@ def main():
             any(limit is not None and limit < 1 for limit in (args.train_limit, args.val_limit))):
         parser.error("Invalid training or validation configuration")
     device = torch.device(args.device)
+    if args.backbone == "spconv" and (device.type != "cuda" or not torch.cuda.is_available()):
+        parser.error("Ground SpConv training requires CUDA")
     torch.manual_seed(args.seed)
     view = RangeView()
     train = GroundFrames(args, "train", view, args.train_limit)
     val = GroundFrames(args, "val", view, args.val_limit)
     configuration = {key: value for key, value in vars(args).items()
                      if not isinstance(value, Path) and key not in ("epochs", "resume", "workers")}
+    if args.backbone == "dense":
+        del configuration["backbone"]
     identity = {"version": VERSION, "train": train.identity, "val": val.identity,
                 "view": asdict(view), "configuration": configuration}
     out = args.output_root
@@ -279,7 +295,7 @@ def main():
     saved = torch.load(last, map_location="cpu", weights_only=True) if args.resume else None
     if saved is not None and saved.get("identity") != identity:
         parser.error("Checkpoint and requested run do not match")
-    model = GroundRangeUNet(args.width).to(device)
+    model = build_ground_model(args.backbone, args.width).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     state = restore(saved, args.early_stop_patience)
     start = 1
@@ -300,7 +316,8 @@ def main():
                           collate_fn=_rows)
 
     train_loader, val_loader = loader(train, True), loader(val)
-    print(f"Ground LiDAR {len(train)} train / {len(val)} val | Dense range U-Net | "
+    print(f"Ground LiDAR {len(train)} train / {len(val)} val | {args.backbone} U-Net | "
+          f"{sum(parameter.numel() for parameter in model.parameters()):,} trainable parameters | "
           f"BCE weight {args.bce_weight:g} | Offset weight {args.offset_weight:g}", flush=True)
     for epoch in range(start, args.epochs + 1):
         trained = run_epoch(model, train_loader, args, device, schedule, epoch,
