@@ -14,8 +14,16 @@
   STAGE2_EPOCHS="${STAGE2_EPOCHS:-100}"
   SPCONV_LEVELS="${SPCONV_LEVELS:-4}"
   case "$SPCONV_LEVELS" in
-    3) DENOISER_NAME=spconv_3level ;;
-    4) DENOISER_NAME=spconv ;;
+    3)
+      DENOISER_NAME=spconv_3level_mse0.5_bce1.5
+      MSE_WEIGHT=0.5
+      BCE_WEIGHT=1.5
+      ;;
+    4)
+      DENOISER_NAME=spconv
+      MSE_WEIGHT=0.2
+      BCE_WEIGHT=2
+      ;;
     *) printf 'SPCONV_LEVELS must be 3 or 4\n' >&2; exit 2 ;;
   esac
   MODE="${1:-train}"
@@ -74,7 +82,7 @@
     --radar-checkpoint "$OUT/autoencoders/radar_voxel/best.ckpt" \
     --architecture spconv_unet_fine_grid --spconv-levels "$SPCONV_LEVELS" \
     --radar-encoder voxel --faulty-lidar-encoder voxel \
-    --prediction-type x0 --mse-weight 0.2 --bce-weight 2 \
+    --prediction-type x0 --mse-weight "$MSE_WEIGHT" --bce-weight "$BCE_WEIGHT" \
     --rollout-steps "$STEPS" --gradient-steps "$GRADIENT_STEPS" --validation-steps "$STEPS" \
     --select-tuned-iou-checkpoints --epochs "$STAGE2_EPOCHS" \
     --batch-size "$BATCH_SIZE" --train-microbatch-size "$MICROBATCH_SIZE" \

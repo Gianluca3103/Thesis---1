@@ -53,9 +53,11 @@ class GroundSpConvTest(unittest.TestCase):
         zeros = torch.zeros_like(self.candidates, dtype=torch.float32)
         offsets = torch.zeros((2, 3, 2, 3))
         terms = diffusion_losses(model, self.condition, self.candidates, zeros,
-                                 self.candidates, offsets, schedule, bce_weight=1,
+                                 self.candidates, offsets, schedule, mse_weight=0.5, bce_weight=1.5,
                                  offset_weight=1, spatial=self.spatial)
         self.assertTrue(bool(torch.isfinite(terms["loss"])))
+        torch.testing.assert_close(
+            terms["loss"], 0.5 * terms["mse"] + 1.5 * terms["bce"] + terms["offset"])
         terms["loss"].backward()
         self.assertGreater(float(model.backbone.output.weight.grad.abs().sum()), 0)
         self.assertGreater(float(model.geometry[-1].weight.grad.abs().sum()), 0)

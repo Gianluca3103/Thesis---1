@@ -92,7 +92,8 @@ def diffusion_losses(model: nn.Module, condition: torch.Tensor,
                      candidate: torch.Tensor, residual: torch.Tensor,
                      positive: torch.Tensor, target_offset: torch.Tensor,
                      schedule: torch.Tensor, *, bce_weight: float,
-                     offset_weight: float, generator: torch.Generator | None = None,
+                     offset_weight: float, mse_weight: float = 1.0,
+                     generator: torch.Generator | None = None,
                      spatial=None):
     batch = len(condition)
     step = torch.randint(len(schedule), (batch,), device=condition.device, generator=generator)
@@ -114,7 +115,7 @@ def diffusion_losses(model: nn.Module, condition: torch.Tensor,
     position = F.smooth_l1_loss(offset, target_offset, beta=0.05, reduction="none")
     offset_loss = _masked_mean(position, positive)
     return {"mse": mse, "bce": bce, "offset": offset_loss,
-            "loss": mse + bce_weight * bce + offset_weight * offset_loss}
+            "loss": mse_weight * mse + bce_weight * bce + offset_weight * offset_loss}
 
 
 @torch.no_grad()

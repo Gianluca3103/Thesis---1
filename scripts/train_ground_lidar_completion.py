@@ -182,7 +182,8 @@ def run_epoch(model, loader, args, device, schedule, epoch, *, optimizer=None,
                     _stack(rows, "residual", device, channel=True)[usable],
                     _stack(rows, "positive", device, channel=True)[usable],
                     _stack(rows, "offset", device)[usable], schedule,
-                    bce_weight=args.bce_weight, offset_weight=args.offset_weight,
+                    mse_weight=args.mse_weight, bce_weight=args.bce_weight,
+                    offset_weight=args.offset_weight,
                     generator=None if training else validation_rng, spatial=spatial)
                 if training:
                     optimizer.zero_grad(set_to_none=True)
@@ -252,6 +253,7 @@ def main():
                         help="Use 64/128/256 channels with 3 levels or add a fourth 256-channel level")
     parser.add_argument("--width", type=int, help="Defaults to 24 for dense or 64 for SpConv")
     parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--mse-weight", type=float, default=1.0)
     parser.add_argument("--bce-weight", type=float, default=1.0)
     parser.add_argument("--offset-weight", type=float, default=1.0)
     parser.add_argument("--threshold", type=float, default=0.5)
@@ -269,11 +271,12 @@ def main():
         parser.error("--spconv-levels 3 requires the ground SpConv backbone")
     if args.width is None:
         args.width = GroundSpConvUNet.base_width if args.backbone == "spconv" else 24
+    loss_weights = (args.mse_weight, args.bce_weight, args.offset_weight)
     if (min(args.epochs, args.batch_size, args.reconstruction_every) < 1 or
             min(args.workers, args.early_stop_patience, args.lr_halving_patience) < 0 or
             not 2 <= args.steps <= 1000 or not 0 < args.threshold < 1 or
-            not np.isfinite([args.lr, args.bce_weight, args.offset_weight]).all() or
-            args.lr <= 0 or min(args.bce_weight, args.offset_weight) < 0 or
+            not np.isfinite((args.lr, *loss_weights)).all() or args.lr <= 0 or
+            min(loss_weights) < 0 or not any(loss_weights) or
             any(limit is not None and limit < 1 for limit in (args.train_limit, args.val_limit))):
         parser.error("Invalid training or validation configuration")
     device = torch.device(args.device)
@@ -289,6 +292,8 @@ def main():
         del configuration["backbone"]
     if args.spconv_levels == 4:
         del configuration["spconv_levels"]
+    if args.mse_weight == 1.0:
+        del configuration["mse_weight"]
     identity = {"version": VERSION, "train": train.identity, "val": val.identity,
                 "view": asdict(view), "configuration": configuration}
     out = args.output_root
@@ -325,7 +330,8 @@ def main():
     widths = f" {'/'.join(map(str, model.backbone.widths))}" if args.backbone == "spconv" else ""
     print(f"Ground LiDAR {len(train)} train / {len(val)} val | {args.backbone} U-Net{widths} | "
           f"{sum(parameter.numel() for parameter in model.parameters()):,} trainable parameters | "
-          f"BCE weight {args.bce_weight:g} | Offset weight {args.offset_weight:g}", flush=True)
+          f"MSE weight {args.mse_weight:g} | BCE weight {args.bce_weight:g} | "
+          f"Offset weight {args.offset_weight:g}", flush=True)
     for epoch in range(start, args.epochs + 1):
         trained = run_epoch(model, train_loader, args, device, schedule, epoch,
                             optimizer=optimizer)

@@ -27,7 +27,7 @@ def main() -> None:
     radar = cache / "radar_filtered_cache6vox_1p6m"
     vod = (args.base.parent / "View-of-Delft" / "view_of_delft_detection_PUBLIC" /
            "view_of_delft_PUBLIC")
-    denoiser = "spconv_3level" if args.spconv_levels == 3 else "spconv"
+    denoiser = "spconv_3level_mse0.5_bce1.5" if args.spconv_levels == 3 else "spconv"
     last = run / denoiser / "last.ckpt"
     resume = last.is_file()
     training = {
@@ -35,6 +35,8 @@ def main() -> None:
         "mse_weight": 0.2, "bce_weight": 2.0, "rollout_steps": 8,
         "gradient_steps": 8, "validation_steps": 8, "seed": 3103,
     }
+    if args.spconv_levels == 3:
+        training.update(mse_weight=0.5, bce_weight=1.5)
     if resume:
         identity = torch.load(last, map_location="meta", weights_only=True)["identity"]
         if (identity["architecture"] != "spconv_unet_fine_grid" or
