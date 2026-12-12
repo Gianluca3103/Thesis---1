@@ -409,7 +409,7 @@ def _train_batch(rows, autoencoder, model, optimizer, alpha_bars, device, args, 
 
 
 def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
-           epoch, *, label, conditioner=None, batch_total=None):
+           epoch, *, label, conditioner=None, batch_total=None, timing_limit=None):
     model.train(optimizer is not None)
     # Reset the sampler for this epoch. Resuming at epoch N then sees exactly
     # the same frames, batches, timesteps and Gaussian noise
@@ -422,8 +422,9 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
                     "occupied_error": 0.0, "occupied_sites": 0,
                     "empty_error": 0.0, "empty_sites": 0,
                     "by_fault": {}}
-    timing_limit = int(os.environ.get("STAGE2_TIMING_BATCHES", "0"))
-    timing_active = optimizer is not None and epoch == 1 and timing_limit > 0
+    if timing_limit is None:
+        timing_limit = int(os.environ.get("STAGE2_TIMING_BATCHES", "0")) if epoch == 1 else 0
+    timing_active = optimizer is not None and timing_limit > 0
     first_wait = steady_wait = compute_time = 0.0
     timed_batches = 0
     previous_end = time.perf_counter()
@@ -762,23 +763,32 @@ def _benchmark_training(loader, autoencoder, model, optimizer, alpha_bars, devic
     batches = iter(loader)
     _epoch(islice(batches, warmup_batches), autoencoder, model, optimizer,
            alpha_bars, device, args, epoch, label=f"untimed warmup ({warmup_frames} frames)",
-           conditioner=conditioner,
+           conditioner=conditioner, timing_limit=0,
            batch_total=warmup_batches)
     torch.cuda.synchronize(device)
     torch.cuda.reset_peak_memory_stats(device)
     start = time.perf_counter()
     measured = _epoch(islice(batches, measured_batches), autoencoder, model, optimizer,
                       alpha_bars, device, args, epoch, label=f"timed benchmark ({args.benchmark_frames} frames)",
-                      conditioner=conditioner,
+                      conditioner=conditioner, timing_limit=0,
                       batch_total=measured_batches)
     torch.cuda.synchronize(device)
     elapsed = time.perf_counter() - start
-    return {"gpu": torch.cuda.get_device_name(device), "batch_size": args.batch_size,
-            "activation_checkpoint": args.activation_checkpoint,
-            "measured_frames": measured["frames"], "seconds": elapsed,
-            "frames_per_second": measured["frames"] / elapsed,
-            "peak_reserved_bytes": torch.cuda.max_memory_reserved(device),
-            "available_bytes": available_bytes}
+    result = {"gpu": torch.cuda.get_device_name(device), "batch_size": args.batch_size,
+              "activation_checkpoint": args.activation_checkpoint,
+              "measured_frames": measured["frames"], "seconds": elapsed,
+              "frames_per_second": measured["frames"] / elapsed,
+              "available_bytes": available_bytes}
+    probe_batches = min(len(loader) - warmup_batches - measured_batches,
+                        max(2, 32 // args.batch_size))
+    if args.benchmark_timing and probe_batches >= 2:
+        probe = _epoch(islice(batches, probe_batches), autoencoder, model, optimizer,
+                       alpha_bars, device, args, epoch, label="data wait and compute probe",
+                       conditioner=conditioner, batch_total=probe_batches, timing_limit=probe_batches)
+        result["timing"] = probe["timing"]
+    result["peak_reserved_bytes"] = torch.cuda.max_memory_reserved(device)
+    result["peak_allocated_bytes"] = torch.cuda.max_memory_allocated(device)
+    return result
 
 
 def main() -> None:
@@ -819,6 +829,8 @@ def main() -> None:
                         help="Backpropagate smaller chunks before each optimizer step and retry CUDA OOMs")
     parser.add_argument("--benchmark-frames", type=int, default=0,
                         help="Time this many training frames after a 64-frame warmup without saving weights")
+    parser.add_argument("--benchmark-timing", action="store_true",
+                        help="Measure data-loader wait and compute in a separate benchmark probe")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--prefetch-factor", type=int, default=2,
                         help="Number of batches each data loader worker keeps ready")
@@ -866,10 +878,10 @@ def main() -> None:
             not 2 <= args.validation_steps <= 1000 or
             args.reconstruction_val_every < 1 or args.calibration_frames < 1 or args.benchmark_frames < 0):
         parser.error("Invalid training, rollout, or validation settings")
-    if args.benchmark_frames and (args.phase != "train" or args.resume is None or
+    if args.benchmark_frames and (args.phase != "train" or
                                   args.configuration_id is not None or 64 % args.batch_size or
                                   args.benchmark_frames % args.batch_size):
-        parser.error("Benchmarking requires a non-matrix training resume and complete warmup and timed batches")
+        parser.error("Benchmarking requires non-matrix training and complete warmup and timed batches")
     if not torch.cuda.is_available():
         parser.error("CUDA and MinkowskiEngine are required")
     if args.radar_encoder == "voxel" and args.radar_cache_root is None:
@@ -966,7 +978,11 @@ def main() -> None:
     saved = None
     if checkpoint is not None:
         saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
-        if saved.get("identity") != identity:
+        expected = identity
+        if args.benchmark_frames:
+            batch_size = saved.get("identity", {}).get("training", {}).get("batch_size")
+            expected = dict(identity, training=dict(identity["training"], batch_size=batch_size))
+        if saved.get("identity") != expected:
             raise ValueError("Stage II checkpoint belongs to another experiment")
         model.load_state_dict(saved["model"])
         best = float(saved["best_val_iou"])

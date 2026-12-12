@@ -1,0 +1,144 @@
+"""Compare fine-grid SpConv throughput on the rebuilt Stage II caches."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+import torch
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", type=Path, required=True)
+    parser.add_argument("--frames", type=int, default=96,
+                        help="Measured frames per trial after 64 warmup frames")
+    args = parser.parse_args()
+    if args.frames < 8 or args.frames % 8:
+        parser.error("--frames must be a positive multiple of 8")
+
+    cache = args.base / "Cache"
+    run = args.base / "sensor_fusion_outputs" / "stage2_fine_grid_256"
+    autoencoders = run / "autoencoders"
+    radar = cache / "radar_filtered_cache6vox_1p6m"
+    vod = (args.base.parent / "View-of-Delft" / "view_of_delft_detection_PUBLIC" /
+           "view_of_delft_PUBLIC")
+    last = run / "spconv" / "last.ckpt"
+    resume = last.is_file()
+    training = {
+        "lr": 2e-4, "latent_scale": 4.0, "prediction_type": "x0",
+        "mse_weight": 0.2, "bce_weight": 2.0, "rollout_steps": 8,
+        "gradient_steps": 8, "validation_steps": 8, "seed": 3103,
+    }
+    if resume:
+        identity = torch.load(last, map_location="meta", weights_only=True)["identity"]
+        if identity["architecture"] != "spconv_unet_fine_grid":
+            raise ValueError(f"Expected a fine-grid SpConv checkpoint at {last}")
+        training.update(identity["training"])
+        training.pop("batch_size")
+
+    command = [
+        sys.executable, "-u", "-m", "scripts.train_stage2_minkowski_completion",
+        "--vod-root", str(vod), "--data-cache-root", str(cache / "fixed_frames"),
+        "--support-cache-root", str(cache / "radar_support6vox_1p6m"),
+        "--min-distinct-radar-voxels", "6",
+        "--faulty-root", str(cache / "partial_loss_faults"),
+        "--fault-region-root", str(cache / "fault_regions"),
+        "--radar-cache-root", str(radar), "--radar-feature-root", str(radar),
+        "--lidar-checkpoint", str(autoencoders / "clean_lidar" / "best.ckpt"),
+        "--faulty-lidar-checkpoint", str(autoencoders / "faulty_lidar_voxel" / "best.ckpt"),
+        "--radar-checkpoint", str(autoencoders / "radar_voxel" / "best.ckpt"),
+        "--architecture", "spconv_unet_fine_grid",
+        "--radar-encoder", "voxel", "--faulty-lidar-encoder", "voxel",
+        "--benchmark-frames", str(args.frames), "--benchmark-timing",
+    ]
+    for key, value in training.items():
+        command.extend(("--" + key.replace("_", "-"), str(value)))
+    if resume:
+        command.extend(("--resume", str(last)))
+
+    benchmark_root = run / "benchmarks"
+    benchmark_root.mkdir(parents=True, exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix="throughput-", dir=benchmark_root))
+    trials = []
+    print(f"Reports: {output}", flush=True)
+    if resume:
+        print(f"Each trial starts from {last}.", flush=True)
+    else:
+        print("Each trial starts from the same seeded initialization.", flush=True)
+    print(f"Each trial warms up on 64 frames, times {args.frames} frames, "
+          "then checks data wait separately.", flush=True)
+
+    def measure(batch_size: int, checkpoint: bool, workers: int) -> dict:
+        mode = "on" if checkpoint else "off"
+        name = f"batch{batch_size}-checkpoint-{mode}-workers{workers}"
+        trial_dir = output / name
+        trial_dir.mkdir()
+        log_path = trial_dir / "trial.log"
+        trial_command = [
+            *command, "--output-root", str(trial_dir), "--batch-size", str(batch_size),
+            "--workers", str(workers),
+        ]
+        if checkpoint:
+            trial_command.append("--activation-checkpoint")
+        print(f"Running {name}", flush=True)
+        with log_path.open("w", encoding="utf-8") as log:
+            completed = subprocess.run(trial_command, stdout=log, stderr=subprocess.STDOUT)
+        if completed.returncode:
+            log_text = log_path.read_text(encoding="utf-8", errors="replace")
+            failure = log_text.lower()
+            if "out of memory" in failure:
+                status = "CUDA out of memory"
+            elif "bus error" in failure or "insufficient shared memory" in failure:
+                status = "data-loader shared memory exhausted"
+            else:
+                print("\n".join(log_text.splitlines()[-16:]), flush=True)
+                raise RuntimeError(f"Benchmark failed; see {log_path}")
+            result = {"fit": False, "status": status}
+            print(f"  {status}", flush=True)
+        else:
+            result = json.loads((trial_dir / "benchmark.json").read_text())
+            result["fit"] = result["peak_reserved_bytes"] <= 0.9 * result["available_bytes"]
+            timing = result["timing"]
+            waiting = timing["steady_data_wait_seconds_per_batch"]
+            compute = timing["compute_seconds_per_batch"]
+            data_wait_percent = 100 * waiting / (waiting + compute)
+            result["data_wait_percent"] = data_wait_percent
+            print(f"  {result['frames_per_second']:.2f} frames/s | "
+                  f"{result['peak_reserved_bytes'] / 2**30:.2f} GiB reserved | "
+                  f"{waiting * 1000:.1f} ms data wait / {compute * 1000:.1f} ms compute "
+                  f"per batch ({data_wait_percent:.1f}% waiting)", flush=True)
+        result.update(name=name, batch_size=batch_size, activation_checkpoint=checkpoint,
+                      workers=workers)
+        trials.append(result)
+        return result
+
+    measure(1, True, 4)
+    measure(1, False, 4)
+    for batch in (2, 4, 8):
+        trial = measure(batch, False, 4)
+        if not trial["fit"] and not measure(batch, True, 4)["fit"]:
+            break
+    fastest = max((trial for trial in trials if trial["fit"]),
+                  key=lambda trial: trial["frames_per_second"], default=None)
+    if fastest is not None:
+        cpu_slots = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+        for workers in (8, 16):
+            if workers <= (cpu_slots or 1):
+                measure(fastest["batch_size"], fastest["activation_checkpoint"], workers)
+    ranked = sorted((trial for trial in trials if trial["fit"]),
+                    key=lambda trial: trial["frames_per_second"], reverse=True)
+    best = ranked[0] if ranked else None
+    report = output / "results.json"
+    report.write_text(json.dumps({"selected": best, "trials": trials}, indent=2) + "\n")
+    if best is None:
+        raise RuntimeError(f"No trial left 10% GPU memory headroom. See {report}")
+    print(f"Fastest with memory headroom: {best['name']} at "
+          f"{best['frames_per_second']:.2f} frames/s. Results: {report}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
