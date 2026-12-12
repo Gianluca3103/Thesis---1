@@ -6,17 +6,21 @@
   CACHE="${CACHE:-$BASE/Cache}"
   VOD="${VOD:-$BASE/../View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC}"
   OUT="${OUT:-$BASE/sensor_fusion_outputs/stage2_fine_grid_256}"
-  CODE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+  CODE="${STAGE2_CODE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
   WORKERS="${WORKERS:-4}"
   STEPS="${STEPS:-8}"
   GRADIENT_STEPS="${GRADIENT_STEPS:-$STEPS}"
   AE_EPOCHS="${AE_EPOCHS:-100}"
   STAGE2_EPOCHS="${STAGE2_EPOCHS:-100}"
-  BATCH_SIZE="${BATCH_SIZE:-1}"
+  MODE="${1:-train}"
+  BATCH_SIZE="${BATCH_SIZE:-}"
+  MICROBATCH_SIZE=1
+  activation=(--activation-checkpoint)
+  checkpointing=on
   TRAIN_LIMIT=
   VAL_LIMIT=
   limits=()
-  case "${1:-train}" in
+  case "$MODE" in
     train) ;;
     smoke)
       OUT="$OUT/smoke"
@@ -26,13 +30,22 @@
       VAL_LIMIT=8
       limits=(--train-limit "$TRAIN_LIMIT" --val-limit "$VAL_LIMIT" --skip-final-evaluation)
       ;;
-    *) printf 'Usage: %s [train|smoke]\n' "$0" >&2; exit 2 ;;
+    spconv)
+      BATCH_SIZE="${BATCH_SIZE:-2}"
+      MICROBATCH_SIZE="$BATCH_SIZE"
+      activation=()
+      checkpointing=off
+      ;;
+    *) printf 'Usage: %s [train|smoke|spconv]\n' "$0" >&2; exit 2 ;;
   esac
+  BATCH_SIZE="${BATCH_SIZE:-1}"
 
-  BASE="$BASE" CACHE="$CACHE" VOD="$VOD" STAGE2_CODE="$CODE" OUT="$OUT/autoencoders" \
-    EPOCHS="$AE_EPOCHS" WORKERS="$WORKERS" FINE_GRID=1 \
-    TRAIN_LIMIT="$TRAIN_LIMIT" VAL_LIMIT="$VAL_LIMIT" \
-    bash "$CODE/scripts/train_stage2_voxel_autoencoders_ubuntu.sh"
+  if [[ "$MODE" != spconv ]]; then
+    BASE="$BASE" CACHE="$CACHE" VOD="$VOD" STAGE2_CODE="$CODE" OUT="$OUT/autoencoders" \
+      EPOCHS="$AE_EPOCHS" WORKERS="$WORKERS" FINE_GRID=1 \
+      TRAIN_LIMIT="$TRAIN_LIMIT" VAL_LIMIT="$VAL_LIMIT" \
+      bash "$CODE/scripts/train_stage2_voxel_autoencoders_ubuntu.sh"
+  fi
 
   source "$BASE/stage2-clean/env.sh"
   cd "$CODE"
@@ -43,7 +56,8 @@
   resume=()
   if [[ -s "$DENOISER/last.ckpt" ]]; then resume=(--resume "$DENOISER/last.ckpt"); fi
 
-  printf '\n[4/4] Fine-grid SpConv denoiser\n'
+  printf '\nFine-grid SpConv | batch %s | workers %s | activation checkpointing %s\n' \
+    "$BATCH_SIZE" "$WORKERS" "$checkpointing"
   "$STAGE2_PY" -u -m scripts.train_stage2_minkowski_completion \
     --vod-root "$VOD" --data-cache-root "$CACHE/fixed_frames" \
     --support-cache-root "$CACHE/radar_support6vox_1p6m" --min-distinct-radar-voxels 6 \
@@ -55,8 +69,9 @@
     --architecture spconv_unet_fine_grid --radar-encoder voxel --faulty-lidar-encoder voxel \
     --prediction-type x0 --mse-weight 0.2 --bce-weight 2 \
     --rollout-steps "$STEPS" --gradient-steps "$GRADIENT_STEPS" --validation-steps "$STEPS" \
-    --activation-checkpoint --select-tuned-iou-checkpoints \
-    --epochs "$STAGE2_EPOCHS" --batch-size "$BATCH_SIZE" --train-microbatch-size 1 \
-    --workers "$WORKERS" --output-root "$DENOISER" "${limits[@]}" "${resume[@]}" \
+    --select-tuned-iou-checkpoints --epochs "$STAGE2_EPOCHS" \
+    --batch-size "$BATCH_SIZE" --train-microbatch-size "$MICROBATCH_SIZE" \
+    --workers "$WORKERS" --output-root "$DENOISER" \
+    "${activation[@]}" "${limits[@]}" "${resume[@]}" \
     2>&1 | tee -a "$DENOISER/train.log"
 )
