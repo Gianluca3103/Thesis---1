@@ -2,8 +2,8 @@
 
 The decoder predicts up to four returns per generated fine voxel. Each return
 has a presence logit, a within-voxel XYZ offset, and the four remaining VoD
-radar attributes (RCS, two Doppler velocities, and scan age). It uses only the
-stride-8 radar latent: no fine-resolution skip bypasses the bottleneck.
+radar attributes (RCS, two Doppler velocities, and scan age). The decoder uses
+either the stride-8 legacy latent or the native-grid latent from the encoder.
 """
 
 from __future__ import annotations
@@ -16,7 +16,13 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from models.radar_lidar_stage1.sparse import encode_keys, voxelize
+from models.radar_lidar_stage1.sparse import (
+    PointVoxelEncoder, SparseSites, encode_keys, voxelize,
+)
+from models.radar_lidar_stage2.fine_grid_latent import (
+    FINE_CHANNELS, FINE_GRID, FINE_WIDTHS, FineVoxelEncoder,
+)
+from models.radar_lidar_stage2.sparse_geometry import gather_features
 
 from .encoder import GRID
 from .previous_encoder import PreviousStage1Sparse
@@ -29,26 +35,55 @@ ATTRIBUTE_SCALES = (20.0, 10.0, 10.0, 1.0)
 POINT_TOLERANCE_M = 0.2
 
 
+class FineRadarEncoder(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.point = PointVoxelEncoder(FINE_GRID, "radar", FINE_WIDTHS[0])
+        self.voxel = FineVoxelEncoder(FINE_WIDTHS[0])
+
+    def forward(self, radar: torch.Tensor, valid: torch.Tensor) -> SparseSites:
+        sites, _ = self.point(radar, valid, defer_diagnostics=True)
+        latent = self.voxel(sites.coords[:, [0, 3, 2, 1]], sites.features)
+        features, _ = gather_features(latent.C[:, [0, 3, 2, 1]], latent.F,
+                                      sites.coords, FINE_GRID.shape_zyx)
+        return sites.replace_features(features)
+
+
 class RadarSelfAutoencoder(nn.Module):
     def __init__(self, encoder_checkpoint=None, *, slots: int = SLOTS,
-                 encoder_width: int = 64):
+                 encoder_width: int = 64, fine_grid: bool = False):
         super().__init__()
         if slots < 1:
             raise ValueError("At least one radar-return slot is required")
         self.slots = slots
         self.encoder_width = encoder_width
-        self.encoder = PreviousStage1Sparse(
-            encoder_checkpoint, modality="radar", encoder_width=encoder_width)
-        self.decoder = RawSparseConfidenceDecoder(
-            StudentConfig(positive_weight=1, dice_weight=0,
-                          lambda_teacher_evidence=0),
-            output_channels=slots * CHANNELS_PER_SLOT,
-            input_channels=encoder_width)
+        self.fine_grid = fine_grid
+        self.grid = FINE_GRID if fine_grid else GRID
+        if fine_grid:
+            if encoder_width != FINE_CHANNELS or encoder_checkpoint is not None:
+                raise ValueError("Fine-grid radar requires the 256-channel encoder and its own checkpoints")
+            self.encoder = FineRadarEncoder()
+            self.decoder = nn.Sequential(
+                nn.Linear(FINE_CHANNELS, 128), nn.SiLU(),
+                nn.Linear(128, 64), nn.SiLU(),
+                nn.Linear(64, slots * CHANNELS_PER_SLOT))
+            logits = self.decoder[-1]
+        else:
+            self.encoder = PreviousStage1Sparse(
+                encoder_checkpoint, modality="radar", encoder_width=encoder_width)
+            self.decoder = RawSparseConfidenceDecoder(
+                StudentConfig(positive_weight=1, dice_weight=0,
+                              lambda_teacher_evidence=0),
+                output_channels=slots * CHANNELS_PER_SLOT,
+                input_channels=encoder_width)
+            logits = self.decoder.logits
         with torch.no_grad():
-            self.decoder.logits.bias[0::CHANNELS_PER_SLOT].fill_(-4.0)
+            logits.bias[0::CHANNELS_PER_SLOT].fill_(-4.0)
 
     def forward(self, radar: torch.Tensor, valid: torch.Tensor):
         latent = self.encoder(radar, valid)
+        if self.fine_grid:
+            return latent.replace_features(self.decoder(latent.features))
         return self.decoder(latent)
 
 
@@ -75,9 +110,9 @@ def _canonical_order(voxel_index: torch.Tensor, points: torch.Tensor) -> torch.T
 
 
 def target_slots(prediction, radar: torch.Tensor, valid: torch.Tensor,
-                 slots: int = SLOTS) -> dict:
+                 slots: int = SLOTS, *, grid=GRID) -> dict:
     """Align every filtered radar return to its generated fine voxel and slot."""
-    coords, inverse, points, _ = voxelize(radar, valid, GRID)
+    coords, inverse, points, _ = voxelize(radar, valid, grid)
     n = len(prediction.coords)
     labels = torch.zeros((n, slots), device=radar.device, dtype=radar.dtype)
     continuous = torch.zeros((n, slots, 7), device=radar.device, dtype=radar.dtype)
@@ -86,7 +121,7 @@ def target_slots(prediction, radar: torch.Tensor, valid: torch.Tensor,
                 "observed_points": len(points), "represented_points": 0,
                 "represented_voxels": 0}
 
-    source_keys = encode_keys(coords, GRID.shape_zyx)
+    source_keys = encode_keys(coords, grid.shape_zyx)
     candidate_keys = prediction.keys
     positions = torch.searchsorted(candidate_keys, source_keys)
     present = ((positions < n) &
@@ -103,8 +138,8 @@ def target_slots(prediction, radar: torch.Tensor, valid: torch.Tensor,
     slot_positions = ranks[represented]
     labels[candidate_positions, slot_positions] = 1.0
 
-    centers = GRID.centers_xyz(coords[source_voxels])
-    voxel_size = source_points.new_tensor(GRID.size_xyz)
+    centers = grid.centers_xyz(coords[source_voxels])
+    voxel_size = source_points.new_tensor(grid.size_xyz)
     continuous[candidate_positions, slot_positions, :3] = (
         (source_points[:, :3] - centers) / voxel_size)
     attribute_scales = source_points.new_tensor(ATTRIBUTE_SCALES)
@@ -143,7 +178,7 @@ def reconstruction_loss(prediction, targets: dict, *, positive_weight: float = 1
 
 
 def decoded_points(prediction, *, threshold: float = 0.5,
-                   slots: int = SLOTS) -> tuple[torch.Tensor, torch.Tensor]:
+                   slots: int = SLOTS, grid=GRID) -> tuple[torch.Tensor, torch.Tensor]:
     """Return [batch, x, y, z, RCS, radial, compensated, age] and occupied voxels."""
     values = prediction.features.reshape(len(prediction.coords), slots, CHANNELS_PER_SLOT)
     selected = torch.sigmoid(values[..., 0]) >= threshold
@@ -153,19 +188,19 @@ def decoded_points(prediction, *, threshold: float = 0.5,
     voxel_index, slot_index = selected.nonzero(as_tuple=True)
     coords = prediction.coords[voxel_index]
     output = values[voxel_index, slot_index]
-    centers = GRID.centers_xyz(coords)
-    xyz = centers + 0.5 * torch.tanh(output[:, 1:4]) * output.new_tensor(GRID.size_xyz)
+    centers = grid.centers_xyz(coords)
+    xyz = centers + 0.5 * torch.tanh(output[:, 1:4]) * output.new_tensor(grid.size_xyz)
     attrs = torch.sinh(output[:, 4:8].clamp(-8, 8)) * output.new_tensor(ATTRIBUTE_SCALES)
     points = torch.cat((coords[:, :1].to(xyz.dtype), xyz, attrs), 1)
     return points, prediction.coords[voxel_selected]
 
 
 def reconstruction_counts(predicted: torch.Tensor, predicted_voxels: torch.Tensor,
-                          radar: torch.Tensor, valid: torch.Tensor) -> dict:
+                          radar: torch.Tensor, valid: torch.Tensor, *, grid=GRID) -> dict:
     """One-to-one 0.2 m point matching and exact fine-voxel occupancy."""
-    target_voxels, _, _, _ = voxelize(radar, valid, GRID)
-    pred_keys = encode_keys(predicted_voxels, GRID.shape_zyx).cpu().numpy()
-    true_keys = encode_keys(target_voxels, GRID.shape_zyx).cpu().numpy()
+    target_voxels, _, _, _ = voxelize(radar, valid, grid)
+    pred_keys = encode_keys(predicted_voxels, grid.shape_zyx).cpu().numpy()
+    true_keys = encode_keys(target_voxels, grid.shape_zyx).cpu().numpy()
     result = {"predicted_points": len(predicted), "target_points": int(valid.sum()),
               "predicted_voxels": len(predicted_voxels),
               "target_voxels": len(target_voxels),

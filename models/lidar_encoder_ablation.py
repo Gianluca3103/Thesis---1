@@ -12,6 +12,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from models.radar_lidar_stage2.fine_grid_latent import FINE_WIDTHS, FineVoxelEncoder
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from scripts.radar_encoder_ablation import (
     SetAbstraction, VoxelFeatureLayer, farthest_points, gather,
@@ -112,18 +113,26 @@ class VoxelNetLatentEncoder(nn.Module):
 
 
 class LidarLatentEncoder(nn.Module):
-    def __init__(self, variant: str, width: int = 128):
+    def __init__(self, variant: str, width: int = 128, *, fine_grid: bool = False):
         super().__init__()
         if width < 16 or width % 2:
             raise ValueError("Width must be an even integer >= 16")
-        if variant == "pointnetpp":
+        if fine_grid:
+            if variant != "voxelnet" or width != FINE_WIDTHS[0]:
+                raise ValueError("The fine-grid LiDAR encoder uses the voxel branch at width 64")
+            self.encoder = FineVoxelEncoder(1)
+        elif variant == "pointnetpp":
             self.encoder = PointNetPPLatentEncoder(width)
         elif variant == "voxelnet":
             self.encoder = VoxelNetLatentEncoder(width)
         else:
             raise ValueError(variant)
         self.variant, self.width = variant, width
+        self.fine_grid = fine_grid
 
     def forward(self, fine: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.fine_grid:
+            features = torch.ones((len(fine), 1), device=fine.device)
+            return self.encoder(fine, features)
         parents = parent_sites(fine)
         return parents, self.encoder(fine, parents)

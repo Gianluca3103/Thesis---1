@@ -14,8 +14,9 @@ from torch.nn import functional as F
 
 from models.lidar_encoder_ablation import LidarLatentEncoder
 from models.radar_lidar_crossmodal_v1.encoder import GRID as RADAR_GRID
-from models.radar_lidar_crossmodal_v1.radar_self_autoencoder import RadarSelfAutoencoder
+from models.radar_lidar_crossmodal_v1.radar_self_autoencoder import SLOTS, RadarSelfAutoencoder
 
+from .fine_grid_latent import FINE_CHANNELS
 from .minkowski_completion import (
     LATENT_CHANNELS, RADAR_CHANNELS, gather_codes, radar_anchor_features, voxelize_bxyz,
 )
@@ -52,10 +53,10 @@ def _interpolate(query_xyz: torch.Tensor, source_xyz: torch.Tensor,
     return output
 
 
-def _shared_radar_sites(sites, frame: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """Shift the native stride-2 BZYX radar sites to fine-index Stage II BXYZ."""
+def _shared_radar_sites(sites, frame: int, grid=RADAR_GRID) -> tuple[torch.Tensor, torch.Tensor]:
+    """Map radar BZYX sites to Stage II BXYZ indices."""
     shift = tuple(round((origin - radar_origin) / size) for origin, radar_origin, size in
-                  zip(GRID.minimum_xyz, RADAR_GRID.minimum_xyz, GRID.voxel_xyz))
+                  zip(GRID.minimum_xyz, grid.minimum_xyz, GRID.voxel_xyz))
     xyz = sites.coords[:, [3, 2, 1]] * sites.stride - sites.coords.new_tensor(shift)
     inside = ((xyz >= 0) & (xyz < xyz.new_tensor(GRID.shape_zyx[::-1]))).all(dim=1)
     xyz = xyz[inside]
@@ -68,26 +69,35 @@ class FrozenConditioning(nn.Module):
                  device: torch.device,
                  expected_decoder_sha256: str | None = None,
                  expected_fault_manifests: dict[str, str] | None = None,
-                 shared_grid: bool = False):
+                 shared_grid: bool = False, fine_grid: bool = False):
         super().__init__()
         if radar_variant not in ("voxel", "pointnet2") or lidar_variant not in (
                 "voxel", "pointnet2"):
             raise ValueError("Unknown structural conditioning variant")
         if shared_grid and radar_variant != "voxel":
             raise ValueError("Shared-grid conditioning requires a voxel radar encoder")
+        if fine_grid and (not shared_grid or lidar_variant != "voxel"):
+            raise ValueError("Fine-grid conditioning requires both voxel encoders")
         self.radar_variant, self.lidar_variant = radar_variant, lidar_variant
         self.shared_grid = shared_grid
-        self.radar_channels = LATENT_CHANNELS if shared_grid else RADAR_CHANNELS
+        self.fine_grid = fine_grid
+        self.latent_channels = FINE_CHANNELS if fine_grid else LATENT_CHANNELS
+        self.radar_channels = self.latent_channels if shared_grid else RADAR_CHANNELS
         if radar_variant == "voxel":
             saved = _read_model(radar_checkpoint)
             if not saved.get("identity", {}).get("stage2_cropped_radar"):
                 raise ValueError("Radar voxel AE was not trained on the Stage-II radar crop")
             width = saved["identity"].get("encoder_width", 64)
-            if width not in (64, 128):
-                raise ValueError("Unknown radar voxel encoder width")
-            if shared_grid and width != 128:
+            if bool(saved["identity"].get("fine_grid")) != fine_grid:
+                raise ValueError("Radar checkpoint resolution does not match the denoiser")
+            valid_widths = (FINE_CHANNELS,) if fine_grid else (64, 128)
+            if width not in valid_widths:
+                raise ValueError("Radar checkpoint channel count does not match the encoder")
+            if shared_grid and not fine_grid and width != 128:
                 raise ValueError("Shared-grid conditioning needs the radar encoder with 64 stride-2 channels")
-            self.radar_model = RadarSelfAutoencoder(None, encoder_width=width)
+            self.radar_model = RadarSelfAutoencoder(
+                None, slots=saved["identity"].get("slots", SLOTS), encoder_width=width,
+                fine_grid=fine_grid)
             self.radar_model.load_state_dict(saved["model"], strict=True)
             self.radar_model.to(device).eval().requires_grad_(False)
         else:
@@ -99,7 +109,9 @@ class FrozenConditioning(nn.Module):
         expected = "voxelnet" if lidar_variant == "voxel" else "pointnetpp"
         if saved.get("variant") != expected or "source_fault_manifest_sha256" not in saved:
             raise ValueError("LiDAR structural checkpoint was not trained faulty-to-faulty")
-        self.lidar_model = LidarLatentEncoder(expected, saved["width"])
+        if bool(saved.get("fine_grid")) != fine_grid:
+            raise ValueError("Faulty-LiDAR checkpoint resolution does not match the denoiser")
+        self.lidar_model = LidarLatentEncoder(expected, saved["width"], fine_grid=fine_grid)
         self.lidar_model.load_state_dict(saved["model_state"], strict=True)
         self.lidar_model.to(device).eval().requires_grad_(False)
 
@@ -138,8 +150,9 @@ class FrozenConditioning(nn.Module):
                     continue
                 valid = torch.ones((1, len(returns)), device=device, dtype=torch.bool)
                 if self.shared_grid:
-                    sites = self.radar_model.encoder.encode_stride2(returns[None], valid)
-                    source, values = _shared_radar_sites(sites, frame)
+                    sites = (self.radar_model.encoder(returns[None], valid) if self.fine_grid
+                             else self.radar_model.encoder.encode_stride2(returns[None], valid))
+                    source, values = _shared_radar_sites(sites, frame, self.radar_model.grid)
                     radar[selected], _ = gather_codes(source, values, parents[selected])
                     continue
                 sites = self.radar_model.encoder(returns[None], valid)
@@ -150,6 +163,6 @@ class FrozenConditioning(nn.Module):
                 values = _interpolate(query_xyz, source_xyz, sites.features)
                 radar[selected] = F.pad(values, (0, RADAR_CHANNELS - values.shape[1]))
         if radar.shape != (len(parents), self.radar_channels) or lidar.shape != (
-                len(parents), LATENT_CHANNELS):
+                len(parents), self.latent_channels):
             raise RuntimeError("Structural features are not aligned to shared sites")
         return radar, lidar, present

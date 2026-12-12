@@ -12,6 +12,7 @@ import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from models.radar_lidar_stage2.fine_grid_latent import FINE_CHANNELS
 from scripts.validation_early_stop import advance, message, restore
 
 from .filtered_radar_cache import FilteredRadarCache
@@ -56,7 +57,7 @@ def _epoch(model, loader, optimizer, device, *, threshold: float, name: str):
         valid = batch["valid"].to(device, non_blocking=True)
         with torch.set_grad_enabled(training):
             prediction = model(radar, valid)
-            targets = target_slots(prediction, radar, valid, model.slots)
+            targets = target_slots(prediction, radar, valid, model.slots, grid=model.grid)
             loss, terms = reconstruction_loss(prediction, targets)
             if training:
                 optimizer.zero_grad(set_to_none=True)
@@ -75,8 +76,8 @@ def _epoch(model, loader, optimizer, device, *, threshold: float, name: str):
             sums[key] += float(value) * frames
         if not training:
             points, occupied = decoded_points(prediction, threshold=threshold,
-                                              slots=model.slots)
-            measured = reconstruction_counts(points, occupied, radar, valid)
+                                              slots=model.slots, grid=model.grid)
+            measured = reconstruction_counts(points, occupied, radar, valid, grid=model.grid)
             chamfer_sum += measured.pop("chamfer_squared_sum")
             for key, value in measured.items():
                 counts[key] += value
@@ -127,14 +128,21 @@ def main() -> None:
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--threshold", type=float, default=0.5)
     parser.add_argument("--slots", type=int, default=SLOTS)
-    parser.add_argument("--encoder-width", type=int, choices=(64, 128), default=64,
-                        help="64 is the original encoder; 128 doubles every backbone level")
+    parser.add_argument("--encoder-width", type=int, choices=(64, 128, FINE_CHANNELS))
+    parser.add_argument("--fine-grid", action="store_true",
+                        help="Use the Stage II fine voxel grid with a 64, 128, 256 encoder")
     parser.add_argument("--train-limit", type=int)
     parser.add_argument("--val-limit", type=int)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
+    if args.encoder_width is None:
+        args.encoder_width = FINE_CHANNELS if args.fine_grid else 64
+    if (args.encoder_width == FINE_CHANNELS) != args.fine_grid:
+        parser.error("The fine-grid option and 256-channel width must be used together")
+    if args.fine_grid and (args.stage2_radar_root is None or args.encoder_checkpoint is not None):
+        parser.error("Fine-grid pretraining needs the Stage II radar cache and starts from scratch or --resume")
     if (args.epochs < 1 or args.batch_size < 1 or args.num_workers < 0
             or args.slots < 1 or not 0 < args.threshold < 1):
         parser.error("Invalid training, slot, or threshold setting")
@@ -201,11 +209,13 @@ def main() -> None:
     }
     if args.encoder_width != 64:
         identity["encoder_width"] = args.encoder_width
+    if args.fine_grid:
+        identity["fine_grid"] = True
     if args.min_distinct_radar_voxels != 12:
         identity["min_distinct_radar_voxels"] = args.min_distinct_radar_voxels
     model = RadarSelfAutoencoder(
         args.encoder_checkpoint, slots=args.slots,
-        encoder_width=args.encoder_width).to(args.device)
+        encoder_width=args.encoder_width, fine_grid=args.fine_grid).to(args.device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate,
                                   weight_decay=1e-4)
     args.output_root.mkdir(parents=True, exist_ok=True)

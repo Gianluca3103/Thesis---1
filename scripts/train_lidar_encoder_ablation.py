@@ -21,10 +21,13 @@ from tqdm import tqdm
 from scripts.validation_early_stop import advance, message, restore
 
 from models.lidar_encoder_ablation import LidarLatentEncoder
-from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _inside, _keys, _targets_at
+from models.lidar_minkowski_ae import (
+    FineVoxelAutoencoder, build_lidar_autoencoder, _inside, _keys, _targets_at,
+)
 from models.lidar_minkowski_ae_data import CleanVoxelFrames
 from models.lidar_faulty_ae_data import FaultyVoxelFrames
 from models.radar_lidar_stage2.completion_eval import overlap_counts, rates, voxel_centers
+from models.radar_lidar_stage2.fine_grid_latent import FineVoxelLatent
 from models.radar_lidar_stage2.minkowski_completion import decode_codes, gather_codes
 from models.radar_lidar_stage2.sparse_geometry import GRID
 
@@ -83,8 +86,11 @@ def _merge_counts(total: dict, row: dict) -> None:
 
 def _predict(model, teacher, clean: torch.Tensor, *, distill_weight: float):
     parents, codes = model(clean)
-    # Decode the complete clean input; clean labels supervise occupancy only.
-    decoded = decode_codes(teacher, parents, codes)
+    # Reconstruct the occupied input, which can be clean or faulty.
+    if isinstance(teacher, FineVoxelAutoencoder):
+        decoded = teacher.decode(FineVoxelLatent(parents, codes))
+    else:
+        decoded = decode_codes(teacher, parents, codes)
     with torch.no_grad():
         clean_latent = teacher.encode(clean)
         clean_codes, found = gather_codes(clean_latent.C, clean_latent.F, parents)
@@ -192,9 +198,9 @@ def _run(model, teacher, data, device, args, *, split: str, epoch: int,
 
 def _load_teacher(path: Path, device: torch.device):
     saved = torch.load(path, map_location="cpu", weights_only=False)
-    if saved.get("grid") != asdict(GRID) or saved.get("model", {}).get("levels") != 1:
-        raise ValueError("Use the one-level Stage-II-grid Minkowski LiDAR checkpoint")
-    teacher = SparseVoxelAutoencoder(**saved["model"]).to(device).eval()
+    if saved.get("grid") != asdict(GRID) or saved.get("model", {}).get("levels") not in (0, 1):
+        raise ValueError("Use a fine-grid or one-level Stage II LiDAR checkpoint")
+    teacher = build_lidar_autoencoder(**saved["model"]).to(device).eval()
     teacher.load_state_dict(saved["model_state"])
     teacher.requires_grad_(False)
     return teacher
@@ -260,10 +266,13 @@ def main() -> None:
     torch.manual_seed(args.seed)
     device = torch.device("cuda")
     teacher = _load_teacher(args.decoder_checkpoint, device)
-    model = LidarLatentEncoder(args.variant, args.width).to(device)
+    fine_grid = isinstance(teacher, FineVoxelAutoencoder)
+    model = LidarLatentEncoder(args.variant, args.width, fine_grid=fine_grid).to(device)
     train = dataset("train", args.train_limit)
     val = dataset("val", args.val_limit)
     identity = _identity(args, train, val)
+    if fine_grid:
+        identity["fine_grid"] = True
     args.output_root.mkdir(parents=True, exist_ok=True)
     last = args.output_root / "last.ckpt"
     best_path = args.output_root / "best.ckpt"

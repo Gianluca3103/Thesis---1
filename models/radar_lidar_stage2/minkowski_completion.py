@@ -12,7 +12,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _inside, _keys
+from models.lidar_minkowski_ae import FineVoxelAutoencoder, SparseVoxelAutoencoder, _inside, _keys
 from models.radar_lidar_stage2.sparse_geometry import GRID
 
 try:
@@ -38,9 +38,9 @@ def voxelize_bxyz(points: torch.Tensor, batch_ids: torch.Tensor) -> torch.Tensor
     return torch.unique(torch.cat((batch_ids[valid, None].int(), cells), 1), dim=0)
 
 
-def radar_parent_sites(fine_zyx: list[torch.Tensor], device: torch.device
-                       ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Fine gate and its stride-2 parents; no clean or faulty sites are added."""
+def radar_parent_sites(fine_zyx: list[torch.Tensor], device: torch.device, *,
+                       stride: int = 2) -> tuple[torch.Tensor, torch.Tensor]:
+    """Fine gate and latent sites, independent of the LiDAR input."""
     fine_parts = []
     for frame, local in enumerate(fine_zyx):
         if local.ndim != 2 or local.shape[1] != 3:
@@ -49,8 +49,10 @@ def radar_parent_sites(fine_zyx: list[torch.Tensor], device: torch.device
         batch = torch.full((len(xyz), 1), frame, dtype=torch.int32, device=device)
         fine_parts.append(torch.cat((batch, xyz), 1))
     fine = torch.cat(fine_parts)
+    if stride == 1:
+        return fine, fine
     parents = fine.clone()
-    parents[:, 1:] = torch.div(parents[:, 1:], 2, rounding_mode="floor") * 2
+    parents[:, 1:] = torch.div(parents[:, 1:], stride, rounding_mode="floor") * stride
     return fine, torch.unique(parents, dim=0)
 
 
@@ -199,9 +201,11 @@ class SparseLatentDenoiser(nn.Module):
         return aligned
 
 
-def decode_codes(autoencoder: SparseVoxelAutoencoder, parents: torch.Tensor,
+def decode_codes(autoencoder: SparseVoxelAutoencoder | FineVoxelAutoencoder, parents: torch.Tensor,
                  codes: torch.Tensor):
-    """Run the frozen clean-LiDAR decoder on radar-generated coarse sites."""
+    """Run the frozen clean-LiDAR decoder on radar-selected sites."""
+    if isinstance(autoencoder, FineVoxelAutoencoder):
+        return autoencoder.decode_codes(parents, codes)
     if ME is None:
         raise RuntimeError("MinkowskiEngine is required") from _ME_ERROR
     if codes.shape != (len(parents), LATENT_CHANNELS) or not bool(_inside(parents).all()):

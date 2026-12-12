@@ -1,8 +1,7 @@
-"""Interchangeable epsilon backbones on the existing Stage-II parent sites.
+"""Stage II diffusion backbones on radar-selected sites.
 
-Every model receives the same BXYZ stride-2 sites, the same noisy 64-channel
-clean-LiDAR latent, and the same aligned radar/faulty-LiDAR information. No
-model is allowed to create output sites or read clean LiDAR coordinates.
+The legacy backbones use 64-channel, stride-2 LiDAR latents. Fine-grid SpConv
+uses 256 channels at stride 1. Each predicts only on the supplied BXYZ sites.
 
 TFDM has no visible license in its upstream repository. The implementation
 here is independently written from the published mechanism and is therefore
@@ -17,6 +16,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .fine_grid_latent import FINE_CHANNELS
 from .minkowski_completion import (
     LATENT_CHANNELS, RADAR_CHANNELS, SparseLatentDenoiser, gather_codes,
 )
@@ -24,6 +24,7 @@ from .sparse_geometry import GRID
 
 
 SHARED_GRID_SPCONV = "spconv_unet_shared_grid"
+FINE_GRID_SPCONV = "spconv_unet_fine_grid"
 
 ARCHITECTURES = (
     "minkowski_unet", "spconv_unet", "trellis_transformer",
@@ -31,31 +32,35 @@ ARCHITECTURES = (
 )
 
 
-def _validate(parents, noisy, faulty, radar, present, timestep, radar_channels):
+def _validate(parents, noisy, faulty, radar, present, timestep, radar_channels,
+              latent_channels=LATENT_CHANNELS, latent_stride=2):
     n = len(parents)
-    if (parents.shape != (n, 4) or noisy.shape != (n, LATENT_CHANNELS)
+    if (parents.shape != (n, 4) or noisy.shape != (n, latent_channels)
             or faulty.shape != noisy.shape or radar.shape != (n, radar_channels)
             or present.shape != (n,) or timestep.ndim != 1):
         raise ValueError("Benchmark inputs have different sites or channels")
     if n and (parents[:, 0].min() < 0 or parents[:, 0].max() >= len(timestep)):
         raise ValueError("Batch IDs differ from timesteps")
-    if n and not bool((parents[:, 1:] % 2 == 0).all()):
-        raise ValueError("Expected stride-2 latent coordinates")
+    if latent_stride > 1 and n and not bool((parents[:, 1:] % latent_stride == 0).all()):
+        raise ValueError(f"Expected stride-{latent_stride} latent coordinates")
 
 
 class CommonFusion(nn.Module):
     """The baseline's radar adapter, positional/time encoding and concatenation."""
 
-    def __init__(self, radar_channels=RADAR_CHANNELS, output_channels=96):
+    def __init__(self, radar_channels=RADAR_CHANNELS, output_channels=96, *,
+                 latent_channels=LATENT_CHANNELS, latent_stride=2):
         super().__init__()
         self.radar_channels = radar_channels
+        self.latent_channels = latent_channels
+        self.latent_stride = latent_stride
         self.radar_adapter = nn.Sequential(
             nn.LayerNorm(radar_channels), nn.Linear(radar_channels, 64), nn.SiLU())
-        self.input = nn.Linear(64 * 3 + 1 + 3 + 16, output_channels)
+        self.input = nn.Linear(latent_channels * 2 + 64 + 1 + 3 + 16, output_channels)
 
     def forward(self, parents, noisy, faulty, radar, present, timestep):
         _validate(parents, noisy, faulty, radar, present, timestep,
-                  self.radar_channels)
+                  self.radar_channels, self.latent_channels, self.latent_stride)
         if not len(parents):
             return noisy.new_empty((0, self.input.out_features))
         batch = parents[:, 0].long()
@@ -64,7 +69,7 @@ class CommonFusion(nn.Module):
                                           dtype=noisy.dtype)
         angles = phase[:, None] * frequencies[None] * math.pi
         time = torch.cat((angles.sin(), angles.cos()), 1)
-        position = ((parents[:, 1:].to(noisy.dtype) + 1) /
+        position = ((parents[:, 1:].to(noisy.dtype) + self.latent_stride / 2) /
                     noisy.new_tensor(GRID.shape_zyx[::-1]) * 2 - 1)
         features = torch.cat((noisy, faulty, self.radar_adapter(radar),
                               present[:, None].to(noisy.dtype), position,
@@ -142,18 +147,20 @@ class SpConvUNet(nn.Module):
 
 
 class SharedGridSpConvUNet(nn.Module):
-    """Four-resolution denoiser over the common stride-2, 64-channel latent."""
+    """Four-resolution denoiser returning features on the input latent sites."""
 
     widths = (64, 128, 256, 256)
 
-    def __init__(self):
+    def __init__(self, *, latent_channels=LATENT_CHANNELS, latent_stride=2):
         super().__init__()
         try:
             import spconv.pytorch as spconv
         except ImportError as exc:
             raise RuntimeError("Install the CUDA SpConv package") from exc
         self.spconv = spconv
-        self.fusion = CommonFusion(radar_channels=LATENT_CHANNELS, output_channels=self.widths[0])
+        self.latent_stride = latent_stride
+        self.fusion = CommonFusion(radar_channels=latent_channels, output_channels=self.widths[0],
+                                   latent_channels=latent_channels, latent_stride=latent_stride)
         transitions = list(zip(self.widths[:-1], self.widths[1:]))
         self.encoder = nn.ModuleList(
             spconv.SubMConv3d(width, width, 3, padding=1, indice_key=f"shared_encoder_{level}")
@@ -170,15 +177,16 @@ class SharedGridSpConvUNet(nn.Module):
             for level, width in enumerate(self.widths[:-1]))
         self.skip_norm = nn.ModuleList(nn.LayerNorm(width) for width in self.widths[:-1])
         self.decoder_norm = nn.ModuleList(nn.LayerNorm(width) for width in self.widths[:-1])
-        self.head = nn.Linear(self.widths[0], LATENT_CHANNELS)
+        self.head = nn.Linear(self.widths[0], latent_channels)
 
     def forward(self, parents, noisy, faulty, radar, present, timestep):
         features = self.fusion(parents, noisy, faulty, radar, present, timestep)
         if not len(parents):
             return noisy
-        compact = torch.cat((parents[:, :1], parents[:, [3, 2, 1]] // 2), 1)
+        compact = torch.cat((parents[:, :1], parents[:, [3, 2, 1]] // self.latent_stride), 1)
+        spatial_shape = tuple(size // self.latent_stride for size in GRID.shape_zyx)
         sparse = self.spconv.SparseConvTensor(
-            features, compact.int(), GRID.shape_at(1), batch_size=len(timestep))
+            features, compact.int(), spatial_shape, batch_size=len(timestep))
         skips = []
         for level, (block, norm) in enumerate(zip(self.encoder, self.encoder_norm)):
             if level:
@@ -199,7 +207,8 @@ class SharedGridSpConvUNet(nn.Module):
             sparse = refined.replace_feature(
                 F.silu(self.decoder_norm[level](refined.features + merged.features)))
 
-        output_sites = torch.cat((sparse.indices[:, :1], sparse.indices[:, [3, 2, 1]] * 2), 1)
+        output_sites = torch.cat((sparse.indices[:, :1],
+                                  sparse.indices[:, [3, 2, 1]] * self.latent_stride), 1)
         return _aligned(output_sites, self.head(sparse.features), parents)
 
 
@@ -465,9 +474,11 @@ def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
         if width is not None:
             raise ValueError("SpConv width is fixed to match the Minkowski topology")
         return SpConvUNet(radar_channels=radar_channels)
-    if architecture == SHARED_GRID_SPCONV:
+    if architecture in (SHARED_GRID_SPCONV, FINE_GRID_SPCONV):
         if width is not None:
             raise ValueError("Shared-grid SpConv widths are fixed to 64, 128, 256, 256")
+        if architecture == FINE_GRID_SPCONV:
+            return SharedGridSpConvUNet(latent_channels=FINE_CHANNELS, latent_stride=1)
         return SharedGridSpConvUNet()
     if architecture == "trellis_transformer":
         return TrellisSparseTransformer(radar_channels=radar_channels,

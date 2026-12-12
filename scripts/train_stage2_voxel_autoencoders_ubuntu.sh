@@ -11,7 +11,9 @@
   WORKERS="${WORKERS:-4}"
 
   source "$BASE/stage2-clean/env.sh"
-  cd "$STAGE2_REPO"
+  CODE="${STAGE2_CODE:-$STAGE2_REPO}"
+  cd "$CODE"
+  export PYTHONPATH="$CODE${PYTHONPATH:+:$PYTHONPATH}"
   PY="$STAGE2_PY"
 
   FIXED="$CACHE/fixed_frames"
@@ -21,6 +23,19 @@
   FAULT_OUT="$OUT/faulty_lidar_voxel"
   RADAR_OUT="$OUT/radar_voxel"
   VOXELS="$OUT/clean_voxels"
+  CLEAN_WIDTH=32
+  CLEAN_LEVELS=1
+  FAULT_WIDTH=128
+  radar_model=(--encoder-width 128)
+  if [[ "${FINE_GRID:-0}" == 1 ]]; then
+    CLEAN_WIDTH=64
+    CLEAN_LEVELS=0
+    FAULT_WIDTH=64
+    radar_model=(--fine-grid)
+  fi
+  limits=()
+  if [[ -n "${TRAIN_LIMIT:-}" ]]; then limits+=(--train-limit "$TRAIN_LIMIT"); fi
+  if [[ -n "${VAL_LIMIT:-}" ]]; then limits+=(--val-limit "$VAL_LIMIT"); fi
 
   for SPLIT in train val; do
     for ROOT in "$FIXED" "$FAULTS" "$RADAR"; do
@@ -39,8 +54,8 @@
   fi
   "$PY" -u -m scripts.train_lidar_minkowski_ae \
     --phase train --vod-root "$VOD" --cache-root "$VOXELS" --output-root "$CLEAN_OUT" \
-    --width 32 --levels 1 --batch-size 1 --num-workers "$WORKERS" \
-    --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${resume[@]}" \
+    --width "$CLEAN_WIDTH" --levels "$CLEAN_LEVELS" --batch-size 1 --num-workers "$WORKERS" \
+    --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" "${resume[@]}" \
     2>&1 | tee -a "$CLEAN_OUT/train.log"
   if [[ ! -s "$CLEAN_OUT/best.ckpt" ]]; then
     printf 'Clean LiDAR training produced no best checkpoint at %s\n' "$CLEAN_OUT/best.ckpt" >&2
@@ -51,8 +66,8 @@
   "$PY" -u -m scripts.train_lidar_encoder_ablation \
     --phase train --variant voxelnet --vod-root "$VOD" --cache-root "$VOXELS" \
     --source-fault-root "$FAULTS" --decoder-checkpoint "$CLEAN_OUT/best.ckpt" \
-    --output-root "$FAULT_OUT" --width 128 --workers "$WORKERS" \
-    --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" \
+    --output-root "$FAULT_OUT" --width "$FAULT_WIDTH" --workers "$WORKERS" \
+    --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" \
     2>&1 | tee -a "$FAULT_OUT/train.log"
 
   printf '\n[3/3] Radar voxel self-autoencoder\n'
@@ -63,8 +78,8 @@
   "$PY" -u -m models.radar_lidar_crossmodal_v1.train_radar_self_autoencoder \
     --raw-root "$FIXED" --cache-root "$RADAR" --stage2-radar-root "$RADAR" \
     --min-distinct-radar-voxels 6 --output-root "$RADAR_OUT" \
-    --encoder-width 128 --batch-size 4 --num-workers "$WORKERS" \
-    --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${resume[@]}" \
+    --batch-size 4 --num-workers "$WORKERS" "${radar_model[@]}" \
+    --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" "${resume[@]}" \
     2>&1 | tee -a "$RADAR_OUT/train.log"
 
   printf '\nTraining outputs: %s\n' "$OUT"

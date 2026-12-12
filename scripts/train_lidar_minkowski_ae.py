@@ -19,7 +19,7 @@ from tqdm import tqdm
 
 from scripts.validation_early_stop import advance, message, restore
 
-from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _inside, _keys, _targets_at
+from models.lidar_minkowski_ae import build_lidar_autoencoder, _inside, _keys, _targets_at
 from models.lidar_minkowski_ae_data import CleanVoxelFrames, summarize_counts
 from models.radar_lidar_stage2.sparse_geometry import GRID
 
@@ -119,7 +119,8 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--width", type=int, default=32)
-    parser.add_argument("--levels", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--levels", type=int, choices=(0, 1, 2), default=1,
+                        help="Zero uses the native voxel grid and widths 64, 128, 256")
     parser.add_argument("--lr", type=float, default=0.001)
     parser.add_argument("--threshold", type=float, default=0.5)
     parser.add_argument("--train-limit", type=int)
@@ -149,7 +150,7 @@ def main() -> None:
         saved = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
         if saved.get("grid") != asdict(GRID):
             raise ValueError("Checkpoint has a different LiDAR voxel grid")
-        model = SparseVoxelAutoencoder(**saved["model"]).to(device)
+        model = build_lidar_autoencoder(**saved["model"]).to(device)
         model.load_state_dict(saved["model_state"])
         data = CleanVoxelFrames(args.vod_root, args.split, cache_root=args.cache_root)
         loader = DataLoader(data, batch_size=args.batch_size, num_workers=args.num_workers,
@@ -173,7 +174,7 @@ def main() -> None:
     val_loader = DataLoader(val, batch_size=args.batch_size, shuffle=False,
                             num_workers=args.num_workers, collate_fn=_collate,
                             pin_memory=True)
-    model = SparseVoxelAutoencoder(width=args.width, levels=args.levels).to(device)
+    model = build_lidar_autoencoder(width=args.width, levels=args.levels).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     identity = _identity(model, train, val)
     history = args.output_root / "history.jsonl"

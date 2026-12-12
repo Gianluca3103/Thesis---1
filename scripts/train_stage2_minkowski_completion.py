@@ -26,7 +26,7 @@ from tqdm import tqdm
 
 from scripts.validation_early_stop import advance, halve_lr_on_plateau, message, restore
 
-from models.lidar_minkowski_ae import SparseVoxelAutoencoder, _keys
+from models.lidar_minkowski_ae import build_lidar_autoencoder, _keys
 from models.radar_lidar_crossmodal_v1.pipeline_data import paired_dataset
 from models.radar_lidar_crossmodal_v1.fixed_frame_cache import VERSION as FIXED_CACHE_VERSION
 from models.radar_lidar_crossmodal_v1.radar_pruner_cache import RadarSupportCache, identity as support_identity
@@ -37,8 +37,11 @@ from models.radar_lidar_stage2.fault_region import FaultRegionCache, cache_ident
 from models.radar_lidar_stage2.minkowski_completion import (
     SparseLatentDenoiser, decode_codes, gather_codes, gather_logits,
     radar_anchor_features, radar_parent_sites, voxelize_bxyz)
-from models.radar_lidar_stage2.benchmark_backbones import ARCHITECTURES, SHARED_GRID_SPCONV, build_backbone
+from models.radar_lidar_stage2.benchmark_backbones import (
+    ARCHITECTURES, FINE_GRID_SPCONV, SHARED_GRID_SPCONV, build_backbone,
+)
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
+from models.radar_lidar_stage2.fine_grid_latent import FINE_CHANNELS, FINE_WIDTHS
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
@@ -188,7 +191,8 @@ def _clouds(rows: list[dict], name: str, device: torch.device):
 def _prepare(rows: list[dict], autoencoder, device: torch.device,
              *, training_target: bool, conditioner=None):
     fine, parents = radar_parent_sites(
-        [torch.as_tensor(row["fine_zyx"]) for row in rows], device)
+        [torch.as_tensor(row["fine_zyx"]) for row in rows], device,
+        stride=getattr(autoencoder, "latent_stride", 2))
     if not len(fine):
         return None
     faulty = _clouds(rows, "faulty_xyz", device)
@@ -342,7 +346,8 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
     batch_counts = None
     if microbatch_size < len(rows):
         fine, parents = radar_parent_sites(
-            [torch.as_tensor(row["fine_zyx"]) for row in rows], device)
+            [torch.as_tensor(row["fine_zyx"]) for row in rows], device,
+            stride=getattr(autoencoder, "latent_stride", 2))
         if not len(parents):
             return None
         allowed_count = 0
@@ -790,7 +795,7 @@ def main() -> None:
     parser.add_argument("--radar-checkpoint", type=Path, required=True)
     parser.add_argument("--lidar-checkpoint", type=Path, required=True)
     parser.add_argument("--faulty-lidar-checkpoint", type=Path)
-    parser.add_argument("--architecture", choices=(*ARCHITECTURES, SHARED_GRID_SPCONV),
+    parser.add_argument("--architecture", choices=(*ARCHITECTURES, SHARED_GRID_SPCONV, FINE_GRID_SPCONV),
                         default="minkowski_unet")
     parser.add_argument("--backbone-width", type=int)
     parser.add_argument("--radar-encoder", choices=("voxel", "pointnet2"),
@@ -876,7 +881,8 @@ def main() -> None:
     if (args.faulty_lidar_encoder != "minkowski" and
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
-    shared_grid = args.architecture == SHARED_GRID_SPCONV
+    fine_grid = args.architecture == FINE_GRID_SPCONV
+    shared_grid = fine_grid or args.architecture == SHARED_GRID_SPCONV
     if shared_grid and (args.radar_encoder != "voxel" or args.faulty_lidar_encoder != "voxel"):
         parser.error("Shared-grid SpConv requires the voxel LiDAR and radar encoders")
     if args.configuration_id is not None and (
@@ -888,10 +894,10 @@ def main() -> None:
     torch.cuda.manual_seed_all(args.seed)
     saved_ae = torch.load(args.lidar_checkpoint, map_location="cpu",
                           weights_only=False)
-    if (saved_ae.get("grid") != asdict(GRID) or
-            saved_ae.get("model") != {"width": 32, "levels": 1}):
-        raise ValueError("Expected the audited stride-2 width-32 Minkowski AE")
-    autoencoder = SparseVoxelAutoencoder(width=32, levels=1).to(device)
+    expected_ae = {"width": FINE_WIDTHS[0], "levels": 0} if fine_grid else {"width": 32, "levels": 1}
+    if saved_ae.get("grid") != asdict(GRID) or saved_ae.get("model") != expected_ae:
+        raise ValueError(f"{args.architecture} requires the Stage II LiDAR AE with {expected_ae}")
+    autoencoder = build_lidar_autoencoder(**expected_ae).to(device)
     autoencoder.load_state_dict(saved_ae["model_state"])
     autoencoder.eval().requires_grad_(False)
     model = build_backbone(args.architecture, width=args.backbone_width).to(device)
@@ -902,7 +908,7 @@ def main() -> None:
             lidar_variant=args.faulty_lidar_encoder,
             radar_checkpoint=args.radar_checkpoint,
             lidar_checkpoint=args.faulty_lidar_checkpoint,
-            device=device, shared_grid=shared_grid,
+            device=device, shared_grid=shared_grid, fine_grid=fine_grid,
             expected_decoder_sha256=sha256(args.lidar_checkpoint),
             expected_fault_manifests={
                 split: sha256(args.faulty_root / split / "manifest.json")
@@ -943,6 +949,9 @@ def main() -> None:
         identity["radar_width"] = conditioner.radar_model.encoder_width
     if shared_grid:
         identity["radar_width"] = conditioner.radar_channels
+    if fine_grid:
+        identity["latent_sites"] = "radar-gate fine voxels, independent of clean/faulty LiDAR"
+        identity["latent_channels"] = FINE_CHANNELS
     # Preserve compatibility with already-running fixed-LR checkpoints.
     if args.lr_halving_patience:
         identity["training"]["lr_halving_patience"] = args.lr_halving_patience
@@ -994,9 +1003,10 @@ def main() -> None:
             model.load_state_dict(saved["model"])
         train_loader, n_train = _build_loader(args, "train", limit=args.train_limit,
                                               batch_size=args.batch_size)
+        latent_layout = f"stride-1 latent, {FINE_CHANNELS} channels; " if fine_grid else ""
         print(f"Stage II {args.architecture}: {sum(p.numel() for p in model.parameters()):,} "
               f"trainable parameters; {n_train} train / {n_val} val frames; "
-              f"frozen audited LiDAR decoder; "
+              f"frozen LiDAR decoder; {latent_layout}"
               f"radar conditioning width {conditioner.radar_channels if conditioner else 768}; "
               f"{args.rollout_steps} denoising steps ({args.gradient_steps} with gradients), "
               f"{args.validation_steps} evaluation steps; prediction target {args.prediction_type}; "
