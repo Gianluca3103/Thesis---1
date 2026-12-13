@@ -80,15 +80,19 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--count", type=int, default=6)
     parser.add_argument("--frame-ids", nargs="+")
-    parser.add_argument("--latent-audit", action="store_true",
-                        help="Measure the actual normalized latents and noise contributions")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--latent-audit", action="store_true",
+                       help="Measure the actual normalized latents and noise contributions")
+    group.add_argument("--ground-predictions", type=Path,
+                       help="Score both heads and their voxel union on all validation frames")
     args = parser.parse_args()
     base = args.base
     run = base / "sensor_fusion_outputs/stage2_fine_grid_256"
     checkpoint_name = TUNED_CHECKPOINTS[args.objective]
     checkpoint = args.checkpoint or run / "spconv_3level_mse0.5_bce1.5" / checkpoint_name
     autoencoders = args.autoencoders or run / "autoencoders"
-    mode = "latent_audit" if args.latent_audit else "preview"
+    mode = ("latent_audit" if args.latent_audit else
+            "fusion_metrics" if args.ground_predictions else "preview")
     output = args.output or run / f"radar_{args.objective}_{mode}"
     cache = args.cache or base / "Cache"
     vod = args.vod_root or (base.parent /
@@ -140,10 +144,13 @@ def main():
     schedule = cosine_alpha_bars(device=device)
     dataset = _dataset(paths, "val", limit=None)
     indices = {frame.frame_id: i for i, frame in enumerate(dataset.dataset.frames)}
-    frames = args.frame_ids or select_frames(list(indices), dataset.fault_kinds,
-                                            count=args.count, seed=training["seed"])
-    if not frames or any(frame not in indices for frame in frames):
-        parser.error("Provide frame IDs belonging to the validation split")
+    frames = args.frame_ids
+    if frames is None:
+        frames = (list(indices) if args.ground_predictions else
+                  select_frames(list(indices), dataset.fault_kinds,
+                                count=args.count, seed=training["seed"]))
+    if not frames or len(set(frames)) != len(frames) or any(frame not in indices for frame in frames):
+        parser.error("Provide unique frame IDs belonging to the validation split")
     output.mkdir(parents=True, exist_ok=True)
     if args.latent_audit:
         from models.radar_lidar_stage2.latent_audit import LatentAudit
@@ -158,18 +165,30 @@ def main():
                 audit.add(frame, prepared, model, _sample)
         audit.finish(checkpoint, saved["epoch"])
         return
-    samples = []
-    print(f"Epoch {saved['epoch']} · {validation_summary(selection)}"
-          f" · threshold {selection['threshold']:.9g}", flush=True)
-    for frame in frames:
-        row = dataset[indices[frame]]
-        added, = radar_added_xyz(
-            [row], decoder, model, conditioner, schedule, device,
+
+    def predict_radar(rows):
+        return radar_added_xyz(
+            rows, decoder, model, conditioner, schedule, device,
             scale=training["latent_scale"], steps=training["validation_steps"],
             seed=training["seed"], threshold=selection["threshold"],
             prediction_type=training.get("prediction_type", "epsilon"),
             x0_clip=training.get("x0_clip", 2.0),
         )
+
+    print(f"Epoch {saved['epoch']} · {validation_summary(selection)}"
+          f" · threshold {selection['threshold']:.9g}", flush=True)
+    if args.ground_predictions:
+        from scripts.measure_stage2_head_union import score
+
+        score(dataset, indices, frames, args.ground_predictions, predict_radar, output,
+              training["batch_size"], selection, checkpoint,
+              identity["manifests"]["val"]["faulty"])
+        return
+
+    samples = []
+    for frame in frames:
+        row = dataset[indices[frame]]
+        added, = predict_radar([row])
         clean, faulty = row["full_clean_xyz"], row["faulty_xyz"]
         predicted = torch.from_numpy(np.column_stack(
             (np.zeros(len(added), dtype=np.int64), voxel_keys(added)[:, ::-1])))
