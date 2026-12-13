@@ -161,7 +161,7 @@ def one_per_voxel(xyz: np.ndarray, scores: np.ndarray) -> np.ndarray:
 
 def ground_targets(clean: np.ndarray, faulty: np.ndarray, region: dict,
                    view: RangeView, directions: np.ndarray, condition: dict,
-                   *, seed: int) -> dict:
+                   *, seed: int, audit: dict | None = None) -> dict:
     """Derive clean ground pseudo-labels independently of the faulty plane fit."""
     clean_plane, _ = plane_support(clean, seed=seed)
     seen, _ = nearest_returns(clean, view)
@@ -187,6 +187,10 @@ def ground_targets(clean: np.ndarray, faulty: np.ndarray, region: dict,
         target_offset = points - target_ranges[:, None] * rays
         # Restrict supervision to corrections representable by the decoder.
         reachable = (np.abs(target_residual) <= 1.0) & (np.abs(target_offset) <= 0.25).all(1)
+        if audit is not None:
+            audit.update(raw_m=target_residual * view.residual_scale,
+                         reachable=int(reachable.sum()),
+                         matched_voxels=len(np.unique(voxel_keys(points), axis=0)))
         pixels, points = pixels[reachable], points[reachable]
         target_offset = target_offset[reachable]
         chosen = one_per_voxel(points, -np.linalg.norm(target_offset, axis=1))

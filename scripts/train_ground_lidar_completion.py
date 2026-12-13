@@ -65,6 +65,9 @@ class GroundFrames(Dataset):
         return len(self.ids)
 
     def __getitem__(self, index):
+        return self.load_frame(index)
+
+    def load_frame(self, index, *, audit=None):
         frame_id = self.ids[index]
         region = self.regions.get(frame_id)
         if region["fault_type"] != self.faults[frame_id]:
@@ -80,7 +83,7 @@ class GroundFrames(Dataset):
             raise ValueError(f"Invalid fixed LiDAR frame {self.split}/{frame_id}")
         clean = points[:, :3].float().numpy()
         targets = ground_targets(clean, faulty, region, self.view, self.directions,
-                                 data, seed=rng_seed)
+                                 data, seed=rng_seed, audit=audit)
         return {**data, **targets, "faulty": faulty, "region": region,
                 "fault_type": self.faults[frame_id], "frame_id": frame_id}
 
