@@ -168,6 +168,7 @@ def main():
             scale=training["latent_scale"], steps=training["validation_steps"],
             seed=training["seed"], threshold=selection["threshold"],
             prediction_type=training.get("prediction_type", "epsilon"),
+            x0_clip=training.get("x0_clip", 2.0),
         )
         clean, faulty = row["full_clean_xyz"], row["faulty_xyz"]
         predicted = torch.from_numpy(np.column_stack(

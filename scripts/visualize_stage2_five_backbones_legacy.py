@@ -237,7 +237,8 @@ def main() -> None:
                              present, radar, alpha_bars, [frame_id],
                              steps=training["validation_steps"],
                               seed=training["seed"], gradient_steps=0,
-                              prediction_type=training.get("prediction_type", "epsilon"))
+                              prediction_type=training.get("prediction_type", "epsilon"),
+                              x0_clip=training.get("x0_clip", 2.0))
                 decoded = decode_codes(autoencoder, parents,
                                        x0 * training["latent_scale"])
                 probabilities = gather_logits(decoded.coordinates,

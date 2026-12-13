@@ -14,6 +14,7 @@ class LatentAudit:
         self.output = output
         self.schedule = schedule
         self.scale = float(training["latent_scale"])
+        self.x0_clip = float(training.get("x0_clip", 2.0))
         self.seed = training["seed"]
         self.prediction_type = training.get("prediction_type", "epsilon")
         self.steps = torch.linspace(
@@ -107,7 +108,7 @@ class LatentAudit:
                 x0 = prediction
             else:
                 x0 = (xt - (1 - alpha).sqrt() * prediction) / alpha.sqrt()
-            clipped = x0.clamp(-2, 2)
+            clipped = x0.clamp(-self.x0_clip, self.x0_clip)
             record("rollout_x0_before_clamp", x0, t)
             record("rollout_x0_after_clamp", clipped, t)
             step += 1
@@ -121,7 +122,7 @@ class LatentAudit:
 
         denoised = sample(trace, sites, faulty_scaled, faulty_present, radar, self.schedule,
                           [frame], steps=len(self.steps), seed=self.seed, gradient_steps=0,
-                          prediction_type=self.prediction_type)
+                          prediction_type=self.prediction_type, x0_clip=self.x0_clip)
         if step != len(self.steps):
             raise RuntimeError("Sampler did not run all audited steps")
         record("decoder_input_after_rescale", denoised * self.scale)
@@ -154,7 +155,7 @@ class LatentAudit:
                     if channel == "all":
                         summary.append(dict(zip(columns, row, strict=True)))
         metadata = dict(checkpoint=str(checkpoint), epoch=epoch, frames=self.frames,
-                        latent_scale=self.scale, timesteps=self.steps,
+                        latent_scale=self.scale, x0_clip=self.x0_clip, timesteps=self.steps,
                         alpha_bars={t: float(self.schedule[t]) for t in self.steps},
                         prediction_type=self.prediction_type, pooled=summary)
         (self.output / "latent_summary.json").write_text(json.dumps(metadata, indent=2),

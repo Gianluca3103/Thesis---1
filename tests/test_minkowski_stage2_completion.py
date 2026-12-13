@@ -169,6 +169,28 @@ class MinkowskiCompletionSitesTest(unittest.TestCase):
         self.assertEqual(float(x0_mse), 0.0)
         self.assertGreater(float(epsilon_mse), 0.0)
 
+    def test_divisor_one_preserves_decoder_range_during_rollout(self):
+        parents = torch.zeros((1, 4), dtype=torch.long)
+        faulty = torch.zeros((1, 3))
+        present = torch.zeros(1, dtype=torch.bool)
+        radar = torch.zeros((1, 4))
+        alpha = torch.linspace(0.999, 0.001, 1000)
+        decoder_codes = torch.tensor([[-12.0, 3.0, 12.0]])
+
+        def standard_model(*_):
+            return decoder_codes / 4
+
+        def divisor_one_model(*_):
+            return decoder_codes
+
+        args = dict(steps=8, seed=3103, gradient_steps=0, prediction_type="x0")
+        standard = _sample(standard_model, parents, faulty, present, radar,
+                           alpha, ["00001"], **args)
+        divisor_one = _sample(divisor_one_model, parents, faulty, present, radar,
+                              alpha, ["00001"], **args, x0_clip=8.0)
+        torch.testing.assert_close(standard * 4, divisor_one)
+        torch.testing.assert_close(divisor_one, torch.tensor([[-8.0, 3.0, 8.0]]))
+
     def test_inference_condition_does_not_read_clean_lidar(self):
         class FakeEncoder:
             def encode(self, occupied):

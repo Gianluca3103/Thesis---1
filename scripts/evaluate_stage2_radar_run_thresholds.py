@@ -69,7 +69,8 @@ def eligible_target(row: dict) -> torch.Tensor:
 
 def scored_frames(name, loader, model, decoder, conditioner, schedule, device, training, targets, *, minimum):
     options = dict(steps=training["validation_steps"], scale=training["latent_scale"],
-                   seed=training["seed"], prediction_type=training.get("prediction_type", "epsilon"))
+                   seed=training["seed"], prediction_type=training.get("prediction_type", "epsilon"),
+                   x0_clip=training.get("x0_clip", 2.0))
     for rows in tqdm(loader, desc=f"Generate validation scores | {name}", unit="batch"):
         predictions = radar_scored_xyz(rows, decoder, model, conditioner, schedule, device,
                                        threshold=minimum, **options)

@@ -27,6 +27,8 @@
     *) printf 'SPCONV_LEVELS must be 3 or 4\n' >&2; exit 2 ;;
   esac
   MODE="${1:-train}"
+  LATENT_SCALE=4
+  X0_CLIP=2
   BATCH_SIZE="${BATCH_SIZE:-}"
   MICROBATCH_SIZE=1
   activation=(--activation-checkpoint)
@@ -44,17 +46,24 @@
       VAL_LIMIT=8
       limits=(--train-limit "$TRAIN_LIMIT" --val-limit "$VAL_LIMIT" --skip-final-evaluation)
       ;;
-    spconv)
+    spconv|spconv-divisor1)
       BATCH_SIZE="${BATCH_SIZE:-2}"
       MICROBATCH_SIZE="$BATCH_SIZE"
       activation=()
       checkpointing=off
       ;;
-    *) printf 'Usage: %s [train|smoke|spconv]\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s [train|smoke|spconv|spconv-divisor1]\n' "$0" >&2; exit 2 ;;
   esac
   BATCH_SIZE="${BATCH_SIZE:-1}"
 
-  if [[ "$MODE" != spconv ]]; then
+  if [[ "$MODE" == spconv-divisor1 ]]; then
+    LATENT_SCALE=1
+    # Keep the effective bound in the frozen decoder's units at ±8.
+    X0_CLIP=8
+    DENOISER_NAME="${DENOISER_NAME}_divisor1"
+  fi
+
+  if [[ "$MODE" == train || "$MODE" == smoke ]]; then
     BASE="$BASE" CACHE="$CACHE" VOD="$VOD" STAGE2_CODE="$CODE" OUT="$OUT/autoencoders" \
       EPOCHS="$AE_EPOCHS" WORKERS="$WORKERS" FINE_GRID=1 \
       TRAIN_LIMIT="$TRAIN_LIMIT" VAL_LIMIT="$VAL_LIMIT" \
@@ -83,6 +92,7 @@
     --architecture spconv_unet_fine_grid --spconv-levels "$SPCONV_LEVELS" \
     --radar-encoder voxel --faulty-lidar-encoder voxel \
     --prediction-type x0 --mse-weight "$MSE_WEIGHT" --bce-weight "$BCE_WEIGHT" \
+    --latent-scale "$LATENT_SCALE" --x0-clip "$X0_CLIP" \
     --rollout-steps "$STEPS" --gradient-steps "$GRADIENT_STEPS" --validation-steps "$STEPS" \
     --select-tuned-iou-checkpoints --epochs "$STAGE2_EPOCHS" \
     --batch-size "$BATCH_SIZE" --train-microbatch-size "$MICROBATCH_SIZE" \

@@ -229,7 +229,8 @@ def _prepare(rows: list[dict], autoencoder, device: torch.device,
 
 def _sample(model, parents, faulty, present, radar, alpha_bars,
             frame_ids, *, steps: int, seed: int, gradient_steps: int,
-            activation_checkpoint: bool = False, prediction_type: str = "epsilon"):
+            activation_checkpoint: bool = False, prediction_type: str = "epsilon",
+            x0_clip: float = 2.0):
     """Full-noise DDIM; only final gradient_steps retain an autograd graph."""
     if prediction_type not in ("epsilon", "x0"):
         raise ValueError(f"Unknown Stage II prediction type: {prediction_type}")
@@ -255,9 +256,9 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
                           if retain_grad and activation_checkpoint else model(*inputs))
             alpha = alpha_bars[step]
             if prediction_type == "x0":
-                x0 = prediction.clamp(-2, 2)
+                x0 = prediction.clamp(-x0_clip, x0_clip)
             else:
-                x0 = ((xt - (1 - alpha).sqrt() * prediction) / alpha.sqrt()).clamp(-2, 2)
+                x0 = ((xt - (1 - alpha).sqrt() * prediction) / alpha.sqrt()).clamp(-x0_clip, x0_clip)
             if index + 1 == steps:
                 return x0
             epsilon = ((xt - alpha.sqrt() * x0) / (1 - alpha).sqrt()
@@ -271,7 +272,8 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             rollout_steps, gradient_steps, seed, generated_bce,
             deterministic_noise: bool, conditioner=None,
             diagnostics: bool = False, activation_checkpoint: bool = False,
-            batch_counts: tuple[int, int] | None = None, prediction_type: str = "epsilon"):
+            batch_counts: tuple[int, int] | None = None, prediction_type: str = "epsilon",
+            x0_clip: float = 2.0):
     prepared = _prepare(rows, autoencoder, device, training_target=True,
                         conditioner=conditioner)
     if prepared is None:
@@ -310,7 +312,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                      steps=rollout_steps, seed=seed,
                      gradient_steps=gradient_steps,
                      activation_checkpoint=activation_checkpoint,
-                     prediction_type=prediction_type)
+                     prediction_type=prediction_type, x0_clip=x0_clip)
         decoded = decode_codes(autoencoder, parents, x0 * latent_scale)
         gate_logits = gather_logits(decoded.coordinates, decoded.logits, fine)
         allowed = ~observed_at_gate
@@ -442,6 +444,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         conditioner=conditioner, diagnostics=optimizer is None,
         activation_checkpoint=optimizer is not None and args.activation_checkpoint,
         prediction_type=prediction_type,
+        x0_clip=getattr(args, "x0_clip", 2.0),
     )
     for batch_index, rows in enumerate(tqdm(
             loader, desc=description,
@@ -580,7 +583,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                              radar, alpha_bars, [row["frame_id"] for row in rows],
                              steps=args.validation_steps, seed=args.seed,
                              gradient_steps=0,
-                             prediction_type=getattr(args, "prediction_type", "epsilon"))
+                             prediction_type=getattr(args, "prediction_type", "epsilon"),
+                             x0_clip=getattr(args, "x0_clip", 2.0))
                 if compute_chamfer:
                     torch.cuda.synchronize(device)
                     sample_seconds += time.perf_counter() - phase_start
@@ -841,6 +845,8 @@ def main() -> None:
                         help="Coefficient of the random-timestep regression MSE")
     parser.add_argument("--bce-weight", type=float, default=1.0)
     parser.add_argument("--latent-scale", type=float, default=4.0)
+    parser.add_argument("--x0-clip", type=float, default=2.0,
+                        help="Absolute rollout clamp in normalized latent units")
     parser.add_argument("--rollout-steps", type=int, default=64)
     parser.add_argument("--prediction-type", choices=("epsilon", "x0"), default="epsilon",
                         help="Predict additive noise or the normalized clean latent directly")
@@ -874,7 +880,8 @@ def main() -> None:
         parser.error("Loss weights must be finite and nonnegative, with at least one positive weight")
     if (args.batch_size < 1 or args.workers < 0 or args.prefetch_factor < 1 or args.epochs < 1 or
             args.lr_halving_patience < 0 or
-            args.lr <= 0 or args.latent_scale <= 0 or
+            args.lr <= 0 or not math.isfinite(args.latent_scale) or args.latent_scale <= 0 or
+            not math.isfinite(args.x0_clip) or args.x0_clip <= 0 or
             not 2 <= args.rollout_steps <= 1000 or
             not 1 <= args.gradient_steps <= args.rollout_steps or
             not 2 <= args.validation_steps <= 1000 or
@@ -978,6 +985,8 @@ def main() -> None:
         identity["training"]["mse_weight"] = args.mse_weight
     if args.prediction_type != "epsilon":
         identity["training"]["prediction_type"] = args.prediction_type
+    if args.x0_clip != 2.0:
+        identity["training"]["x0_clip"] = args.x0_clip
     args.output_root.mkdir(parents=True, exist_ok=True)
     first, best = 1, -1.0
     evaluation_selection = None
@@ -1035,6 +1044,7 @@ def main() -> None:
               f"radar conditioning width {conditioner.radar_channels if conditioner else 768}; "
               f"{args.rollout_steps} denoising steps ({args.gradient_steps} with gradients), "
               f"{args.validation_steps} evaluation steps; prediction target {args.prediction_type}; "
+              f"latent divisor {args.latent_scale:g}; rollout x0 clamp ±{args.x0_clip:g}; "
               f"loss = {args.mse_weight:g} * MSE + {args.bce_weight:g} * BCE", flush=True)
         for epoch in range(first, args.epochs + 1):
             if not args.metrics_only_validation and early_stop["stopped"]:
