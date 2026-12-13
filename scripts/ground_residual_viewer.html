@@ -49,11 +49,12 @@ input[type=range]{accent-color:#00776a;width:100%}.indent{margin-top:12px}.scrol
 <div id="pc">
 <div class="toolbar layers">
 <label style="color:#76dcff"><input type="checkbox" checked id="pc-clean">Clean LiDAR <small id="pc-nclean"></small></label>
+<label style="color:#80ee94"><input type="checkbox" checked id="pc-faulty">Faulty LiDAR <small id="pc-nfaulty"></small></label>
 <label style="color:#ffb348"><input type="checkbox" checked id="pc-ransac">RANSAC <small id="pc-nransac"></small></label>
 <label style="color:#ff74ba"><input type="checkbox" checked id="pc-residual">Residual <small id="pc-nresidual"></small></label>
 <label id="pc-frame-label">Frame <select id="pc-frame"></select></label>
 </div>
-<canvas id="pc-canvas" role="img" aria-label="Rotatable point cloud with clean LiDAR, RANSAC and independently selectable correction vectors"></canvas>
+<canvas id="pc-canvas" role="img" aria-label="Rotatable point cloud with independently selectable clean LiDAR, faulty LiDAR, RANSAC and residual vectors"></canvas>
 <div id="pc-status"></div>
 <div class="toolbar tools">
 <label>RANSAC <select id="pc-source"><option>Scored additions</option><option>All candidate rays</option><option>Matched rays</option></select></label>

@@ -80,7 +80,8 @@ def examples(cache, view, count, expected):
                              map_location="cpu", weights_only=True)
         clean = payload["points"][:, :3].float().numpy()
         result.append(dict(id=row["frame_id"], points=values.round(6).tolist(),
-                           clean=pack_xyz(clean), ransac=pack_xyz(additions),
+                           clean=pack_xyz(clean), faulty=pack_xyz(row["faulty"]),
+                           ransac=pack_xyz(additions),
                            candidates=pack_xyz(candidates)))
     return result
 

@@ -7,8 +7,8 @@
     return;
   }
   const canvas = ui('canvas'), ctx = canvas.getContext('2d');
-  const cleanColor = '#76dcff', planeColor = '#ffb348', residualColor = '#ff74ba';
-  let clean, additions, candidates, matched, pairs, bounds, subset, yaw, pitch;
+  const cleanColor = '#76dcff', faultyColor = '#80ee94', planeColor = '#ffb348', residualColor = '#ff74ba';
+  let clean, faulty, additions, candidates, matched, pairs, bounds, subset, yaw, pitch;
   let zoom, dx, dy, focus, drag, pending, selected = -1, pointer = null;
   let defaultStatus = '';
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -55,6 +55,7 @@
     ui('frame').selectedIndex = index;
     const frame = data.examples[index];
     clean = decode(frame.clean);
+    faulty = decode(frame.faulty);
     additions = decode(frame.ransac);
     candidates = decode(frame.candidates);
     pairs = frame.points;
@@ -66,9 +67,10 @@
       ends.set(v.slice(5,8), i*3);
       absolute += Math.abs(v[1]);
     });
-    bounds = extent(clean, candidates);
+    bounds = extent(clean, faulty, candidates);
     subset = extent(matched, ends);
     ui('nclean').textContent = num(clean.length / 3);
+    ui('nfaulty').textContent = num(faulty.length / 3);
     ui('nresidual').textContent = num(pairs.length);
     defaultStatus = 'Frame ' + frame.id + '   ·   Mean absolute range correction ' +
                     fmt(absolute / pairs.length, 3) + ' m   ·   ' + num(pairs.length) + ' positive targets';
@@ -119,8 +121,12 @@
       }
       ctx.globalAlpha=1;
     }
-    const showClean=ui('clean').checked, showPlane=ui('ransac').checked, showResidual=ui('residual').checked;
-    if(showClean) dots(clean,clamp(k*.08,1.3,3.8),cleanColor,(showPlane || showResidual) ? .46 : .82);
+    const showClean=ui('clean').checked, showFaulty=ui('faulty').checked;
+    const showPlane=ui('ransac').checked, showResidual=ui('residual').checked;
+    const pointSize=clamp(k*.08,1.3,3.8);
+    if(showClean) dots(clean,pointSize,cleanColor,(showPlane || showResidual) ? .46 : .82);
+    // Draw the surviving returns on top so missing sectors remain blue.
+    if(showFaulty) dots(faulty,pointSize,faultyColor,showClean ? .94 : .8);
     if(showPlane) dots(ransacPoints(),clamp(k*.14,2.4,5),planeColor,.94);
     selected=-1;
     if(showResidual) {
@@ -149,7 +155,7 @@
     } else {
       ui('status').textContent=defaultStatus;
     }
-    if(!showClean&&!showPlane&&!showResidual) label(w/2,h/2,'Select a layer to display its points');
+    if(!showClean&&!showFaulty&&!showPlane&&!showResidual) label(w/2,h/2,'Select a layer to display its points');
     const unit=10**Math.floor(Math.log10(95/k));
     const metres=[5,2,1].find(m=>m*unit*k<=95)*unit;
     const x0=w-18-metres*k;
@@ -185,7 +191,7 @@
     dx=x-(x-dx)*next/zoom;dy=y-(y-dy)*next/zoom;zoom=next;
     pointer=null;requestDraw();
   },{passive:false});
-  for(const name of ['clean','ransac','residual','source','mode'])ui(name).onchange=updateLayers;
+  for(const name of ['clean','faulty','ransac','residual','source','mode'])ui(name).onchange=updateLayers;
   ui('orbit').onclick=orbit;
   ui('top').onclick=()=>preset(0,Math.PI/2);
   ui('side').onclick=()=>preset(Math.PI/2,0);
