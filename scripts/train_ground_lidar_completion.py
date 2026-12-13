@@ -67,21 +67,24 @@ class GroundFrames(Dataset):
     def __getitem__(self, index):
         return self.load_frame(index)
 
-    def load_frame(self, index, *, audit=None):
+    def read_scans(self, index):
         frame_id = self.ids[index]
         region = self.regions.get(frame_id)
         if region["fault_type"] != self.faults[frame_id]:
             raise ValueError(f"Fault type differs for {self.split}/{frame_id}")
         faulty = load_faulty(self.faulty, self.split, frame_id).numpy()
-        rng_seed = self.seed + int(frame_id)
-        data = ground_condition(faulty, region, self.view, self.directions, seed=rng_seed)
-
         payload = torch.load(self.fixed / f"{frame_id}.pt", map_location="cpu", weights_only=True)
         points = payload.get("points")
         if (payload.get("version") != FIXED_VERSION or payload.get("frame_id") != frame_id or
                 not isinstance(points, torch.Tensor) or points.ndim != 2 or points.shape[1] != 4):
             raise ValueError(f"Invalid fixed LiDAR frame {self.split}/{frame_id}")
         clean = points[:, :3].float().numpy()
+        return frame_id, region, faulty, clean
+
+    def load_frame(self, index, *, audit=None):
+        frame_id, region, faulty, clean = self.read_scans(index)
+        rng_seed = self.seed + int(frame_id)
+        data = ground_condition(faulty, region, self.view, self.directions, seed=rng_seed)
         targets = ground_targets(clean, faulty, region, self.view, self.directions,
                                  data, seed=rng_seed, audit=audit)
         return {**data, **targets, "faulty": faulty, "region": region,

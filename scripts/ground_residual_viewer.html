@@ -31,6 +31,10 @@ input[type=range]{accent-color:#00776a;width:100%}.indent{margin-top:12px}.scrol
 #pc .tools{background:#102334;gap:8px;font-size:13px}
 #pc .layers{gap:20px;border-bottom:1px solid #244054}
 #pc .layers small{color:#bbccda}
+#pc [hidden]{display:none}
+#pc-plane-tools{background:#102334;padding:10px 16px}
+#pc-plane-tools input{width:180px;max-width:48vw;accent-color:#bca2ff}
+#pc .plane-controls:not([hidden]){display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 #pc-frame-label{margin-left:auto}
 #pc-canvas{display:block;width:100%;height:clamp(390px,58vh,800px);margin:0;cursor:grab;touch-action:none}
 #pc-canvas:active{cursor:grabbing}
@@ -52,10 +56,17 @@ input[type=range]{accent-color:#00776a;width:100%}.indent{margin-top:12px}.scrol
 <label style="color:#80ee94"><input type="checkbox" checked id="pc-faulty">Faulty LiDAR <small id="pc-nfaulty"></small></label>
 <label style="color:#ffb348"><input type="checkbox" checked id="pc-ransac">RANSAC <small id="pc-nransac"></small></label>
 <label style="color:#ff74ba"><input type="checkbox" checked id="pc-residual">Residual <small id="pc-nresidual"></small></label>
+<label hidden id="pc-band-label" style="color:#d1dce9"><input type="checkbox" id="pc-band">Candidate band <small id="pc-nband"></small></label>
+<label hidden id="pc-model-label" style="color:#c6a2ff"><input type="checkbox" checked id="pc-model">SpConv <small id="pc-nmodel"></small></label>
 <label id="pc-frame-label">Frame <select id="pc-frame"></select></label>
 </div>
 <canvas id="pc-canvas" role="img" aria-label="Rotatable point cloud with independently selectable clean LiDAR, faulty LiDAR, RANSAC and residual vectors"></canvas>
 <div id="pc-status"></div>
+<div hidden id="pc-plane-tools" class="plane-controls">
+<label>Threshold <input id="pc-threshold" type="range" min="0" max="1" step="any"><output id="pc-cutoff"></output></label>
+<button id="pc-tuned">Saved threshold</button>
+<span id="pc-score"></span>
+</div>
 <div class="toolbar tools">
 <label>RANSAC <select id="pc-source"><option>Scored additions</option><option>All candidate rays</option><option>Matched rays</option></select></label>
 <label>Residual <select id="pc-mode"><option>Along ray</option><option>Full XYZ</option></select></label>
@@ -109,6 +120,16 @@ input[type=range]{accent-color:#00776a;width:100%}.indent{margin-top:12px}.scrol
 const data=__REPORT__;
 const $=id=>document.getElementById(id), num=x=>x.toLocaleString('en-US'), fmt=(x,n=5)=>x.toFixed(n), sign=x=>(x>=0?'+':'')+fmt(x);
 const card=(label,x,sub,cls='')=>'<div class="card"><small>'+label+'</small><div class="value '+cls+'">'+x+'</div><small>'+sub+'</small></div>';
+if (data.planeMode) {
+  document.title='Direct ground completion · View of Delft';
+  document.querySelector('h1').textContent='Ground height above the RANSAC plane';
+  document.querySelector('main > .hint').textContent='Pink lines connect the fitted plane to clean ground at the same XY. Height residual = clean Z − plane Z.';
+  document.querySelector('nav').hidden=true;
+  document.querySelector('nav').style.display='none';
+  $('count').textContent=data.title;
+  $('pc').parentElement.style.marginTop='16px';
+  $('pc-canvas').setAttribute('aria-label','Clean and faulty LiDAR, RANSAC plane, candidate voxels, vertical residuals and optional SpConv predictions');
+} else {
 const [raw,pos]=data.stats, [total,matched,train]=data.voxels, [candidate,paired,within]=data.rays;
 $('count').textContent=num(data.frames[0])+' of '+num(data.frames[1])+' frames labelled';
 $('summary').innerHTML=card('Raw mean absolute error',fmt(raw[1])+' m',num(paired)+' matched rays','raw')+
@@ -180,6 +201,7 @@ $('ray').value=index;draw()};
 $('ray').oninput=draw;window.addEventListener('resize',draw);
 const buttons=Array.from(document.querySelectorAll('nav button'));
 buttons.forEach((b,i)=>b.onclick=()=>{buttons.forEach((v,j)=>v.setAttribute('aria-pressed',String(i===j)));document.querySelectorAll('section').forEach((v,j)=>v.hidden=i!==j);draw()});
+}
 </script>
 <script>
 __POINT_CLOUD_SCRIPT__
