@@ -36,19 +36,23 @@ def validation_summary(selection):
     return f"validation in-gate exact IoU {selection['iou']:.2%}"
 
 
-def write_preview(output, selection, samples):
-    page = PAGE.replace("Stage II reconstruction samples",
-                        "Radar-conditioned LiDAR completion")
+def write_preview(output, selection, samples, *, fusion_summary=None):
+    title = ("Radar-conditioned LiDAR completion" if fusion_summary is None else
+             "Combined LiDAR ground and radar reconstruction")
+    summary = (f"Epoch {selection['epoch']} · {validation_summary(selection)}"
+               f" · threshold {selection['threshold']:.9g}" if fusion_summary is None else
+               fusion_summary)
+    page = PAGE.replace("Stage II reconstruction samples", title)
     page = page.replace(
-        "<h1>Radar-conditioned LiDAR completion</h1>",
-        "<h1>Radar-conditioned LiDAR completion</h1>"
-        f"<p>Epoch {selection['epoch']} · {validation_summary(selection)}"
-        f" · threshold {selection['threshold']:.9g}</p>",
+        f"<h1>{title}</h1>", f"<h1>{title}</h1><p>{summary}</p>",
     )
     page = page.replace("Test frame", "Validation frame")
     page = page.replace("'Radar diffusion'", "'Radar-conditioned additions'")
-    page = page.replace("  $('layers').append(control);",
-                        "  if (id !== 'ground') $('layers').append(control);")
+    if fusion_summary is None:
+        page = page.replace("  $('layers').append(control);",
+                            "  if (id !== 'ground') $('layers').append(control);")
+    else:
+        page = page.replace("'Ground diffusion'", "'LiDAR ground additions'")
     page = page.replace(
         """    const response = await fetch(sample.file);
     if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -75,7 +79,7 @@ def main():
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--vod-root", type=Path)
     parser.add_argument("--checkpoint", type=Path)
-    parser.add_argument("--objective", choices=tuple(TUNED_CHECKPOINTS), default="in_gate")
+    parser.add_argument("--objective", choices=tuple(TUNED_CHECKPOINTS))
     parser.add_argument("--autoencoders", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--count", type=int, default=6)
@@ -85,15 +89,27 @@ def main():
                        help="Measure the actual normalized latents and noise contributions")
     group.add_argument("--ground-predictions", type=Path,
                        help="Score both heads and their voxel union on all validation frames")
+    group.add_argument("--fusion-preview", type=Path,
+                       help="Preview scored samples from a completed two-head evaluation folder")
     args = parser.parse_args()
     base = args.base
     run = base / "sensor_fusion_outputs/stage2_fine_grid_256"
+    recorded_checkpoint = None
+    if args.fusion_preview:
+        report_path = args.fusion_preview / "fault_area_iou.json"
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        recorded_checkpoint = Path(report["radar_checkpoint"])
+        if args.objective is None:
+            args.objective = report["radar_selection"]["objective"]
+    args.objective = args.objective or "in_gate"
     checkpoint_name = TUNED_CHECKPOINTS[args.objective]
-    checkpoint = args.checkpoint or run / "spconv_3level_mse0.5_bce1.5" / checkpoint_name
+    checkpoint = (args.checkpoint or recorded_checkpoint or
+                  run / "spconv_3level_mse0.5_bce1.5" / checkpoint_name)
     autoencoders = args.autoencoders or run / "autoencoders"
     mode = ("latent_audit" if args.latent_audit else
             "fusion_metrics" if args.ground_predictions else "preview")
-    output = args.output or run / f"radar_{args.objective}_{mode}"
+    output = args.output or (args.fusion_preview / "preview" if args.fusion_preview else
+                             run / f"radar_{args.objective}_{mode}")
     cache = args.cache or base / "Cache"
     vod = args.vod_root or (base.parent /
         "View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC")
@@ -177,6 +193,17 @@ def main():
 
     print(f"Epoch {saved['epoch']} · {validation_summary(selection)}"
           f" · threshold {selection['threshold']:.9g}", flush=True)
+    if args.fusion_preview:
+        from scripts.view_stage2_head_union import make_preview_samples
+
+        samples, summary = make_preview_samples(
+            dataset, indices, frames, args.fusion_preview, output, predict_radar,
+            checkpoint, identity["manifests"]["val"]["faulty"],
+        )
+        viewer = output / "index.html"
+        write_preview(viewer, selection, samples, fusion_summary=summary)
+        print(f"Open {viewer.resolve().as_uri()}", flush=True)
+        return
     if args.ground_predictions:
         from scripts.measure_stage2_head_union import score
 
