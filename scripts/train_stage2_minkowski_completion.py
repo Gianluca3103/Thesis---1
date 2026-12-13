@@ -42,6 +42,8 @@ from models.radar_lidar_stage2.benchmark_backbones import (
 )
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.fine_grid_latent import FINE_CHANNELS, FINE_WIDTHS
+from models.radar_lidar_stage2.point_offsets import voxel_centers_and_scale
+from models.radar_lidar_stage2.sparse_batch import voxelize_means_batched
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
@@ -179,13 +181,27 @@ def _dataset(args, split: str, *, limit: int | None):
                       stage2_compact=True)
 
 
-def _clouds(rows: list[dict], name: str, device: torch.device):
+def _batch_xyz(rows: list[dict], name: str, device: torch.device):
     points = [torch.as_tensor(row[name], dtype=torch.float32, device=device)
               for row in rows]
     xyz = torch.cat(points)
     batch = torch.cat([torch.full((len(point),), i, dtype=torch.long,
                                   device=device) for i, point in enumerate(points)])
-    return voxelize_bxyz(xyz, batch)
+    return xyz, batch
+
+
+def _clouds(rows: list[dict], name: str, device: torch.device):
+    return voxelize_bxyz(*_batch_xyz(rows, name, device))
+
+
+def _clean_centroid_offsets(rows, cells, device):
+    xyz, batch = _batch_xyz(rows, "full_clean_xyz", device)
+    occupied, centroids = voxelize_means_batched(xyz, batch)
+    target, present = gather_codes(occupied[:, [0, 3, 2, 1]], centroids, cells)
+    if not bool(present.all()):
+        raise RuntimeError("Missing clean LiDAR centroid for an occupied radar voxel")
+    centers, scale = voxel_centers_and_scale(cells)
+    return (target - centers) / scale, scale
 
 
 def _prepare(rows: list[dict], autoencoder, device: torch.device,
@@ -272,8 +288,8 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             rollout_steps, gradient_steps, seed, generated_bce,
             deterministic_noise: bool, conditioner=None,
             diagnostics: bool = False, activation_checkpoint: bool = False,
-            batch_counts: tuple[int, int] | None = None, prediction_type: str = "epsilon",
-            x0_clip: float = 2.0):
+            batch_counts: tuple[int, int, int] | None = None, prediction_type: str = "epsilon",
+            x0_clip: float = 2.0, point_offset_weight: float = 0.0):
     prepared = _prepare(rows, autoencoder, device, training_target=True,
                         conditioner=conditioner)
     if prepared is None:
@@ -306,16 +322,17 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
     if batch_counts is not None:
         mse = mse / (batch_counts[0] * predicted.shape[1])
     bce = mse.new_zeros(())
-    if generated_bce:
+    if generated_bce or point_offset_weight:
         x0 = _sample(model, parents, faulty / latent_scale, faulty_present,
                      radar, alpha_bars, [row["frame_id"] for row in rows],
                      steps=rollout_steps, seed=seed,
                      gradient_steps=gradient_steps,
                      activation_checkpoint=activation_checkpoint,
                      prediction_type=prediction_type, x0_clip=x0_clip)
+    allowed = ~observed_at_gate
+    if generated_bce:
         decoded = decode_codes(autoencoder, parents, x0 * latent_scale)
         gate_logits = gather_logits(decoded.coordinates, decoded.logits, fine)
-        allowed = ~observed_at_gate
         if bool(allowed.any()):
             bce = F.binary_cross_entropy_with_logits(
                 gate_logits[allowed], clean_at_gate[allowed].float(), reduction=reduction)
@@ -340,11 +357,26 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             value = detail["by_fault"].setdefault(fault, [0.0, 0])
             value[0] += float(site_error[selected].sum())
             value[1] += int(selected.sum())
+    if point_offset_weight:
+        offset_loss = mse.new_zeros(())
+        positive = allowed & clean_at_gate
+        cells = fine[positive]
+        if len(cells):
+            expected_offsets, _ = _clean_centroid_offsets(rows, cells, device)
+            predicted_offsets = model.point_offset_head(x0[positive])
+            offset_loss = F.smooth_l1_loss(
+                predicted_offsets, expected_offsets, beta=0.2, reduction=reduction)
+            if batch_counts is not None:
+                offset_loss = offset_loss / (max(batch_counts[2], 1) * 3)
+        if detail is None:
+            detail = {}
+        detail["point_offset_loss"] = offset_loss
     return mse, bce, detail
 
 
 def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
                     mse_weight, bce_weight, microbatch_size, loss_options):
+    offset_weight = loss_options.get("point_offset_weight", 0.0)
     batch_counts = None
     if microbatch_size < len(rows):
         fine, parents = radar_parent_sites(
@@ -352,31 +384,43 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
             stride=getattr(autoencoder, "latent_stride", 2))
         if not len(parents):
             return None
-        allowed_count = 0
-        if loss_options["generated_bce"]:
+        allowed_count = offset_count = 0
+        if loss_options["generated_bce"] or offset_weight:
             faulty = _clouds(rows, "faulty_xyz", device)
-            allowed_count = int((~torch.isin(_keys(fine), _keys(faulty))).sum())
-            del faulty
-        batch_counts = (len(parents), allowed_count)
+            allowed = ~torch.isin(_keys(fine), _keys(faulty))
+            allowed_count = int(allowed.sum())
+            if offset_weight:
+                clean = _clouds(rows, "full_clean_xyz", device)
+                offset_count = int((allowed & torch.isin(_keys(fine), _keys(clean))).sum())
+                del clean
+            del faulty, allowed
+        batch_counts = len(parents), allowed_count, offset_count
         del fine, parents
 
-    mse_total = bce_total = 0.0
+    mse_total = bce_total = offset_total = 0.0
     processed = False
     for start in range(0, len(rows), microbatch_size):
         result = _losses(rows[start:start + microbatch_size], autoencoder, model, alpha_bars, device,
                          **loss_options, batch_counts=batch_counts)
         if result is None:
             continue
-        mse, bce, _ = result
+        mse, bce, detail = result
         loss = mse_weight * mse + bce_weight * bce
+        if offset_weight:
+            offset = detail["point_offset_loss"]
+            loss = loss + offset_weight * offset
+            offset_total += float(offset.detach())
+            del offset
         if not torch.isfinite(loss):
             raise RuntimeError(f"Nonfinite Stage II loss on {rows[start]['frame_id']}")
         loss.backward()
         processed = True
         mse_total += float(mse.detach())
         bce_total += float(bce.detach())
-        del result, mse, bce, loss
-    return (mse_total, bce_total, None) if processed else None
+        del result, mse, bce, loss, detail
+    if not processed:
+        return None
+    return mse_total, bce_total, {"point_offset_loss": offset_total} if offset_weight else None
 
 
 def _train_batch(rows, autoencoder, model, optimizer, alpha_bars, device, args, loss_options):
@@ -418,7 +462,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     # as an uninterrupted run, independent of backbone initialization.
     if args.configuration_id is not None and optimizer is not None:
         loader.generator.manual_seed(args.seed + epoch)
-    total = mse_total = bce_total = frames = 0
+    total = mse_total = bce_total = offset_total = frames = 0
     detail_total = {"timestep_error": [0.0] * 5,
                     "timestep_sites": [0] * 5,
                     "occupied_error": 0.0, "occupied_sites": 0,
@@ -435,6 +479,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         description += f" {epoch:03d}"
     prediction_type = getattr(args, "prediction_type", "epsilon")
     mse_prefix = "x0" if prediction_type == "x0" else "noise"
+    offset_weight = getattr(args, "point_offset_weight", 0.0) if optimizer is not None else 0.0
     loss_options = dict(
         latent_scale=args.latent_scale, rollout_steps=args.rollout_steps,
         gradient_steps=args.gradient_steps if optimizer is not None else 0,
@@ -445,6 +490,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         activation_checkpoint=optimizer is not None and args.activation_checkpoint,
         prediction_type=prediction_type,
         x0_clip=getattr(args, "x0_clip", 2.0),
+        point_offset_weight=offset_weight,
     )
     for batch_index, rows in enumerate(tqdm(
             loader, desc=description,
@@ -473,6 +519,10 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         mse, bce, detail = result
         mse, bce = float(mse), float(bce)
         loss = args.mse_weight * mse + args.bce_weight * bce
+        if offset_weight:
+            offset = detail["point_offset_loss"]
+            loss += offset_weight * offset
+            offset_total += offset * len(rows)
         if optimizer is None and not math.isfinite(loss):
             raise RuntimeError(f"Nonfinite Stage II loss on {rows[0]['frame_id']}")
         frames += len(rows)
@@ -499,6 +549,8 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     result = {"frames": frames, f"{mse_prefix}_mse": mse_total / max(frames, 1),
             "generated_bce": bce_total / max(frames, 1),
             "total_loss": total / max(frames, 1)}
+    if offset_weight:
+        result["point_offset_loss"] = offset_total / frames
     if optimizer is None:
         result[f"{mse_prefix}_by_timestep"] = [
             error / max(sites, 1) for error, sites in
@@ -538,6 +590,9 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
         raise ValueError("Tuned IoU requires a validation reference threshold and occupancy metrics")
     validation = TunedOccupancyValidation() if tune_iou else None
     score_bce = threshold is not None and include_bce
+    offset_head = getattr(model, "point_offset_head", None) if threshold is not None else None
+    offset_loss = centroid_error = center_error = 0.0
+    offset_sites = 0
     model.eval()
     if threshold is not None:
         missing = empty_accumulator()
@@ -598,6 +653,17 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                 # Ground truth enters only after all model scores are fixed.
                 clean = _clouds(rows, "full_clean_xyz", device)
                 clean_at_gate = torch.isin(_keys(fine), _keys(clean))
+                if offset_head is not None:
+                    positive = clean_at_gate & ~observed_at_gate
+                    cells = fine[positive]
+                    if len(cells):
+                        expected_offsets, scale = _clean_centroid_offsets(rows, cells, device)
+                        offsets = offset_head(x0[positive])
+                        offset_loss += float(F.smooth_l1_loss(
+                            offsets, expected_offsets, beta=0.2, reduction="sum"))
+                        centroid_error += float(((offsets - expected_offsets) * scale).norm(dim=1).sum())
+                        center_error += float((expected_offsets * scale).norm(dim=1).sum())
+                        offset_sites += len(cells)
                 if compute_chamfer:
                     reference = autoencoder.encode(clean)
                     clean_codes, _ = gather_codes(reference.C, reference.F,
@@ -666,6 +732,13 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                     add_frame(group["completed"], completed, clean)
     if threshold is not None:
         result = {"split": split, "threshold": threshold}
+        if offset_head is not None:
+            result.update(
+                validation_point_offset_loss=offset_loss / max(3 * offset_sites, 1),
+                validation_point_offset_voxels=offset_sites,
+                validation_centroid_error_m=centroid_error / offset_sites if offset_sites else None,
+                validation_voxel_center_error_m=center_error / offset_sites if offset_sites else None,
+            )
         if score_bce:
             result.update({
                 "validation_generated_bce": (occupied_bce_sum + empty_bce_sum) /
@@ -844,6 +917,8 @@ def main() -> None:
     parser.add_argument("--mse-weight", type=float, default=1.0,
                         help="Coefficient of the random-timestep regression MSE")
     parser.add_argument("--bce-weight", type=float, default=1.0)
+    parser.add_argument("--point-offset-weight", type=float, default=0.0,
+                        help="Fine-grid radar centroid Smooth L1 weight; zero disables the head")
     parser.add_argument("--latent-scale", type=float, default=4.0)
     parser.add_argument("--x0-clip", type=float, default=2.0,
                         help="Absolute rollout clamp in normalized latent units")
@@ -876,7 +951,8 @@ def main() -> None:
         parser.error("--train-microbatch-size must be positive")
     if (not math.isfinite(args.mse_weight) or args.mse_weight < 0 or
             not math.isfinite(args.bce_weight) or args.bce_weight < 0 or
-            args.mse_weight + args.bce_weight == 0):
+            not math.isfinite(args.point_offset_weight) or args.point_offset_weight < 0 or
+            args.mse_weight + args.bce_weight + args.point_offset_weight == 0):
         parser.error("Loss weights must be finite and nonnegative, with at least one positive weight")
     if (args.batch_size < 1 or args.workers < 0 or args.prefetch_factor < 1 or args.epochs < 1 or
             args.lr_halving_patience < 0 or
@@ -903,6 +979,8 @@ def main() -> None:
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
     fine_grid = args.architecture == FINE_GRID_SPCONV
+    if args.point_offset_weight and not fine_grid:
+        parser.error("--point-offset-weight requires the stride-one fine-grid SpConv U-Net")
     shared_grid = fine_grid or args.architecture == SHARED_GRID_SPCONV
     if args.spconv_levels != 4 and not shared_grid:
         parser.error("--spconv-levels 3 requires a shared-grid or fine-grid SpConv U-Net")
@@ -924,7 +1002,8 @@ def main() -> None:
     autoencoder.load_state_dict(saved_ae["model_state"])
     autoencoder.eval().requires_grad_(False)
     model = build_backbone(args.architecture, width=args.backbone_width,
-                           spconv_levels=args.spconv_levels).to(device)
+                           spconv_levels=args.spconv_levels,
+                           point_offsets=args.point_offset_weight > 0).to(device)
     conditioner = None
     if args.faulty_lidar_encoder != "minkowski":
         conditioner = FrozenConditioning(
@@ -987,6 +1066,8 @@ def main() -> None:
         identity["training"]["prediction_type"] = args.prediction_type
     if args.x0_clip != 2.0:
         identity["training"]["x0_clip"] = args.x0_clip
+    if args.point_offset_weight:
+        identity["training"]["point_offset_weight"] = args.point_offset_weight
     args.output_root.mkdir(parents=True, exist_ok=True)
     first, best = 1, -1.0
     evaluation_selection = None
@@ -1045,7 +1126,9 @@ def main() -> None:
               f"{args.rollout_steps} denoising steps ({args.gradient_steps} with gradients), "
               f"{args.validation_steps} evaluation steps; prediction target {args.prediction_type}; "
               f"latent divisor {args.latent_scale:g}; rollout x0 clamp ±{args.x0_clip:g}; "
-              f"loss = {args.mse_weight:g} * MSE + {args.bce_weight:g} * BCE", flush=True)
+              f"loss = {args.mse_weight:g} * MSE + {args.bce_weight:g} * BCE" +
+              (f" + {args.point_offset_weight:g} * point offset" if args.point_offset_weight else ""),
+              flush=True)
         for epoch in range(first, args.epochs + 1):
             if not args.metrics_only_validation and early_stop["stopped"]:
                 print(message(early_stop), flush=True)
@@ -1077,7 +1160,9 @@ def main() -> None:
                 if not args.metrics_only_validation:
                     val.update({key: value for key, value in occupancy.items() if key.startswith("validation_")})
                     val["validation_total_loss"] = (args.mse_weight * val[mse_key] +
-                                                    args.bce_weight * val["validation_generated_bce"])
+                                                    args.bce_weight * val["validation_generated_bce"] +
+                                                    args.point_offset_weight *
+                                                    val.get("validation_point_offset_loss", 0.0))
                 if metrics_due:
                     full = occupancy
             if full is not None:
@@ -1113,11 +1198,15 @@ def main() -> None:
             _atomic_save(args.output_root / "last.ckpt", payload)
             text = (f"Epoch {epoch:03d} | train loss={train['total_loss']:.5f} "
                     f"{mse_label}={train[mse_key]:.5f} bce={train['generated_bce']:.5f}")
+            if "point_offset_loss" in train:
+                text += f" offset={train['point_offset_loss']:.5f}"
             if val:
                 validation = f"val {mse_label}={val[mse_key]:.5f}"
                 if "validation_generated_bce" in val:
                     validation = (f"val loss={val['validation_total_loss']:.5f} {mse_label}={val[mse_key]:.5f} "
                                   f"bce={val['validation_generated_bce']:.5f}")
+                if "validation_point_offset_loss" in val:
+                    validation += f" offset={val['validation_point_offset_loss']:.5f}"
                 text += f" | {validation}"
             text += f" | lr={train_lr:.2e} | {record['epoch_seconds']:.1f}s"
             if lr_halved:
@@ -1133,6 +1222,11 @@ def main() -> None:
                 print(f"  Validation BCE on {val['validation_frames']:,} frames | "
                       + " | ".join(parts), flush=True)
             if full is not None:
+                if full.get("validation_point_offset_voxels"):
+                    print(f"  Mean centroid error on {full['validation_point_offset_voxels']:,} "
+                          "true missing in-gate voxels | "
+                          f"voxel center={full['validation_voxel_center_error_m']:.4f} m | "
+                          f"learned={full['validation_centroid_error_m']:.4f} m", flush=True)
                 scene = full["full_scene"]
                 missing = full["missing_cell_additions"]
                 false_additions = missing["predicted"] - missing["exact_tp"]

@@ -29,6 +29,7 @@
   MODE="${1:-train}"
   LATENT_SCALE=4
   X0_CLIP=2
+  OFFSET_WEIGHT=0
   BATCH_SIZE="${BATCH_SIZE:-}"
   MICROBATCH_SIZE=1
   activation=(--activation-checkpoint)
@@ -46,21 +47,25 @@
       VAL_LIMIT=8
       limits=(--train-limit "$TRAIN_LIMIT" --val-limit "$VAL_LIMIT" --skip-final-evaluation)
       ;;
-    spconv|spconv-divisor1)
+    spconv|spconv-divisor1|spconv-divisor1-offset)
       BATCH_SIZE="${BATCH_SIZE:-2}"
       MICROBATCH_SIZE="$BATCH_SIZE"
       activation=()
       checkpointing=off
       ;;
-    *) printf 'Usage: %s [train|smoke|spconv|spconv-divisor1]\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s [train|smoke|spconv|spconv-divisor1|spconv-divisor1-offset]\n' "$0" >&2; exit 2 ;;
   esac
   BATCH_SIZE="${BATCH_SIZE:-1}"
 
-  if [[ "$MODE" == spconv-divisor1 ]]; then
+  if [[ "$MODE" == spconv-divisor1 || "$MODE" == spconv-divisor1-offset ]]; then
     LATENT_SCALE=1
     # Keep the effective bound in the frozen decoder's units at ±8.
     X0_CLIP=8
     DENOISER_NAME="${DENOISER_NAME}_divisor1"
+  fi
+  if [[ "$MODE" == spconv-divisor1-offset ]]; then
+    OFFSET_WEIGHT=0.2
+    DENOISER_NAME="${DENOISER_NAME}_offset${OFFSET_WEIGHT}"
   fi
 
   if [[ "$MODE" == train || "$MODE" == smoke ]]; then
@@ -92,6 +97,7 @@
     --architecture spconv_unet_fine_grid --spconv-levels "$SPCONV_LEVELS" \
     --radar-encoder voxel --faulty-lidar-encoder voxel \
     --prediction-type x0 --mse-weight "$MSE_WEIGHT" --bce-weight "$BCE_WEIGHT" \
+    --point-offset-weight "$OFFSET_WEIGHT" \
     --latent-scale "$LATENT_SCALE" --x0-clip "$X0_CLIP" \
     --rollout-steps "$STEPS" --gradient-steps "$GRADIENT_STEPS" --validation-steps "$STEPS" \
     --select-tuned-iou-checkpoints --epochs "$STAGE2_EPOCHS" \

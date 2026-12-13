@@ -28,6 +28,7 @@ from models.radar_lidar_stage2.ground_range_geometry import (
 from models.radar_lidar_stage2.mild_fault_data import PARTIAL_ONLY_TYPES
 from models.radar_lidar_stage2.minkowski_completion import decode_codes, gather_logits
 from models.radar_lidar_stage2.parallel_threshold_sweep import BranchSweep
+from models.radar_lidar_stage2.point_offsets import offset_point_xyz
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
@@ -88,14 +89,18 @@ def radar_scored_xyz(rows, decoder, model, conditioner, schedule, device, *,
         raise RuntimeError(f"Radar branch produced nonfinite scores for {rows[0]['frame_id']}")
     probability = logits.sigmoid()
     keep = ~observed & (probability >= threshold)
-    selected = fine[keep].cpu().numpy()
+    cells = fine[keep]
+    selected = cells.cpu().numpy()
     scores = probability[keep].cpu().numpy()
-    centers = (np.asarray(GRID.minimum_xyz) +
+    if hasattr(model, "point_offset_head"):
+        xyz = offset_point_xyz(cells, model.point_offset_head(correction[keep])).cpu().numpy()
+    else:
+        xyz = (np.asarray(GRID.minimum_xyz) +
                (selected[:, 1:] + 0.5) * np.asarray(GRID.voxel_xyz)).astype(np.float32)
     frames = []
     for index in range(len(rows)):
         mask = selected[:, 0] == index
-        frames.append((centers[mask], scores[mask]))
+        frames.append((xyz[mask], scores[mask]))
     return frames
 
 
@@ -385,7 +390,8 @@ def main() -> None:
     ground_model.eval().requires_grad_(False)
     radar_model = build_backbone(
         identity["architecture"], width=identity["backbone_width"],
-        spconv_levels=identity.get("spconv_levels", 4)).to(device)
+        spconv_levels=identity.get("spconv_levels", 4),
+        point_offsets=identity["training"].get("point_offset_weight", 0) > 0).to(device)
     radar_model.load_state_dict(radar["model"])
     radar_model.eval().requires_grad_(False)
     fine_grid = identity["architecture"] == FINE_GRID_SPCONV

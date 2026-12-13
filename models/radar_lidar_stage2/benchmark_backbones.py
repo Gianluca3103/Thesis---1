@@ -20,6 +20,7 @@ from .fine_grid_latent import FINE_CHANNELS
 from .minkowski_completion import (
     LATENT_CHANNELS, RADAR_CHANNELS, SparseLatentDenoiser, gather_codes,
 )
+from .point_offsets import RadarPointOffsetHead
 from .sparse_geometry import GRID
 
 
@@ -483,7 +484,10 @@ class TFDMDerivedMambaDenoiser(nn.Module):
 
 
 def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
-                   width: int | None = None, spconv_levels: int = 4) -> nn.Module:
+                   width: int | None = None, spconv_levels: int = 4,
+                   point_offsets: bool = False) -> nn.Module:
+    if point_offsets and architecture != FINE_GRID_SPCONV:
+        raise ValueError("Radar point offsets require the stride-one fine-grid SpConv U-Net")
     if spconv_levels != 4 and architecture not in (SHARED_GRID_SPCONV, FINE_GRID_SPCONV):
         raise ValueError("Changing SpConv levels requires a shared-grid or fine-grid SpConv U-Net")
     if architecture == "minkowski_unet":
@@ -498,8 +502,11 @@ def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
         if width is not None:
             raise ValueError("Shared-grid SpConv uses a fixed channel progression")
         if architecture == FINE_GRID_SPCONV:
-            return SharedGridSpConvUNet(latent_channels=FINE_CHANNELS, latent_stride=1,
-                                        levels=spconv_levels)
+            model = SharedGridSpConvUNet(latent_channels=FINE_CHANNELS, latent_stride=1,
+                                       levels=spconv_levels)
+            if point_offsets:
+                model.point_offset_head = RadarPointOffsetHead(FINE_CHANNELS)
+            return model
         return SharedGridSpConvUNet(levels=spconv_levels)
     if architecture == "trellis_transformer":
         return TrellisSparseTransformer(radar_channels=radar_channels,

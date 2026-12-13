@@ -146,7 +146,8 @@ def main():
     decoder.load_state_dict(decoder_payload["model_state"])
     decoder.eval().requires_grad_(False)
     model = build_backbone(identity["architecture"], width=identity["backbone_width"],
-                           spconv_levels=identity["spconv_levels"]).to(device)
+                           spconv_levels=identity["spconv_levels"],
+                           point_offsets=training.get("point_offset_weight", 0) > 0).to(device)
     model.load_state_dict(saved["model"])
     model.eval().requires_grad_(False)
     conditioner = FrozenConditioning(
