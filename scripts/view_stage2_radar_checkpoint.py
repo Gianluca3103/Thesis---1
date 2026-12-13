@@ -21,9 +21,17 @@ from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
 from scripts.evaluate_parallel_stage2_completion import _verify_manifest, radar_added_xyz
-from scripts.train_stage2_minkowski_completion import REVISION, _dataset
+from scripts.train_stage2_minkowski_completion import REVISION, TUNED_CHECKPOINTS, _dataset
 from scripts.visualize_parallel_stage2_completion import PAGE, _encoded
 from scripts.visualize_stage2_five_backbones_legacy import select_frames
+
+
+def validation_summary(selection):
+    if selection["objective"] == "full_scene":
+        baseline = selection["iou"] - selection["gain"]
+        return (f"validation full-scene exact IoU {baseline:.2%} → {selection['iou']:.2%}"
+                f" ({100 * selection['gain']:+.2f} pp)")
+    return f"validation in-gate exact IoU {selection['iou']:.2%}"
 
 
 def write_preview(output, selection, samples):
@@ -32,7 +40,7 @@ def write_preview(output, selection, samples):
     page = page.replace(
         "<h1>Radar-conditioned LiDAR completion</h1>",
         "<h1>Radar-conditioned LiDAR completion</h1>"
-        f"<p>Epoch {selection['epoch']} · validation in-gate exact IoU {selection['iou']:.2%}"
+        f"<p>Epoch {selection['epoch']} · {validation_summary(selection)}"
         f" · threshold {selection['threshold']:.9g}</p>",
     )
     page = page.replace("Test frame", "Validation frame")
@@ -65,6 +73,7 @@ def main():
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--vod-root", type=Path)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--objective", choices=tuple(TUNED_CHECKPOINTS), default="in_gate")
     parser.add_argument("--autoencoders", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--count", type=int, default=6)
@@ -72,18 +81,21 @@ def main():
     args = parser.parse_args()
     base = args.base
     run = base / "sensor_fusion_outputs/stage2_fine_grid_256"
-    checkpoint = args.checkpoint or run / "spconv_3level_mse0.5_bce1.5/best_in_gate_iou.ckpt"
+    checkpoint_name = TUNED_CHECKPOINTS[args.objective]
+    checkpoint = args.checkpoint or run / "spconv_3level_mse0.5_bce1.5" / checkpoint_name
     autoencoders = args.autoencoders or run / "autoencoders"
-    output = args.output or run / "radar_in_gate_preview"
+    output = args.output or run / f"radar_{args.objective}_preview"
     cache = args.cache or base / "Cache"
     vod = args.vod_root or (base.parent /
         "View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC")
+    if not checkpoint.is_file():
+        parser.error(f"Checkpoint missing at {checkpoint}. Supply its saved path with --checkpoint.")
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    identity, selection = saved["identity"], saved["iou_selection"]
+    identity, selection = saved["identity"], saved.get("iou_selection", {})
     if (identity["revision"] != REVISION or identity["grid"] != asdict(GRID)
             or identity["architecture"] != FINE_GRID_SPCONV or identity.get("spconv_levels") != 3
-            or selection["objective"] != "in_gate"):
-        parser.error("Provide the three-level fine-grid best_in_gate_iou.ckpt")
+            or selection.get("objective") != args.objective):
+        parser.error(f"Provide the three-level fine-grid {checkpoint_name}")
     training = identity["training"]
     paths = SimpleNamespace(
         vod_root=vod, data_cache_root=cache / "fixed_frames",
@@ -129,7 +141,7 @@ def main():
         parser.error("Provide frame IDs belonging to the validation split")
     output.mkdir(parents=True, exist_ok=True)
     samples = []
-    print(f"Epoch {saved['epoch']} · in-gate validation IoU {selection['iou']:.2%}"
+    print(f"Epoch {saved['epoch']} · {validation_summary(selection)}"
           f" · threshold {selection['threshold']:.9g}", flush=True)
     for frame in frames:
         row = dataset[indices[frame]]
@@ -144,9 +156,11 @@ def main():
             (np.zeros(len(added), dtype=np.int64), voxel_keys(added)[:, ::-1])))
         reference, observed, completed = full_frame_voxels(clean, faulty, predicted)
         reference_keys = encode_keys(reference, GRID.shape_zyx)
+        before = exact_iou(observed, reference_keys)
+        after = exact_iou(completed, reference_keys)
         summary = (f"{len(added):,} radar-conditioned additions · "
-                   f"frame full-scene exact IoU {exact_iou(observed, reference_keys):.2%}"
-                   f" → {exact_iou(completed, reference_keys):.2%}")
+                   f"frame full-scene exact IoU {before:.2%} → {after:.2%}"
+                   f" ({100 * (after - before):+.2f} pp)")
         print(f"{frame} · {summary}", flush=True)
         clean, faulty = clean.numpy(), faulty.numpy()
         clean, faulty = clean[in_roi(clean)], faulty[in_roi(faulty)]
