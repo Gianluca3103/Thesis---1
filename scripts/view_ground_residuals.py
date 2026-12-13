@@ -1,6 +1,7 @@
 """Build a self-contained, offline viewer from the saved ground residual audit."""
 
 import argparse
+import base64
 import json
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import numpy as np
 import torch
 
 from models.radar_lidar_stage2.ground_range_diffusion import alpha_schedule
+from models.radar_lidar_stage2.ground_range_geometry import added_points
 from scripts.train_ground_lidar_completion import GroundFrames, RangeView
 
 
@@ -46,6 +48,11 @@ def schedule():
     return [[int(i), float(alpha[i].sqrt()), float((1 - alpha[i]).sqrt())] for i in indices]
 
 
+def pack_xyz(xyz):
+    """Keep the original point precision without serializing millions of decimal strings."""
+    return base64.b64encode(np.ascontiguousarray(xyz, dtype="<f4").tobytes()).decode("ascii")
+
+
 def examples(cache, view, count, expected):
     config = SimpleNamespace(data_cache_root=cache / "fixed_frames",
                              faulty_root=cache / "partial_loss_faults",
@@ -65,7 +72,16 @@ def examples(cache, view, count, expected):
         # The clean range is the projection onto the ray. The 3-D point also includes an offset.
         clean_xyz = rays * (prior + residual)[:, None] + row["offset"][:, mask].T
         values = np.column_stack((prior, residual, rays * prior[:, None], clean_xyz))
-        result.append(dict(id=row["frame_id"], points=values.round(6).tolist()))
+        # Match the evaluation baseline, including its fault margins and voxel deduplication.
+        additions = added_points(row["prior"], np.zeros_like(dataset.directions), row["prior"],
+                                 row["candidate"], dataset.directions, row["faulty"], row["region"])
+        candidates = dataset.directions[row["candidate"]] * row["prior"][row["candidate"], None]
+        payload = torch.load(dataset.fixed / f"{row['frame_id']}.pt",
+                             map_location="cpu", weights_only=True)
+        clean = payload["points"][:, :3].float().numpy()
+        result.append(dict(id=row["frame_id"], points=values.round(6).tolist(),
+                           clean=pack_xyz(clean), ransac=pack_xyz(additions),
+                           candidates=pack_xyz(candidates)))
     return result
 
 
@@ -91,6 +107,8 @@ def main():
         except (OSError, ValueError, KeyError, RuntimeError) as exc:
             print(f"Skipping individual validation frames. {exc}")
     template = Path(__file__).with_name("ground_residual_viewer.html").read_text(encoding="utf-8")
+    script = Path(__file__).with_name("ground_point_cloud.js").read_text(encoding="utf-8")
+    template = template.replace("__POINT_CLOUD_SCRIPT__", script)
     page = template.replace("__REPORT__", json.dumps(data, allow_nan=False, separators=(",", ":")))
     out = path.with_suffix(".html")
     out.write_text(page, encoding="utf-8")

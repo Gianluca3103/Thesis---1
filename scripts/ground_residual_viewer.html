@@ -22,13 +22,50 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 3px;t
 canvas{display:block;width:100%;height:370px;cursor:crosshair;margin-top:8px}#detail{height:225px;cursor:default}
 input[type=range]{accent-color:#00776a;width:100%}.indent{margin-top:12px}.scroll{overflow-x:auto}.noisebars{min-width:130px}
 @media(max-width:770px){.grid,.pair{grid-template-columns:1fr}.grid{gap:6px}.card{padding:14px}.value{margin:0}main{margin:16px auto}nav button{font-size:13px;padding:7px}.noisebars{display:none}canvas{height:290px}}
+#pc{background:#0b1925;border-radius:14px;color:#e3edf6;overflow:hidden}
+#pc .toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:13px 16px}
+#pc label{display:inline-flex;align-items:center;gap:7px;cursor:pointer}
+#pc input{margin:0;width:17px;height:17px;accent-color:currentColor;color:inherit;cursor:pointer}
+#pc select,#pc button{background:#172d40;color:#eff8ff;border-color:#375267;font-size:13px;padding:7px 10px}
+#pc button:hover{border-color:#9bbbd0}
+#pc .tools{background:#102334;gap:8px;font-size:13px}
+#pc .layers{gap:20px;border-bottom:1px solid #244054}
+#pc .layers small{color:#bbccda}
+#pc-frame-label{margin-left:auto}
+#pc-canvas{display:block;width:100%;height:clamp(390px,58vh,800px);margin:0;cursor:grab;touch-action:none}
+#pc-canvas:active{cursor:grabbing}
+#pc:fullscreen{display:flex;flex-direction:column;border-radius:0}
+#pc:fullscreen #pc-canvas{flex:1;min-height:0}
+#pc-status{color:#d6e5f1;padding:8px 16px;font-size:13px;min-height:38px}
+#pc .right{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+@media(max-width:770px){#pc .right,#pc-frame-label{margin-left:0}#pc .layers{gap:12px}#pc .toolbar{padding:10px}}
 </style>
 <main>
 <div class="row"><span class="eyebrow">VIEW OF DELFT &nbsp; / &nbsp; GROUND LiDAR</span><small id="count"></small></div>
 <h1>RANSAC range residuals</h1>
 <p class="hint">Clean projection minus RANSAC range along the same ray. A positive residual means the clean surface is farther away.</p>
-<nav aria-label="Views"><button aria-pressed="true">Validation audit</button><button aria-pressed="false">Ray inspector</button><button aria-pressed="false">Signal and noise</button></nav>
+<nav aria-label="Views"><button aria-pressed="true">3D point cloud</button><button aria-pressed="false">Validation audit</button><button aria-pressed="false">Ray inspector</button><button aria-pressed="false">Signal and noise</button></nav>
 <section>
+<div id="pc">
+<div class="toolbar layers">
+<label style="color:#76dcff"><input type="checkbox" checked id="pc-clean">Clean LiDAR <small id="pc-nclean"></small></label>
+<label style="color:#ffb348"><input type="checkbox" checked id="pc-ransac">RANSAC <small id="pc-nransac"></small></label>
+<label style="color:#ff74ba"><input type="checkbox" checked id="pc-residual">Residual <small id="pc-nresidual"></small></label>
+<label id="pc-frame-label">Frame <select id="pc-frame"></select></label>
+</div>
+<canvas id="pc-canvas" role="img" aria-label="Rotatable point cloud with clean LiDAR, RANSAC and independently selectable correction vectors"></canvas>
+<div id="pc-status"></div>
+<div class="toolbar tools">
+<label>RANSAC <select id="pc-source"><option>Scored additions</option><option>All candidate rays</option><option>Matched rays</option></select></label>
+<label>Residual <select id="pc-mode"><option>Along ray</option><option>Full XYZ</option></select></label>
+<div class="right">
+<button id="pc-orbit">3D</button><button id="pc-top">Top</button><button id="pc-side">Side</button>
+<button id="pc-focus">Fit matches</button><button id="pc-full">Full screen</button>
+</div></div></div>
+<p class="hint indent">Drag to rotate, scroll to zoom, and Shift-drag to pan. Hover over a pink line for its signed correction. Select 3D to reset.</p>
+<p class="hint" id="pc-description"></p>
+</section>
+<section hidden>
 <div class="grid" id="summary"></div>
 <div class="pair">
 <div class="card">
@@ -142,5 +179,8 @@ $('ray').value=index;draw()};
 $('ray').oninput=draw;window.addEventListener('resize',draw);
 const buttons=Array.from(document.querySelectorAll('nav button'));
 buttons.forEach((b,i)=>b.onclick=()=>{buttons.forEach((v,j)=>v.setAttribute('aria-pressed',String(i===j)));document.querySelectorAll('section').forEach((v,j)=>v.hidden=i!==j);draw()});
+</script>
+<script>
+__POINT_CLOUD_SCRIPT__
 </script>
 </html>
