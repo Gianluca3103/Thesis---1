@@ -8,7 +8,10 @@
   OUT="${OUT:-$BASE/sensor_fusion_outputs/stage2_fine_grid_256}"
   CODE="${STAGE2_CODE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
   WORKERS="${WORKERS:-4}"
-  STEPS="${STEPS:-8}"
+  MODE="${1:-train}"
+  default_steps=8
+  if [[ "$MODE" == spconv-divisor1-offset ]]; then default_steps=4; fi
+  STEPS="${STEPS:-$default_steps}"
   GRADIENT_STEPS="${GRADIENT_STEPS:-$STEPS}"
   AE_EPOCHS="${AE_EPOCHS:-100}"
   STAGE2_EPOCHS="${STAGE2_EPOCHS:-100}"
@@ -26,7 +29,6 @@
       ;;
     *) printf 'SPCONV_LEVELS must be 3 or 4\n' >&2; exit 2 ;;
   esac
-  MODE="${1:-train}"
   LATENT_SCALE=4
   X0_CLIP=2
   OFFSET_WEIGHT=0
@@ -66,6 +68,17 @@
   if [[ "$MODE" == spconv-divisor1-offset ]]; then
     OFFSET_WEIGHT=0.2
     DENOISER_NAME="${DENOISER_NAME}_offset${OFFSET_WEIGHT}"
+    if [[ ! "$STEPS" =~ ^[0-9]+$ || ! "$GRADIENT_STEPS" =~ ^[0-9]+$ ]]; then
+      printf 'STEPS and GRADIENT_STEPS must be integers\n' >&2
+      exit 2
+    fi
+    # Keep the original eight-step run resumable at its published path.
+    if [[ "$STEPS" != 8 || "$GRADIENT_STEPS" != 8 ]]; then
+      DENOISER_NAME="${DENOISER_NAME}_steps${STEPS}"
+      if [[ "$GRADIENT_STEPS" != "$STEPS" ]]; then
+        DENOISER_NAME="${DENOISER_NAME}_grad${GRADIENT_STEPS}"
+      fi
+    fi
   fi
 
   if [[ "$MODE" == train || "$MODE" == smoke ]]; then
