@@ -91,6 +91,8 @@
   source "$BASE/stage2-clean/env.sh"
   cd "$CODE"
   export PYTHONPATH="$CODE${PYTHONPATH:+:$PYTHONPATH}"
+  spconv_amp_warnings='ignore:`torch.cuda.amp.custom_fwd:FutureWarning:spconv.pytorch.functional,ignore:`torch.cuda.amp.custom_bwd:FutureWarning:spconv.pytorch.functional'
+  export PYTHONWARNINGS="${PYTHONWARNINGS:+$PYTHONWARNINGS,}$spconv_amp_warnings"
   RADAR="$CACHE/radar_filtered_cache6vox_1p6m"
   DENOISER="$OUT/$DENOISER_NAME"
   mkdir -p "$DENOISER"

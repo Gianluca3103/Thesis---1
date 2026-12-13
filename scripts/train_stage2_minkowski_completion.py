@@ -529,7 +529,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         mse_total += mse * len(rows)
         bce_total += bce * len(rows)
         total += loss * len(rows)
-        if detail is not None:
+        if optimizer is None and detail is not None:
             for name in ("timestep_error", "timestep_sites"):
                 detail_total[name] = [a + b for a, b in
                                       zip(detail_total[name], detail[name])]

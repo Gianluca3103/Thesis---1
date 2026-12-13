@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
@@ -11,7 +12,7 @@ from models.radar_lidar_stage2.benchmark_conditioning import _shared_radar_sites
 from models.radar_lidar_stage2.fine_grid_latent import FINE_CHANNELS, FINE_GRID, FineVoxelLatent
 from models.radar_lidar_stage2.minkowski_completion import decode_codes, radar_parent_sites, voxelize_bxyz
 from models.radar_lidar_stage2.point_offsets import RadarPointOffsetHead, offset_point_xyz
-from scripts.train_stage2_minkowski_completion import _clean_centroid_offsets, _losses
+from scripts.train_stage2_minkowski_completion import _clean_centroid_offsets, _epoch, _evaluate
 
 
 class FineGridTest(unittest.TestCase):
@@ -77,7 +78,7 @@ class FineGridTest(unittest.TestCase):
         self.assertEqual(conditioned.tolist(), [[1, 3, 2, 1]])
         torch.testing.assert_close(features, sites.features)
 
-    def test_stage2_bce_backpropagates_through_a_fine_grid_rollout(self):
+    def test_stage2_epoch_trains_and_reports_the_fine_grid_offset_loss(self):
         class OccupancyEncoder(torch.nn.Module):
             def forward(self, coordinates, features):
                 return FineVoxelLatent(coordinates, features.expand(-1, FINE_CHANNELS))
@@ -106,14 +107,29 @@ class FineGridTest(unittest.TestCase):
             zeros = torch.zeros((len(sites), FINE_CHANNELS))
             return zeros, zeros, torch.tensor([True, False])
 
-        _, bce, detail = _losses(
-            [row], autoencoder, denoiser, torch.linspace(0.999, 0.001, 1000),
-            torch.device("cpu"), latent_scale=4, rollout_steps=2, gradient_steps=2,
-            seed=3103, generated_bce=True, deterministic_noise=True,
-            conditioner=conditioning, prediction_type="x0", point_offset_weight=0.2)
-        self.assertTrue(bool(torch.isfinite(bce)))
-        offset = detail["point_offset_loss"]
-        self.assertAlmostEqual(float(offset.detach()), 0.1, places=5)
-        (bce + 0.2 * offset).backward()
+        args = SimpleNamespace(
+            architecture="spconv_unet_fine_grid", configuration_id=None,
+            seed=3103, latent_scale=1, rollout_steps=4, gradient_steps=4, validation_steps=4,
+            prediction_type="x0", activation_checkpoint=False, x0_clip=8,
+            mse_weight=0.5, bce_weight=1.5, point_offset_weight=0.2, train_microbatch_size=None,
+        )
+        loader = [[row]]
+        schedule = torch.linspace(0.999, 0.001, 1000)
+        device = torch.device("cpu")
+        optimizer = torch.optim.SGD(denoiser.parameters(), lr=0.01)
+        train = _epoch(loader, autoencoder, denoiser, optimizer, schedule, device, args, 1,
+                       label="train", conditioner=conditioning, timing_limit=0)
+        self.assertGreater(train["generated_bce"], 0)
+        self.assertAlmostEqual(train["point_offset_loss"], 0.1, places=5)
+        self.assertAlmostEqual(train["total_loss"], 0.5 * train["x0_mse"] +
+                               1.5 * train["generated_bce"] + 0.2 * train["point_offset_loss"])
         self.assertTrue(bool(denoiser.predict.weight.grad.abs().sum() > 0))
         self.assertTrue(bool(denoiser.point_offset_head.layers[-1].weight.grad.abs().sum() > 0))
+        val = _epoch(loader, autoencoder, denoiser, None, schedule, device, args, 1,
+                     label="val", conditioner=conditioning, timing_limit=0)
+        self.assertEqual(len(val["x0_by_timestep"]), 5)
+        metrics = _evaluate(loader, autoencoder, denoiser, schedule, device, args,
+                            threshold=0.5, split="val", conditioner=conditioning, tune_iou=True)
+        self.assertEqual(metrics["validation_point_offset_voxels"], 1)
+        self.assertAlmostEqual(metrics["validation_voxel_center_error_m"], 0.05, places=5)
+        self.assertEqual(set(metrics["tuned"]), {"full_scene", "in_gate"})
