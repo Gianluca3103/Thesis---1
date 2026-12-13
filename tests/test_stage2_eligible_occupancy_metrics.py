@@ -86,6 +86,23 @@ class EligibleOccupancyMetricsTest(unittest.TestCase):
         report = summarize_counts(occupancy_counts(predicted, target))
         self.assertEqual(report["tolerant_tp_0p2m"], 0)
 
+    def test_one_metre_max_flow_matches_bipartite_reference(self):
+        rng = np.random.default_rng(42)
+        disk = np.stack(np.meshgrid(np.arange(6), np.arange(12), np.arange(12)), axis=-1)
+        cells = disk.reshape(-1, 3)
+        for _ in range(10):
+            predicted_xyz = cells[rng.choice(len(cells), 75, replace=False)] * GRID.voxel_xyz
+            target_xyz = cells[rng.choice(len(cells), 90, replace=False)] * GRID.voxel_xyz
+            neighbors = cKDTree(predicted_xyz).sparse_distance_matrix(
+                cKDTree(target_xyz), 1.0 + 1e-9, output_type="coo_matrix"
+            )
+            expected = np.count_nonzero(maximum_bipartite_matching(
+                neighbors.tocsr(), perm_type="row") >= 0)
+            self.assertEqual(
+                metrics._wide_tolerance_matching(predicted_xyz, target_xyz, 1.0 + 1e-9),
+                expected,
+            )
+
     def test_empty_union_does_not_create_perfect_iou(self):
         empty = torch.empty((0, 4), dtype=torch.long)
         report = summarize_counts(occupancy_counts(empty, empty))

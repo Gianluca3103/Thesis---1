@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 from scipy.sparse import csr_matrix
-from scipy.sparse.csgraph import connected_components, maximum_bipartite_matching
+from scipy.sparse.csgraph import connected_components, maximum_bipartite_matching, maximum_flow
 from scipy.spatial import cKDTree
 import torch
 
@@ -61,6 +61,33 @@ def _component_matching(graph: csr_matrix) -> int:
     return matched
 
 
+def _wide_tolerance_matching(predicted: np.ndarray, target: np.ndarray, radius: float) -> int:
+    """Solve dense tolerance neighborhoods as an exact unit-capacity max-flow problem."""
+    neighbors = cKDTree(predicted).sparse_distance_matrix(
+        cKDTree(target), radius, output_type="coo_matrix"
+    )
+    if not neighbors.nnz:
+        return 0
+    left, right = neighbors.shape
+    source, sink = left + right, left + right + 1
+    rows = np.concatenate((
+        np.full(left, source, dtype=np.int32),
+        neighbors.row,
+        np.arange(left, left + right, dtype=np.int32),
+    ))
+    cols = np.concatenate((
+        np.arange(left, dtype=np.int32),
+        neighbors.col + left,
+        np.full(right, sink, dtype=np.int32),
+    ))
+    graph = csr_matrix(
+        (np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(sink + 1, sink + 1)
+    )
+    # Each source-to-prediction edge and target-to-sink edge has capacity one.
+    # The maximum flow is therefore exactly the number of one-to-one matches.
+    return int(maximum_flow(graph, source, sink, method="dinic").flow_value)
+
+
 def occupancy_counts(predicted: torch.Tensor, eligible_target: torch.Tensor,
                      *, tolerance_m: float = 0.2,
                      grid: Stage2Grid = GRID) -> dict[str, int]:
@@ -89,19 +116,24 @@ def occupancy_counts(predicted: torch.Tensor, eligible_target: torch.Tensor,
     tolerant = exact
     if (len(predicted) and len(eligible_target) and
             exact < min(len(predicted), len(eligible_target))):
-        neighbors = cKDTree(_centers(eligible_target, grid)).query_ball_point(
-            _centers(predicted, grid), r=tolerance_m + 1e-9, workers=1)
-        lengths = np.fromiter((len(row) for row in neighbors), dtype=np.int64,
-                              count=len(neighbors))
-        if int(lengths.sum()):
-            indptr = np.empty(len(predicted) + 1, dtype=np.int64)
-            indptr[0] = 0
-            np.cumsum(lengths, out=indptr[1:])
-            indices = np.fromiter((index for row in neighbors for index in row),
-                                  dtype=np.int32, count=int(indptr[-1]))
-            graph = csr_matrix((np.ones(len(indices), dtype=np.int8), indices,
-                                indptr), shape=(len(predicted), len(eligible_target)))
-            tolerant = _component_matching(graph)
+        prediction_xyz = _centers(predicted, grid)
+        target_xyz = _centers(eligible_target, grid)
+        radius = tolerance_m + 1e-9
+        if tolerance_m > max(grid.voxel_xyz):
+            tolerant = _wide_tolerance_matching(prediction_xyz, target_xyz, radius)
+        else:
+            neighbors = cKDTree(target_xyz).query_ball_point(prediction_xyz, r=radius, workers=1)
+            lengths = np.fromiter((len(row) for row in neighbors), dtype=np.int64,
+                                  count=len(neighbors))
+            if int(lengths.sum()):
+                indptr = np.empty(len(predicted) + 1, dtype=np.int64)
+                indptr[0] = 0
+                np.cumsum(lengths, out=indptr[1:])
+                indices = np.fromiter((index for row in neighbors for index in row),
+                                      dtype=np.int32, count=int(indptr[-1]))
+                graph = csr_matrix((np.ones(len(indices), dtype=np.int8), indices,
+                                    indptr), shape=(len(predicted), len(eligible_target)))
+                tolerant = _component_matching(graph)
     if not exact <= tolerant <= min(len(predicted), len(eligible_target)):
         raise RuntimeError("Distance-tolerant matching violated occupancy bounds")
     return {"predicted": len(predicted), "eligible_target": len(eligible_target),

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from collections import Counter
+import faulthandler
 import json
+import os
 
 import numpy as np
 from tqdm import tqdm
 
 from models.radar_lidar_stage2.eligible_occupancy_metrics import occupancy_counts
 from models.radar_lidar_stage2.sparse_geometry import GRID
+from models.radar_lidar_stage2.stage2_io import sha256
 from scripts.evaluate_parallel_stage2_completion import _cells, _fault_targets, merge_additions
 
 
@@ -39,27 +42,82 @@ def summarize(counts):
     return result
 
 
+def write_json(path, value):
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
 def score(dataset, indices, frames, ground_root, predict_radar, output, batch_size,
           radar_selection, radar_checkpoint, fault_manifest_sha256):
-    metadata = json.loads((ground_root / "manifest.json").read_text(encoding="utf-8"))
+    manifest = ground_root / "manifest.json"
+    metadata = json.loads(manifest.read_text(encoding="utf-8"))
     if (metadata["split"] != "val" or set(metadata["frame_ids"]) != set(indices)
             or metadata["fault_manifest_sha256"] != fault_manifest_sha256):
         raise ValueError("Ground predictions do not match the radar validation split and faults")
+    progress = output / "frame_scores"
+    progress.mkdir(exist_ok=True)
+    identity = {
+        "version": 1,
+        "radar_checkpoint_sha256": sha256(radar_checkpoint),
+        "ground_manifest_sha256": sha256(manifest),
+        "fault_manifest_sha256": fault_manifest_sha256,
+        "frames": frames,
+        "batch_size": batch_size,
+    }
+    identity_path = progress / "run.json"
+    if identity_path.is_file():
+        if json.loads(identity_path.read_text(encoding="utf-8")) != identity:
+            raise ValueError(f"{progress} belongs to another evaluation. Choose another output directory.")
+    else:
+        write_json(identity_path, identity)
+
     totals = {key: Counter() for key in ("ground", "radar", "combined")}
     overlap = 0
-    with tqdm(total=len(frames), desc="Score region IoU", unit="frame") as bar:
-        for start in range(0, len(frames), batch_size):
-            batch = frames[start:start + batch_size]
-            rows = [dataset[indices[frame]] for frame in batch]
-            radar_predictions = predict_radar(rows)
-            for frame, row, radar_xyz in zip(batch, rows, radar_predictions, strict=True):
-                with np.load(ground_root / (frame + ".npz"), allow_pickle=False) as archive:
-                    ground_xyz = archive["xyz"]
-                counts, shared = frame_counts(row, dataset.fault_regions.get(frame), ground_xyz, radar_xyz)
-                for name, values in counts.items():
-                    totals[name].update(values)
-                overlap += shared
-                bar.update()
+
+    def accumulate(result):
+        nonlocal overlap
+        for name, values in result["counts"].items():
+            totals[name].update(values)
+        overlap += result["shared"]
+
+    completed = set()
+    for frame in frames:
+        path = progress / f"{frame}.json"
+        if path.is_file():
+            accumulate(json.loads(path.read_text(encoding="utf-8")))
+            completed.add(frame)
+    if completed:
+        print(f"Resuming score for {len(completed):,}/{len(frames):,} completed frames", flush=True)
+
+    # Print a stack if a batch stalls so GPU inference and CPU matching can
+    # be distinguished without discarding results. Reset the timer per frame.
+    try:
+        with tqdm(total=len(frames), initial=len(completed), desc="Score region IoU", unit="frame") as bar:
+            for start in range(0, len(frames), batch_size):
+                batch = frames[start:start + batch_size]
+                if all(frame in completed for frame in batch):
+                    continue
+                bar.set_postfix_str(f"radar inference {batch[0]}")
+                faulthandler.dump_traceback_later(120, repeat=True)
+                rows = [dataset[indices[frame]] for frame in batch]
+                radar_predictions = predict_radar(rows)
+                for frame, row, radar_xyz in zip(batch, rows, radar_predictions, strict=True):
+                    if frame in completed:
+                        continue
+                    bar.set_postfix_str(f"occupancy matching {frame}")
+                    faulthandler.dump_traceback_later(120, repeat=True)
+                    with np.load(ground_root / (frame + ".npz"), allow_pickle=False) as archive:
+                        ground_xyz = archive["xyz"]
+                    counts, shared = frame_counts(
+                        row, dataset.fault_regions.get(frame), ground_xyz, radar_xyz
+                    )
+                    result = {"counts": counts, "shared": shared}
+                    write_json(progress / f"{frame}.json", result)
+                    accumulate(result)
+                    bar.update()
+    finally:
+        faulthandler.cancel_dump_traceback_later()
     report = {
         "scope": "missing clean occupancy inside the injected sector and Stage II ROI; "
                  "only voxels wholly inside the sector",
@@ -76,7 +134,7 @@ def score(dataset, indices, frames, ground_root, predict_radar, output, batch_si
         "metrics": {key: summarize(values) for key, values in totals.items()},
     }
     file = output / "fault_area_iou.json"
-    file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    write_json(file, report)
     print("| Additions | Exact IoU | IoU @ 0.2 m | IoU @ 1 m |")
     print("|---|---:|---:|---:|")
     for name, row in report["metrics"].items():
