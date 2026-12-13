@@ -21,7 +21,9 @@ from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
 from scripts.evaluate_parallel_stage2_completion import _verify_manifest, radar_added_xyz
-from scripts.train_stage2_minkowski_completion import REVISION, TUNED_CHECKPOINTS, _dataset
+from scripts.train_stage2_minkowski_completion import (
+    REVISION, TUNED_CHECKPOINTS, _dataset, _prepare, _sample,
+)
 from scripts.visualize_parallel_stage2_completion import PAGE, _encoded
 from scripts.visualize_stage2_five_backbones_legacy import select_frames
 
@@ -78,13 +80,16 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--count", type=int, default=6)
     parser.add_argument("--frame-ids", nargs="+")
+    parser.add_argument("--latent-audit", action="store_true",
+                        help="Measure the actual normalized latents and noise contributions")
     args = parser.parse_args()
     base = args.base
     run = base / "sensor_fusion_outputs/stage2_fine_grid_256"
     checkpoint_name = TUNED_CHECKPOINTS[args.objective]
     checkpoint = args.checkpoint or run / "spconv_3level_mse0.5_bce1.5" / checkpoint_name
     autoencoders = args.autoencoders or run / "autoencoders"
-    output = args.output or run / f"radar_{args.objective}_preview"
+    mode = "latent_audit" if args.latent_audit else "preview"
+    output = args.output or run / f"radar_{args.objective}_{mode}"
     cache = args.cache or base / "Cache"
     vod = args.vod_root or (base.parent /
         "View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC")
@@ -140,6 +145,19 @@ def main():
     if not frames or any(frame not in indices for frame in frames):
         parser.error("Provide frame IDs belonging to the validation split")
     output.mkdir(parents=True, exist_ok=True)
+    if args.latent_audit:
+        from models.radar_lidar_stage2.latent_audit import LatentAudit
+
+        audit = LatentAudit(output, schedule, training)
+        for frame in frames:
+            row = dataset[indices[frame]]
+            prepared = _prepare([row], decoder, device, training_target=True,
+                                conditioner=conditioner)
+            if prepared is not None:
+                print(f"Auditing {frame} · {len(prepared[1]):,} latent sites", flush=True)
+                audit.add(frame, prepared, model, _sample)
+        audit.finish(checkpoint, saved["epoch"])
+        return
     samples = []
     print(f"Epoch {saved['epoch']} · {validation_summary(selection)}"
           f" · threshold {selection['threshold']:.9g}", flush=True)
