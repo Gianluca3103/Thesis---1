@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ground residuals · View of Delft</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f7;color:#172e3c;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1090px,94%);margin:32px auto}h1,h2,p{margin:0}h1{font-size:clamp(25px,4vw,36px);letter-spacing:-.04em}h2{font-size:18px;letter-spacing:-.02em}
+small,.hint{color:#4a6271;font-size:13px}.eyebrow{font-size:12px;letter-spacing:.13em;color:#006962;font-weight:700}
+nav,.row,.key{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+nav{margin:20px 0 16px;gap:6px}.row{justify-content:space-between}.key{font-size:13px}
+button,select{cursor:pointer;font:inherit;color:inherit;padding:8px 13px;border:1px solid #cdd9de;border-radius:8px;background:white}
+button[aria-pressed=true]{background:#173345;color:white;border-color:#173345}button:hover,select:hover{border-color:#00897a}
+.card{background:white;border:1px solid #dde5e8;border-radius:14px;padding:20px;min-width:0}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+.pair{display:grid;grid-template-columns:1.55fr 1fr;gap:12px;margin:12px 0}
+.value{font-size:clamp(21px,3vw,30px);font-weight:600;letter-spacing:-.04em;margin:4px 0}
+.raw{color:#9e4b0d}.pos{color:#007067}.swatch{display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:9px 3px;text-align:right;border-bottom:1px solid #e6ecef}td:first-child,th:first-child{text-align:left}th{font-weight:600}
+.bar{background:#008579;height:9px;border-radius:2px}.second{background:#cf6d24}
+.track{background:#edf1f3;border-radius:2px}.metric{margin:18px 0 7px}.count{margin-bottom:20px}
+canvas{display:block;width:100%;height:370px;cursor:crosshair;margin-top:8px}#detail{height:225px;cursor:default}
+input[type=range]{accent-color:#00776a;width:100%}.indent{margin-top:12px}.scroll{overflow-x:auto}.noisebars{min-width:130px}
+@media(max-width:770px){.grid,.pair{grid-template-columns:1fr}.grid{gap:6px}.card{padding:14px}.value{margin:0}main{margin:16px auto}nav button{font-size:13px;padding:7px}.noisebars{display:none}canvas{height:290px}}
+</style>
+<main>
+<div class="row"><span class="eyebrow">VIEW OF DELFT &nbsp; / &nbsp; GROUND LiDAR</span><small id="count"></small></div>
+<h1>RANSAC range residuals</h1>
+<p class="hint">Clean projection minus RANSAC range along the same ray. A positive residual means the clean surface is farther away.</p>
+<nav aria-label="Views"><button aria-pressed="true">Validation audit</button><button aria-pressed="false">Ray inspector</button><button aria-pressed="false">Signal and noise</button></nav>
+<section>
+<div class="grid" id="summary"></div>
+<div class="pair">
+<div class="card">
+<h2>Range error in metres</h2>
+<p class="hint">Raw matches include multiple rays per voxel. Positive targets pass the correction limits and keep one ray per voxel.</p>
+<table class="indent"><thead><tr><th>Measure</th><th class="raw">Raw matches</th><th class="pos">Positive targets</th></tr></thead><tbody id="stats"></tbody></table>
+</div>
+<div class="card">
+<h2>Missing ground voxels</h2><div id="coverage"></div>
+<h2>Ray selection</h2><div id="rays"></div>
+<p class="hint" id="outside"></p></div>
+</div></section>
+<section hidden>
+<div id="none" class="card" hidden>Individual rays require the validation cache. The saved audit contains aggregate results only.</div>
+<div id="scene">
+<div class="card">
+<div class="row"><h2>Positive targets before noise</h2><label>Validation frame &nbsp;<select id="frame"></select></label></div>
+<p class="hint" id="sample"></p>
+<canvas id="cloud" role="img" aria-label="Signed range residual versus RANSAC range for the selected frame"></canvas>
+<label class="row" for="ray"><b id="which"></b><small>Click a point or move along the rays sorted by range</small></label>
+<input id="ray" type="range" min="0" value="0" step="1">
+</div>
+<div class="grid" id="selected" aria-live="polite"></div>
+<div class="card">
+<div class="row"><h2>Selected ray · top view</h2><div class="key"><span class="raw">■ RANSAC</span><span class="pos">● Clean LiDAR</span></div></div>
+<canvas id="detail" role="img" aria-label="Plan view of estimated and clean points with their horizontal separation"></canvas>
+<p id="xyz" class="hint"></p>
+</div></div>
+</section>
+<section hidden>
+<div class="card">
+<div class="row"><h2>Forward noise at the 16 sampling indices</h2><select id="population" aria-label="Residual population"><option>Positive targets</option><option>All candidates, including zeros</option></select></div>
+<p class="hint indent" id="formula"></p>
+<p class="hint">These are expected absolute contributions to the normalized training input. The reverse sampler starts from random noise. Its actual predictions are not recorded in the audit.</p>
+<div class="scroll"><table class="indent"><thead><tr><th>Step</th><th>t</th><th class="pos">Signal</th><th class="raw">Noise</th><th class="noisebars">Absolute magnitude · 0 to 1</th><th>Signal / noise</th></tr></thead><tbody id="schedule"></tbody></table></div>
+</div>
+</section>
+</main>
+<script>
+const data=__REPORT__;
+const $=id=>document.getElementById(id), num=x=>x.toLocaleString('en-US'), fmt=(x,n=5)=>x.toFixed(n), sign=x=>(x>=0?'+':'')+fmt(x);
+const card=(label,x,sub,cls='')=>'<div class="card"><small>'+label+'</small><div class="value '+cls+'">'+x+'</div><small>'+sub+'</small></div>';
+const [raw,pos]=data.stats, [total,matched,train]=data.voxels, [candidate,paired,within]=data.rays;
+$('count').textContent=num(data.frames[0])+' of '+num(data.frames[1])+' frames labelled';
+$('summary').innerHTML=card('Raw mean absolute error',fmt(raw[1])+' m',num(paired)+' matched rays','raw')+
+card('Positive mean absolute error',fmt(pos[1])+' m',num(train)+' trainable voxels','pos')+
+card('Mean absolute signal before noise',fmt(data.normalized[0],6),'Positive targets divided by '+data.scale+' m');
+$('stats').innerHTML=['Signed mean','Mean absolute error','RMSE','Median |error|','P90 |error|','P95 |error|','P99 |error|','Maximum |error|'].map((m,i)=>{
+const f=i?x=>fmt(x):sign;return '<tr><td>'+m+'</td><td>'+f(raw[i])+'</td><td>'+f(pos[i])+'</td></tr>'}).join('');
+function bars(labels,counts){
+return '<div class="count">'+labels.map((label,i)=>'<div class="row metric"><span>'+label+'</span><b>'+num(counts[i])+'</b></div><div class="track"><div class="bar" style="width:'+100*counts[i]/counts[0]+'%"></div></div>').join('')+'</div>'}
+$('coverage').innerHTML=bars(['Reference','Matched by ray','Trainable'],data.voxels);
+$('rays').innerHTML=bars(['Candidates','Matched to clean','Within limits'],data.rays);
+$('outside').textContent=num(data.outside)+' matched rays exceed ±'+data.scale+' m. The offset limit is ±0.25 m per axis.';
+function schedule(){
+const m=data.normalized[$('population').selectedIndex];
+$('formula').textContent='Initial mean absolute residual '+fmt(m,6)+'. Signal = √ᾱ × '+fmt(m,6)+'. Expected Gaussian noise = √(1 − ᾱ) × √(2/π).';
+$('schedule').innerHTML=data.schedule.map(([t,a,b],i)=>{
+const x=m*a,y=Math.sqrt(2/Math.PI)*b;
+return '<tr><td>'+(i+1)+'</td><td>'+t+'</td><td>'+fmt(x,8)+'</td><td>'+fmt(y,8)+'</td><td class="noisebars"><div class="bar" style="width:'+x*100+'%"></div><div class="bar second" style="margin-top:3px;width:'+y*100+'%"></div></td><td>'+fmt(x/y,6)+'</td></tr>'}).join('')}
+$('population').onchange=schedule;schedule();
+let points=[],screen=[];
+const orange='#bf5b13',green='#00776a',ink='#193745';
+function plot(canvas){
+const w=canvas.clientWidth,h=canvas.clientHeight,scale=Math.min(2,devicePixelRatio||1);
+canvas.width=w*scale;canvas.height=h*scale;
+const g=canvas.getContext('2d');g.scale(scale,scale);g.font='12px system-ui';g.textBaseline='middle';
+function line(x,y,u,v,col,width=1){g.strokeStyle=col;g.lineWidth=width;g.beginPath();g.moveTo(x,y);g.lineTo(u,v);g.stroke()}
+function text(label,x,y,align='center',color=ink){g.fillStyle=color;g.textAlign=align;g.fillText(label,x,y)}
+function dot(x,y,r,col){g.fillStyle=col;g.beginPath();g.arc(x,y,r,0,Math.PI*2);g.fill()}
+return {w,h,g,line,text,dot}}
+function draw(){
+if(!points.length||!$('cloud').clientWidth)return;
+const {w,h,g,line,text,dot}=plot($('cloud')),i=+$('ray').value,p=points[i];
+const maxX=Math.ceil(points[points.length-1][0]/5)*5 || 5,maxY=Math.max(.25,Math.ceil(Math.max(...points.map(r=>Math.abs(r[1])))*4)/4);
+const X=v=>55+(w-76)*v/maxX,Y=v=>29+(h-78)*(1-v/maxY)/2;
+text('Residual (m)',5,10,'left');
+for(let j=-2;j<=2;j++){
+const v=maxY*j/2,y=Y(v);line(55,y,w-21,y,j?'#dce4e7':'#6d8794',j?1:1.5);text(String(+fmt(v,3)),48,y,'right')}
+for(let j=0;j<=maxX;j+=w<490&&maxX>=30?10:5)text(j,X(j),h-30);
+text('RANSAC range (m)',w/2,h-9);
+g.globalAlpha=.6;screen=points.map(([d,r])=>{dot(X(d),Y(r),3,r>=0?green:orange);return [X(d),Y(r)]});g.globalAlpha=1;
+const [u,v]=screen[i];line(u,Y(0),u,v,ink,1.4);dot(u,v,7,ink);dot(u,v,4,'white');dot(u,v,2,ink);
+$('which').textContent='Ray '+num(i+1)+' of '+num(points.length);
+$('selected').innerHTML=card('RANSAC range',fmt(p[0])+' m','Plane intersection','raw')+card('Projected clean range',fmt(p[0]+p[1])+' m','Clean return along the ray','pos')+card('Signed residual',sign(p[1])+' m','Normalized target '+sign(p[1]/data.scale));
+const [x,y,z,a,b,c]=p.slice(2),dx=a-x,dy=b-y;
+const d=plot($('detail')),s=Math.min((d.w-110)/Math.max(.35,Math.abs(dx)),(d.h-85)/Math.max(.35,Math.abs(dy)));
+const x0=d.w/2-dx*s/2,y0=d.h/2+dy*s/2,x1=x0+s*dx,y1=y0-s*dy;
+const step=Math.pow(10,Math.floor(Math.log10(95/s)))*(95/s/Math.pow(10,Math.floor(Math.log10(95/s)))>=5?5:1);
+const delta=step*s;
+for(let u=x0%delta;u<d.w;u+=delta)d.line(u,0,u,d.h,'#e5ecee');
+for(let v=y0%delta;v<d.h;v+=delta)d.line(0,v,d.w,v,'#e5ecee');
+d.line(x0,y0,x1,y1,ink,1.5);
+d.g.fillStyle=orange;d.g.fillRect(x0-6,y0-6,12,12);d.dot(x1,y1,5,green);
+d.text('RANSAC',x0,y0+(y0>y1?21:-21),'center',orange);d.text('Clean',x1,y1+(y0>y1?-21:21),'center',green);
+d.line(8,d.h-10,8+delta,d.h-10,ink,2);d.text(step+' m',14+delta,d.h-11,'left');
+d.text('x forward →   y left ↑',d.w-5,10,'right');
+$('xyz').textContent='RANSAC XYZ ('+[x,y,z].map(v=>fmt(v,3)).join(', ')+') m  ·  Clean XYZ ('+[a,b,c].map(v=>fmt(v,3)).join(', ')+') m  ·  3D distance '+fmt(Math.hypot(dx,dy,c-z))+' m';
+}
+function choose(){
+points=data.examples[$('frame').selectedIndex].points.sort((a,b)=>a[0]-b[0]);
+$('ray').max=points.length-1;$('ray').value=Math.floor(points.length/2);
+$('sample').textContent='Frame MAE '+fmt(points.reduce((sum,r)=>sum+Math.abs(r[1]),0)/points.length)+' m · '+num(points.length)+' positive targets. Green is farther than RANSAC and orange is closer.';
+draw()}
+if(!data.examples.length){$('scene').hidden=true;$('none').hidden=false}
+else{data.examples.forEach(f=>$('frame').add(new Option(f.id,f.id)));$('frame').onchange=choose;choose()}
+$('cloud').onclick=e=>{
+const rect=$('cloud').getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top;
+let best=Infinity,index=0;screen.forEach(([u,v],i)=>{const a=(x-u)**2+(y-v)**2;if(a<best){best=a;index=i}});
+$('ray').value=index;draw()};
+$('ray').oninput=draw;window.addEventListener('resize',draw);
+const buttons=Array.from(document.querySelectorAll('nav button'));
+buttons.forEach((b,i)=>b.onclick=()=>{buttons.forEach((v,j)=>v.setAttribute('aria-pressed',String(i===j)));document.querySelectorAll('section').forEach((v,j)=>v.hidden=i!==j);draw()});
+</script>
+</html>
