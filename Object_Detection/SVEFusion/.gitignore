@@ -1,0 +1,9 @@
+/upstream/
+/env/
+/data/
+/outputs/
+/reconstruction/
+/matrix/
+/smoke/
+/figures/
+/.miniforge_sve/
