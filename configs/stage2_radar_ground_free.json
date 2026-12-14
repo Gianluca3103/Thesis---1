@@ -1,0 +1,9 @@
+{
+  "radar_reconstruction": {
+    "remove_ground_from_target": true,
+    "ground_penalty": {
+      "enabled": false,
+      "weight": 0.1
+    }
+  }
+}

@@ -159,18 +159,25 @@ def one_per_voxel(xyz: np.ndarray, scores: np.ndarray) -> np.ndarray:
     return order[first]
 
 
+def clean_ground_mask(clean: np.ndarray, *, seed: int) -> np.ndarray | None:
+    """Ground labels for the clean scan, or None when the plane fit is unsupported."""
+    plane, _ = plane_support(clean, seed=seed)
+    if plane is None:
+        return None
+    return np.abs(clean[:, 2] - clean[:, :2] @ plane[:2] - plane[2]) <= 0.15
+
+
 def ground_targets(clean: np.ndarray, faulty: np.ndarray, region: dict,
                    view: RangeView, directions: np.ndarray, condition: dict,
                    *, seed: int, audit: dict | None = None) -> dict:
     """Derive clean ground pseudo-labels independently of the faulty plane fit."""
-    clean_plane, _ = plane_support(clean, seed=seed)
+    ground = clean_ground_mask(clean, seed=seed)
     seen, _ = nearest_returns(clean, view)
     positive = np.zeros_like(condition["candidate"])
     residual = np.zeros_like(condition["prior"])
     offset = np.zeros((*positive.shape, 3), dtype=np.float32)
     reference = clean[:0]
-    if clean_plane is not None:
-        ground = np.abs(clean[:, 2] - clean[:, :2] @ clean_plane[:2] - clean_plane[2]) <= 0.15
+    if ground is not None:
         inside = in_roi(clean)
         missing_ids = np.flatnonzero(ground & inside & fault_sector(
             clean, region, voxel_margin=True))
@@ -200,7 +207,7 @@ def ground_targets(clean: np.ndarray, faulty: np.ndarray, region: dict,
         reference = reference[one_per_voxel(reference, np.zeros(len(reference)))]
     return {"positive": positive, "residual": residual,
             "offset": np.moveaxis(offset, -1, 0), "reference": reference,
-            "labelled": clean_plane is not None}
+            "labelled": ground is not None}
 
 
 def added_points(ranges: np.ndarray, offsets: np.ndarray, scores: np.ndarray,

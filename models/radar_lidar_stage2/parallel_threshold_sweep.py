@@ -14,8 +14,9 @@ from .sparse_geometry import GRID
 
 def best_iou_breakpoints(probability: np.ndarray, occupied: np.ndarray,
                          baselines: tuple[tuple[int, int], ...]) -> list[dict]:
-    """Maximize each IoU objective over one shared ordering of score cutoffs."""
-    if (probability.ndim != 1 or occupied.shape != probability.shape
+    """Maximize IoU over one sort with shared or per-objective occupancy targets."""
+    valid_shapes = (probability.shape, (len(baselines), len(probability))) if probability.ndim == 1 else ()
+    if (probability.ndim != 1 or occupied.shape not in valid_shapes
             or not np.isfinite(probability).all()
             or np.any(probability < 0) or np.any(probability > 1)
             or any(not 0 <= tp <= union or not union for tp, union in baselines)):
@@ -29,9 +30,13 @@ def best_iou_breakpoints(probability: np.ndarray, occupied: np.ndarray,
     descending = probability[order]
     # Include every voxel at a tied score before measuring that threshold.
     ends = np.flatnonzero(np.r_[descending[:-1] != descending[1:], True])
-    true = np.cumsum(occupied[order], dtype=np.int64)[ends]
-    false = ends + 1 - true
+    if occupied.ndim == 1:
+        true = np.cumsum(occupied[order], dtype=np.int64)[ends]
+        false = ends + 1 - true
     for goal, (baseline_tp, baseline_union) in enumerate(baselines):
+        if occupied.ndim == 2:
+            true = np.cumsum(occupied[goal, order], dtype=np.int64)[ends]
+            false = ends + 1 - true
         iou = (baseline_tp + true) / (baseline_union + false)
         # Descending thresholds also visit smaller prediction sets first.
         index = int(np.argmax(iou))

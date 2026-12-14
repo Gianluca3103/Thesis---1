@@ -19,7 +19,7 @@ def format_ious(metrics):
 
 
 def make_preview_samples(dataset, indices, frames, root, output, predict_radar,
-                         radar_checkpoint, fault_manifest_sha256):
+                         radar_checkpoint, fault_manifest_sha256, *, ground_layers=None):
     progress = root / "frame_scores"
     ground_root = root / "ground"
     report = json.loads((root / "fault_area_iou.json").read_text(encoding="utf-8"))
@@ -65,9 +65,10 @@ def make_preview_samples(dataset, indices, frames, root, output, predict_radar,
                 summary += " · regenerated counts differ from the saved frame score"
             filename = f"{frame}.npz"
             clean, faulty = clean[in_roi(clean)], faulty[in_roi(faulty)]
+            extra = ground_layers(row, radar, union) if ground_layers else {}
             np.savez_compressed(
                 output / filename, clean_xyz=clean, faulty_xyz=faulty, ground_added_xyz=ground,
-                radar_added_xyz=radar, combined_added_xyz=union,
+                radar_added_xyz=radar, combined_added_xyz=union, **extra,
             )
             samples[frame] = {
                 "frame": frame,
@@ -78,6 +79,7 @@ def make_preview_samples(dataset, indices, frames, root, output, predict_radar,
                     "clean": _encoded(clean), "faulty": _encoded(faulty),
                     "ground": _encoded(ground), "radar": _encoded(radar_for_view),
                     "radar_unique": int(radar_unique.sum()),
+                    **{key: _encoded(xyz) for key, xyz in extra.items()},
                 },
             }
             print(f"{frame} · {summary}", flush=True)

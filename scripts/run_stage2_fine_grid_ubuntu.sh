@@ -9,6 +9,10 @@
   CODE="${STAGE2_CODE:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
   WORKERS="${WORKERS:-4}"
   MODE="${1:-train}"
+  RADAR_ABLATION="${RADAR_ABLATION:-}"
+  GROUND_CONFIG="${RADAR_GROUND_CONFIG:-}"
+  PREPARE_RADAR_TARGETS="${PREPARE_RADAR_TARGETS:-0}"
+  ground_options=()
   default_steps=8
   if [[ "$MODE" == spconv-divisor1-offset ]]; then default_steps=4; fi
   STEPS="${STEPS:-$default_steps}"
@@ -80,6 +84,30 @@
       fi
     fi
   fi
+  if [[ -n "$RADAR_ABLATION" || -n "$GROUND_CONFIG" ]]; then
+    if [[ "$MODE" != spconv-divisor1-offset ]]; then
+      printf 'Radar ground targets use the spconv-divisor1-offset launcher mode\n' >&2
+      exit 2
+    fi
+    if [[ -n "$GROUND_CONFIG" ]]; then
+      if [[ -n "$RADAR_ABLATION" || ! -f "$GROUND_CONFIG" ]]; then
+        printf 'Use either RADAR_ABLATION or a readable RADAR_GROUND_CONFIG\n' >&2
+        exit 2
+      fi
+      GROUND_CONFIG="$(realpath -- "$GROUND_CONFIG")"
+      ground_options=(--radar-reconstruction-config "$GROUND_CONFIG")
+      config_hash="$(sha256sum "$GROUND_CONFIG")"
+      DENOISER_NAME="${DENOISER_NAME}_ground_${config_hash:0:12}"
+    else
+      case "$RADAR_ABLATION" in
+        A|B|C|D|E) ;;
+        *) printf 'RADAR_ABLATION must be A, B, C, D or E\n' >&2; exit 2 ;;
+      esac
+      ground_options=(--radar-ground-ablation "$RADAR_ABLATION")
+      DENOISER_NAME="${DENOISER_NAME}_ground_${RADAR_ABLATION}"
+    fi
+    ground_options+=(--radar-ground-cache-root "${RADAR_GROUND_CACHE:-$CACHE/radar_ground_targets}")
+  fi
 
   if [[ "$MODE" == train || "$MODE" == smoke ]]; then
     BASE="$BASE" CACHE="$CACHE" VOD="$VOD" STAGE2_CODE="$CODE" OUT="$OUT/autoencoders" \
@@ -93,6 +121,21 @@
   export PYTHONPATH="$CODE${PYTHONPATH:+:$PYTHONPATH}"
   spconv_amp_warnings='ignore:`torch.cuda.amp.custom_fwd:FutureWarning:spconv.pytorch.functional,ignore:`torch.cuda.amp.custom_bwd:FutureWarning:spconv.pytorch.functional'
   export PYTHONWARNINGS="${PYTHONWARNINGS:+$PYTHONWARNINGS,}$spconv_amp_warnings"
+  geometry_args=(
+    --vod-root "$VOD" --data-cache-root "$CACHE/fixed_frames"
+    --support-cache-root "$CACHE/radar_support6vox_1p6m" --min-distinct-radar-voxels 6
+    --faulty-root "$CACHE/partial_loss_faults" --fault-region-root "$CACHE/fault_regions"
+    --lidar-checkpoint "$OUT/autoencoders/clean_lidar/best.ckpt"
+  )
+  if [[ "$PREPARE_RADAR_TARGETS" == 1 ]]; then
+    if ((${#ground_options[@]} == 0)); then
+      printf 'Set RADAR_ABLATION or RADAR_GROUND_CONFIG before preparing targets\n' >&2
+      exit 2
+    fi
+    "$STAGE2_PY" -u -m scripts.prepare_stage2_radar_ground "${geometry_args[@]}" \
+      --latent-scale "$LATENT_SCALE" "${ground_options[@]}"
+    exit
+  fi
   RADAR="$CACHE/radar_filtered_cache6vox_1p6m"
   DENOISER="$OUT/$DENOISER_NAME"
   mkdir -p "$DENOISER"
@@ -102,11 +145,8 @@
   printf '\nFine-grid SpConv | batch %s | workers %s | activation checkpointing %s | %s levels\n' \
     "$BATCH_SIZE" "$WORKERS" "$checkpointing" "$SPCONV_LEVELS"
   "$STAGE2_PY" -u -m scripts.train_stage2_minkowski_completion \
-    --vod-root "$VOD" --data-cache-root "$CACHE/fixed_frames" \
-    --support-cache-root "$CACHE/radar_support6vox_1p6m" --min-distinct-radar-voxels 6 \
-    --faulty-root "$CACHE/partial_loss_faults" --fault-region-root "$CACHE/fault_regions" \
+    "${geometry_args[@]}" \
     --radar-cache-root "$RADAR" --radar-feature-root "$RADAR" \
-    --lidar-checkpoint "$OUT/autoencoders/clean_lidar/best.ckpt" \
     --faulty-lidar-checkpoint "$OUT/autoencoders/faulty_lidar_voxel/best.ckpt" \
     --radar-checkpoint "$OUT/autoencoders/radar_voxel/best.ckpt" \
     --architecture spconv_unet_fine_grid --spconv-levels "$SPCONV_LEVELS" \
@@ -118,6 +158,6 @@
     --select-tuned-iou-checkpoints --epochs "$STAGE2_EPOCHS" \
     --batch-size "$BATCH_SIZE" --train-microbatch-size "$MICROBATCH_SIZE" \
     --workers "$WORKERS" --output-root "$DENOISER" \
-    "${activation[@]}" "${limits[@]}" "${resume[@]}" \
+    "${activation[@]}" "${limits[@]}" "${resume[@]}" "${ground_options[@]}" \
     2>&1 | tee -a "$DENOISER/train.log"
 )

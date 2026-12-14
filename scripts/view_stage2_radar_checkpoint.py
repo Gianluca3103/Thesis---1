@@ -17,10 +17,11 @@ from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.clean_selected_metrics import full_frame_voxels
 from models.radar_lidar_stage2.fine_grid_latent import FINE_WIDTHS
 from models.radar_lidar_stage2.ground_range_geometry import in_roi, voxel_keys
+from models.radar_lidar_stage2.radar_ground_targets import RadarGroundCache, RadarReconstruction
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
-from scripts.evaluate_parallel_stage2_completion import _verify_manifest, radar_added_xyz
+from scripts.evaluate_parallel_stage2_completion import _verify_manifest, _voxel_ids, merge_additions, radar_added_xyz
 from scripts.train_stage2_minkowski_completion import (
     REVISION, TUNED_CHECKPOINTS, _dataset, _prepare, _sample,
 )
@@ -36,8 +37,8 @@ def validation_summary(selection):
     return f"validation in-gate exact IoU {selection['iou']:.2%}"
 
 
-def write_preview(output, selection, samples, *, fusion_summary=None):
-    title = ("Radar-conditioned LiDAR completion" if fusion_summary is None else
+def write_preview(output, selection, samples, *, fusion_summary=None, show_ground_head=False):
+    title = ("Radar-conditioned LiDAR completion" if fusion_summary is None and not show_ground_head else
              "Combined LiDAR ground and radar reconstruction")
     summary = (f"Epoch {selection['epoch']} · {validation_summary(selection)}"
                f" · threshold {selection['threshold']:.9g}" if fusion_summary is None else
@@ -48,11 +49,20 @@ def write_preview(output, selection, samples, *, fusion_summary=None):
     )
     page = page.replace("Test frame", "Validation frame")
     page = page.replace("'Radar diffusion'", "'Radar-conditioned additions'")
-    if fusion_summary is None:
+    if fusion_summary is None and not show_ground_head:
         page = page.replace("  $('layers').append(control);",
                             "  if (id !== 'ground') $('layers').append(control);")
     else:
         page = page.replace("'Ground diffusion'", "'LiDAR ground additions'")
+    if "ground_truth" in samples[0]["points"]:
+        combined_label = "Combined reconstruction" if show_ground_head or fusion_summary else "Faulty + radar"
+        marker = "  ['clean', 'Clean LiDAR', '#cfdae5', false],"
+        page = page.replace(marker, marker + f"""
+  ['ground_truth', 'Clean ground', '#a8de73', false],
+  ['non_ground_truth', 'Clean non-ground', '#a598ff', false],
+  ['radar_input', 'Radar input', '#43d8e7', false],
+  ['radar_leakage', 'Radar ground leakage', '#ff596e', true],
+  ['combined', '{combined_label}', '#e8e7a2', false],""")
     page = page.replace(
         """    const response = await fetch(sample.file);
     if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -73,6 +83,20 @@ def exact_iou(cells, reference):
     return hits / union if union else 0.0
 
 
+def ground_preview_layers(cache, row, radar, union):
+    clean, faulty = np.asarray(row["full_clean_xyz"]), np.asarray(row["faulty_xyz"])
+    ground = np.asarray(cache.load(row["frame_id"])["ground_mask"])
+    inside = in_roi(clean)
+    ground_truth = clean[inside & ground]
+    non_ground = clean[inside & ~ground]
+    ground_keys = np.setdiff1d(_voxel_ids(ground_truth), _voxel_ids(non_ground))
+    leakage = radar[np.isin(_voxel_ids(radar), ground_keys)]
+    return {"ground_truth": ground_truth, "non_ground_truth": non_ground,
+            "radar_input": np.asarray(row["filtered_radar"])[:, :3],
+            "radar_leakage": leakage,
+            "combined": np.concatenate((faulty[in_roi(faulty)], union))}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
@@ -84,6 +108,9 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--count", type=int, default=6)
     parser.add_argument("--frame-ids", nargs="+")
+    parser.add_argument("--ground-layers", action="store_true",
+                        help="Overlay cached clean ground/non-ground, radar input and ground leakage")
+    parser.add_argument("--radar-ground-cache-root", type=Path)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--latent-audit", action="store_true",
                        help="Measure the actual normalized latents and noise contributions")
@@ -91,6 +118,8 @@ def main():
                        help="Score both heads and their voxel union on all validation frames")
     group.add_argument("--fusion-preview", type=Path,
                        help="Preview scored samples from a completed two-head evaluation folder")
+    group.add_argument("--preview-ground-root", type=Path,
+                       help="Preview samples with existing validation ground predictions")
     args = parser.parse_args()
     base = args.base
     run = base / "sensor_fusion_outputs/stage2_fine_grid_256"
@@ -133,6 +162,19 @@ def main():
         faulty_lidar_checkpoint=autoencoders / "faulty_lidar_voxel/best.ckpt",
         radar_checkpoint=autoencoders / "radar_voxel/best.ckpt",
     )
+    ground_cache = None
+    valid_ground_frames = None
+    if args.ground_layers:
+        paths.radar_ground_cache_root = args.radar_ground_cache_root or cache / "radar_ground_targets"
+        config = training.get("radar_reconstruction")
+        # A previous checkpoint can also be inspected with the new clean ground labels.
+        config = RadarReconstruction.from_mapping(config) if config else RadarReconstruction()
+        ground_cache = RadarGroundCache(paths, "val", config)
+        manifest = ground_cache.manifest()
+        recorded = identity.get("ground_target_manifests", {}).get("val")
+        if recorded and sha256(ground_cache.manifest_path) != recorded:
+            parser.error("Cached preview labels differ from the checkpoint's training run")
+        valid_ground_frames = set(manifest["labelled_frames"])
     for name in ("lidar_checkpoint", "faulty_lidar_checkpoint", "radar_checkpoint"):
         if sha256(getattr(paths, name)) != identity[name + "_sha256"]:
             parser.error(f"{name} differs from the frozen checkpoint used by the run")
@@ -161,13 +203,21 @@ def main():
     schedule = cosine_alpha_bars(device=device)
     dataset = _dataset(paths, "val", limit=None)
     indices = {frame.frame_id: i for i, frame in enumerate(dataset.dataset.frames)}
+    if args.preview_ground_root:
+        meta = json.loads((args.preview_ground_root / "manifest.json").read_text(encoding="utf-8"))
+        if (meta["split"] != "val" or set(meta["frame_ids"]) != set(indices) or
+                meta["fault_manifest_sha256"] != identity["manifests"]["val"]["faulty"]):
+            parser.error("Ground predictions must use the same validation frames and faults")
     frames = args.frame_ids
     if frames is None:
         frames = (list(indices) if args.ground_predictions else
-                  select_frames(list(indices), dataset.fault_kinds,
+                  select_frames([i for i in indices if valid_ground_frames is None or i in valid_ground_frames],
+                                dataset.fault_kinds,
                                 count=args.count, seed=training["seed"]))
     if not frames or len(set(frames)) != len(frames) or any(frame not in indices for frame in frames):
         parser.error("Provide unique frame IDs belonging to the validation split")
+    if ground_cache and not args.ground_predictions and not set(frames).issubset(valid_ground_frames):
+        parser.error("Every preview frame needs valid cached ground labels")
     output.mkdir(parents=True, exist_ok=True)
     if args.latent_audit:
         from models.radar_lidar_stage2.latent_audit import LatentAudit
@@ -200,6 +250,8 @@ def main():
         samples, summary = make_preview_samples(
             dataset, indices, frames, args.fusion_preview, output, predict_radar,
             checkpoint, identity["manifests"]["val"]["faulty"],
+            ground_layers=(lambda row, radar, union: ground_preview_layers(ground_cache, row, radar, union))
+            if ground_cache else None,
         )
         viewer = output / "index.html"
         write_preview(viewer, selection, samples, fusion_summary=summary)
@@ -218,8 +270,14 @@ def main():
         row = dataset[indices[frame]]
         added, = predict_radar([row])
         clean, faulty = row["full_clean_xyz"], row["faulty_xyz"]
+        ground = np.empty((0, 3), dtype=np.float32)
+        union = added
+        if args.preview_ground_root:
+            with np.load(args.preview_ground_root / f"{frame}.npz", allow_pickle=False) as archive:
+                ground, added, union, _ = merge_additions(
+                    np.asarray(faulty), archive["xyz"], added, dataset.fault_regions.get(frame), None, None)
         predicted = torch.from_numpy(np.column_stack(
-            (np.zeros(len(added), dtype=np.int64), voxel_keys(added)[:, ::-1])))
+            (np.zeros(len(union), dtype=np.int64), voxel_keys(union)[:, ::-1])))
         reference, observed, completed = full_frame_voxels(clean, faulty, predicted)
         reference_keys = encode_keys(reference, GRID.shape_zyx)
         before = exact_iou(observed, reference_keys)
@@ -231,14 +289,19 @@ def main():
         clean, faulty = clean.numpy(), faulty.numpy()
         clean, faulty = clean[in_roi(clean)], faulty[in_roi(faulty)]
         filename = f"{frame}.npz"
+        extras = ground_preview_layers(ground_cache, row, added, union) if ground_cache else {}
+        unique = ~np.isin(_voxel_ids(added), _voxel_ids(ground))
+        radar_view = np.concatenate((added[unique], added[~unique]))
         np.savez_compressed(output / filename, clean_xyz=clean, faulty_xyz=faulty,
-                            radar_added_xyz=added)
+                            radar_added_xyz=added, ground_added_xyz=ground, combined_added_xyz=union, **extras)
         fault = row["fault_kind"].rsplit("_", 1)[-1] + "% partial loss"
         samples.append(dict(frame=frame, fault=fault, npz=filename, summary=summary,
                             points=dict(clean=_encoded(clean), faulty=_encoded(faulty),
-                                        radar=_encoded(added), ground="", radar_unique=len(added))))
+                                        radar=_encoded(radar_view), ground=_encoded(ground),
+                                        radar_unique=int(unique.sum()),
+                                        **{key: _encoded(xyz) for key, xyz in extras.items()})))
     viewer = output / "index.html"
-    write_preview(viewer, selection, samples)
+    write_preview(viewer, selection, samples, show_ground_head=bool(args.preview_ground_root))
     print(f"Open {viewer.resolve().as_uri()}", flush=True)
 
 

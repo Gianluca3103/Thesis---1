@@ -27,16 +27,13 @@ def inverse_augmented_xyz(xyz: np.ndarray, transform: dict | None) -> np.ndarray
     return result
 
 
-def point_object_ids(xyz_lidar: np.ndarray, label_path: str | Path,
-                     camera_from_lidar: np.ndarray) -> tuple[np.ndarray, dict[int, str]]:
-    """-1 is unannotated; -2 means overlapping/ambiguous boxes."""
+def point_object_masks(xyz_lidar: np.ndarray, label_path: str | Path,
+                       camera_from_lidar: np.ndarray):
+    """Yield point membership for each calibrated oriented box."""
     if camera_from_lidar.shape != (4, 4):
         raise ValueError("Expected homogeneous LiDAR-to-camera calibration")
     camera = np.c_[xyz_lidar, np.ones(len(xyz_lidar))] @ camera_from_lidar.T
     xyz = camera[:, :3]
-    matches = np.zeros(len(xyz), dtype=np.int32)
-    identity = np.full(len(xyz), -1, dtype=np.int64)
-    classes = {}
     for index, line in enumerate(Path(label_path).read_text(encoding="utf-8").splitlines()):
         parts = line.split()
         if not parts:
@@ -54,6 +51,16 @@ def point_object_ids(xyz_lidar: np.ndarray, label_path: str | Path,
         local_z = math.sin(yaw) * dx + math.cos(yaw) * dz
         inside = ((abs(local_x) <= width / 2) & (abs(local_z) <= length / 2)
                   & (dy >= -height) & (dy <= 0))
+        yield index, cls, inside
+
+
+def point_object_ids(xyz_lidar: np.ndarray, label_path: str | Path,
+                     camera_from_lidar: np.ndarray) -> tuple[np.ndarray, dict[int, str]]:
+    """-1 is unannotated; -2 means overlapping/ambiguous boxes."""
+    matches = np.zeros(len(xyz_lidar), dtype=np.int32)
+    identity = np.full(len(xyz_lidar), -1, dtype=np.int64)
+    classes = {}
+    for index, cls, inside in point_object_masks(xyz_lidar, label_path, camera_from_lidar):
         matches += inside
         identity[inside] = index
         classes[index] = cls
