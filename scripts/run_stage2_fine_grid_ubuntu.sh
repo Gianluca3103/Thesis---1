@@ -136,6 +136,27 @@
       --latent-scale "$LATENT_SCALE" "${ground_options[@]}"
     exit
   fi
+  if [[ "$WORKERS" != 0 ]]; then
+    # Keep multiprocessing's Unix sockets on a short, local path.
+    WORKER_TMP="$(mktemp -d "${STAGE2_WORKER_TMP_ROOT:-/dev/shm}/stage2.${UID}.XXXXXXXX")"
+    trap 'rmdir -- "$WORKER_TMP" 2>/dev/null || true' EXIT
+    export TMPDIR="$WORKER_TMP" TMP="$WORKER_TMP" TEMP="$WORKER_TMP"
+    "$STAGE2_PY" - <<'PY'
+from multiprocessing.connection import Listener
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+root = os.environ["TMPDIR"]
+try:
+    with TemporaryDirectory(prefix="pymp-", dir=root) as directory:
+        with Listener(str(Path(directory) / "listener-xxxxxxxx"), family="AF_UNIX"):
+            pass
+except OSError as error:
+    raise SystemExit(f"Cannot create a Stage II worker socket under {root}: {error}")
+PY
+    printf 'Stage II worker sockets in %s\n' "$WORKER_TMP"
+  fi
   RADAR="$CACHE/radar_filtered_cache6vox_1p6m"
   DENOISER="$OUT/$DENOISER_NAME"
   mkdir -p "$DENOISER"
