@@ -115,7 +115,7 @@ def describe_overlap(ground, radar, union):
     return shared, radar_unique, counts
 
 
-def export_ground_samples(project, base, cache, output, frames):
+def export_ground_samples(project, base, cache, output, frames, *, device="cuda"):
     project = project.resolve()
     run_name = "lidar_ground_completion_estimated_centroids"
     subset = ["--frame-ids", *frames] if frames is not None else []
@@ -123,7 +123,7 @@ def export_ground_samples(project, base, cache, output, frames):
         [sys.executable, "-u", "-m", "scripts.export_lidar_ground_additions",
          "--cache", str(cache / run_name), "--stage2-cache", str(cache),
          "--best-run-root", str(base / "sensor_fusion_outputs" / run_name),
-         "--output", str(output.resolve()), *subset],
+         "--output", str(output.resolve()), "--device", device, *subset],
         cwd=project, env={**os.environ, "PYTHONPATH": str(project)}, check=True,
     )
 
@@ -155,6 +155,8 @@ def main():
                        help="Generate matching samples from the best compatible LiDAR ground checkpoint")
     parser.add_argument("--score-overall", action="store_true",
                         help="Evaluate both heads on all validation frames using --ground-project")
+    parser.add_argument("--low-memory", action="store_true",
+                        help="Export ground predictions on CPU and score one radar frame at a time")
     args = parser.parse_args()
     if args.score_overall and (not args.ground_project or args.frame_ids):
         parser.error("--score-overall requires --ground-project and uses the entire validation split")
@@ -219,26 +221,6 @@ def main():
     _verify_manifest(identity, paths, "val")
     if not torch.cuda.is_available():
         parser.error("CUDA is required for Stage II SpConv inference")
-    device = torch.device("cuda")
-    decoder_spec = {"width": FINE_WIDTHS[0], "levels": 0}
-    decoder = build_lidar_autoencoder(**decoder_spec).to(device)
-    decoder_payload = torch.load(paths.lidar_checkpoint, map_location="cpu", weights_only=True)
-    decoder.load_state_dict(decoder_payload["model_state"])
-    decoder.eval().requires_grad_(False)
-    model = build_backbone(identity["architecture"], width=identity["backbone_width"],
-                           spconv_levels=identity["spconv_levels"],
-                           point_offsets=training.get("point_offset_weight", 0) > 0).to(device)
-    model.load_state_dict(saved["model"])
-    model.eval().requires_grad_(False)
-    conditioner = FrozenConditioning(
-        radar_variant=paths.radar_encoder, lidar_variant=identity["faulty_lidar_encoder"],
-        radar_checkpoint=paths.radar_checkpoint, lidar_checkpoint=paths.faulty_lidar_checkpoint,
-        device=device, shared_grid=True, fine_grid=True,
-        expected_decoder_sha256=identity["lidar_checkpoint_sha256"],
-        expected_fault_manifests={split: sha256(paths.faulty_root / split / "manifest.json")
-                                  for split in ("train", "val")},
-    )
-    schedule = cosine_alpha_bars(device=device)
     dataset = _dataset(paths, "val", limit=None)
     indices = {frame.frame_id: i for i, frame in enumerate(dataset.dataset.frames)}
     ground_root = args.preview_ground_root
@@ -260,14 +242,36 @@ def main():
     if args.ground_project:
         ground_root = output / "ground"
         if not args.score_overall or not (ground_root / "manifest.json").is_file():
+            ground_device = "cpu" if args.low_memory else "cuda"
+            print(f"Exporting LiDAR ground predictions on {ground_device.upper()}", flush=True)
             export_ground_samples(args.ground_project, base.resolve(), cache.resolve(), ground_root,
-                                  None if args.score_overall else frames)
+                                  None if args.score_overall else frames, device=ground_device)
     ground_meta = None
     if ground_root:
         ground_meta = json.loads((ground_root / "manifest.json").read_text(encoding="utf-8"))
         if (ground_meta["split"] != "val" or not set(frames).issubset(ground_meta["frame_ids"]) or
                 ground_meta["fault_manifest_sha256"] != identity["manifests"]["val"]["faulty"]):
             parser.error("Ground predictions must cover the selected validation frames and faults")
+    device = torch.device("cuda")
+    decoder_spec = {"width": FINE_WIDTHS[0], "levels": 0}
+    decoder = build_lidar_autoencoder(**decoder_spec).to(device)
+    decoder_payload = torch.load(paths.lidar_checkpoint, map_location="cpu", weights_only=True)
+    decoder.load_state_dict(decoder_payload["model_state"])
+    decoder.eval().requires_grad_(False)
+    model = build_backbone(identity["architecture"], width=identity["backbone_width"],
+                           spconv_levels=identity["spconv_levels"],
+                           point_offsets=training.get("point_offset_weight", 0) > 0).to(device)
+    model.load_state_dict(saved["model"])
+    model.eval().requires_grad_(False)
+    conditioner = FrozenConditioning(
+        radar_variant=paths.radar_encoder, lidar_variant=identity["faulty_lidar_encoder"],
+        radar_checkpoint=paths.radar_checkpoint, lidar_checkpoint=paths.faulty_lidar_checkpoint,
+        device=device, shared_grid=True, fine_grid=True,
+        expected_decoder_sha256=identity["lidar_checkpoint_sha256"],
+        expected_fault_manifests={split: sha256(paths.faulty_root / split / "manifest.json")
+                                  for split in ("train", "val")},
+    )
+    schedule = cosine_alpha_bars(device=device)
     if args.latent_audit:
         from models.radar_lidar_stage2.latent_audit import LatentAudit
 
@@ -313,8 +317,10 @@ def main():
     if full_score:
         from scripts.measure_stage2_head_union import score
 
+        batch_size = 1 if args.low_memory else training["batch_size"]
+        print(f"Radar validation batch size {batch_size}", flush=True)
         score(dataset, indices, frames, args.ground_predictions or ground_root, predict_radar, output,
-              training["batch_size"], selection, checkpoint,
+              batch_size, selection, checkpoint,
               identity["manifests"]["val"]["faulty"])
         return
 
