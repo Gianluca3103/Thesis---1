@@ -10,6 +10,7 @@ import os
 import numpy as np
 from tqdm import tqdm
 
+from models.radar_lidar_stage1.sparse import encode_keys
 from models.radar_lidar_stage2.eligible_occupancy_metrics import occupancy_counts
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.stage2_io import sha256
@@ -17,10 +18,20 @@ from scripts.evaluate_parallel_stage2_completion import _cells, _fault_targets, 
 
 
 def frame_counts(row, region, ground_xyz, radar_xyz):
+    results, overlap, _ = _frame_counts(row, region, ground_xyz, radar_xyz)
+    return results, overlap
+
+
+def _frame_counts(row, region, ground_xyz, radar_xyz):
     faulty = np.asarray(row["faulty_xyz"])
-    truth = _fault_targets(_cells(np.asarray(row["full_clean_xyz"])), _cells(faulty), region)
+    clean_cells, faulty_cells = _cells(np.asarray(row["full_clean_xyz"])), _cells(faulty)
+    truth = _fault_targets(clean_cells, faulty_cells, region)
     ground, radar, union, _ = merge_additions(faulty, ground_xyz, radar_xyz, region, None, None)
     variants = {"ground": ground, "radar": radar, "combined": union}
+    clean_keys = encode_keys(clean_cells, GRID.shape_zyx).numpy()
+    faulty_keys = encode_keys(faulty_cells, GRID.shape_zyx).numpy()
+    faulty_hits = np.intersect1d(clean_keys, faulty_keys, assume_unique=True).size
+    scene = {"faulty": Counter(predicted=len(faulty_keys), target=len(clean_keys), exact_tp=int(faulty_hits))}
     results = {}
     for branch, additions in variants.items():
         prediction = _cells(additions)
@@ -30,7 +41,11 @@ def frame_counts(row, region, ground_xyz, radar_xyz):
             predicted=len(prediction), target=len(truth), exact_tp=near["exact_tp"],
             tp_0p2m=near["tolerant_tp_0p2m"], tp_1m=far["tolerant_tp_0p2m"],
         )
-    return results, len(ground) + len(radar) - len(union)
+        prediction_keys = encode_keys(prediction, GRID.shape_zyx).numpy()
+        completed_keys = np.union1d(faulty_keys, prediction_keys)
+        hits = np.intersect1d(clean_keys, completed_keys, assume_unique=True).size
+        scene[branch] = Counter(predicted=len(completed_keys), target=len(clean_keys), exact_tp=int(hits))
+    return results, len(ground) + len(radar) - len(union), scene
 
 
 def summarize(counts):
@@ -39,6 +54,17 @@ def summarize(counts):
                      ("iou_1m", counts["tp_1m"])):
         union = counts["predicted"] + counts["target"] - tp
         result[name] = tp / union if union else 0.0
+    return result
+
+
+def summarize_full_scene(totals):
+    result = {}
+    for branch, counts in totals.items():
+        union = counts["predicted"] + counts["target"] - counts["exact_tp"]
+        result[branch] = {**counts, "iou_exact": counts["exact_tp"] / union if union else 0.0}
+    baseline = result["faulty"]["iou_exact"]
+    for metrics in result.values():
+        metrics["gain_over_faulty_pp"] = 100 * (metrics["iou_exact"] - baseline)
     return result
 
 
@@ -58,7 +84,7 @@ def score(dataset, indices, frames, ground_root, predict_radar, output, batch_si
     progress = output / "frame_scores"
     progress.mkdir(exist_ok=True)
     identity = {
-        "version": 1,
+        "version": 2,
         "radar_checkpoint_sha256": sha256(radar_checkpoint),
         "ground_manifest_sha256": sha256(manifest),
         "fault_manifest_sha256": fault_manifest_sha256,
@@ -73,12 +99,15 @@ def score(dataset, indices, frames, ground_root, predict_radar, output, batch_si
         write_json(identity_path, identity)
 
     totals = {key: Counter() for key in ("ground", "radar", "combined")}
+    scene_totals = {key: Counter() for key in ("faulty", *totals)}
     overlap = 0
 
     def accumulate(result):
         nonlocal overlap
         for name, values in result["counts"].items():
             totals[name].update(values)
+        for name, values in result["scene_counts"].items():
+            scene_totals[name].update(values)
         overlap += result["shared"]
 
     completed = set()
@@ -109,10 +138,10 @@ def score(dataset, indices, frames, ground_root, predict_radar, output, batch_si
                     faulthandler.dump_traceback_later(120, repeat=True)
                     with np.load(ground_root / (frame + ".npz"), allow_pickle=False) as archive:
                         ground_xyz = archive["xyz"]
-                    counts, shared = frame_counts(
+                    counts, shared, scene_counts = _frame_counts(
                         row, dataset.fault_regions.get(frame), ground_xyz, radar_xyz
                     )
-                    result = {"counts": counts, "shared": shared}
+                    result = {"counts": counts, "shared": shared, "scene_counts": scene_counts}
                     write_json(progress / f"{frame}.json", result)
                     accumulate(result)
                     bar.update()
@@ -132,6 +161,7 @@ def score(dataset, indices, frames, ground_root, predict_radar, output, batch_si
         "radar_selection": radar_selection,
         "shared_prediction_voxels": overlap,
         "metrics": {key: summarize(values) for key, values in totals.items()},
+        "full_scene_exact": summarize_full_scene(scene_totals),
     }
     file = output / "fault_area_iou.json"
     write_json(file, report)
@@ -139,5 +169,9 @@ def score(dataset, indices, frames, ground_root, predict_radar, output, batch_si
     print("|---|---:|---:|---:|")
     for name, row in report["metrics"].items():
         print(f"| {name} | {row['iou_exact']:.2%} | {row['iou_0p2m']:.2%} | {row['iou_1m']:.2%} |")
+    print("\n| Full scene | Exact IoU | Gain over faulty LiDAR |")
+    print("|---|---:|---:|")
+    for name, row in report["full_scene_exact"].items():
+        print(f"| {name} | {row['iou_exact']:.2%} | {row['gain_over_faulty_pp']:+.2f} pp |")
     print(f"Frames {len(frames):,} · shared predicted voxels {overlap:,}")
     print(f"Report {file}")

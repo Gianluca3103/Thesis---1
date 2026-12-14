@@ -118,11 +118,12 @@ def describe_overlap(ground, radar, union):
 def export_ground_samples(project, base, cache, output, frames):
     project = project.resolve()
     run_name = "lidar_ground_completion_estimated_centroids"
+    subset = ["--frame-ids", *frames] if frames is not None else []
     subprocess.run(
         [sys.executable, "-u", "-m", "scripts.export_lidar_ground_additions",
          "--cache", str(cache / run_name), "--stage2-cache", str(cache),
          "--best-run-root", str(base / "sensor_fusion_outputs" / run_name),
-         "--output", str(output.resolve()), "--frame-ids", *frames],
+         "--output", str(output.resolve()), *subset],
         cwd=project, env={**os.environ, "PYTHONPATH": str(project)}, check=True,
     )
 
@@ -152,7 +153,12 @@ def main():
                        help="Preview samples with existing validation ground predictions")
     group.add_argument("--ground-project", type=Path,
                        help="Generate matching samples from the best compatible LiDAR ground checkpoint")
+    parser.add_argument("--score-overall", action="store_true",
+                        help="Evaluate both heads on all validation frames using --ground-project")
     args = parser.parse_args()
+    if args.score_overall and (not args.ground_project or args.frame_ids):
+        parser.error("--score-overall requires --ground-project and uses the entire validation split")
+    full_score = bool(args.ground_predictions) or args.score_overall
     base = args.base
     run = base / "sensor_fusion_outputs/stage2_fine_grid_256"
     recorded_checkpoint = None
@@ -168,7 +174,7 @@ def main():
                   run / "spconv_3level_mse0.5_bce1.5" / checkpoint_name)
     autoencoders = args.autoencoders or run / "autoencoders"
     mode = ("latent_audit" if args.latent_audit else
-            "fusion_metrics" if args.ground_predictions else "preview")
+            "fusion_metrics" if full_score else "preview")
     output = args.output or (args.fusion_preview / "preview" if args.fusion_preview else
                              run / f"radar_{args.objective}_{mode}")
     cache = args.cache or base / "Cache"
@@ -243,17 +249,19 @@ def main():
         available = [frame for frame in available if frame in supplied_frames]
     frames = args.frame_ids
     if frames is None:
-        frames = (list(indices) if args.ground_predictions else
+        frames = (list(indices) if full_score else
                   select_frames(available, dataset.fault_kinds,
                                 count=args.count, seed=training["seed"]))
     if not frames or len(set(frames)) != len(frames) or any(frame not in indices for frame in frames):
         parser.error("Provide unique frame IDs belonging to the validation split")
-    if ground_cache and not args.ground_predictions and not set(frames).issubset(valid_ground_frames):
+    if ground_cache and not full_score and not set(frames).issubset(valid_ground_frames):
         parser.error("Every preview frame needs valid cached ground labels")
     output.mkdir(parents=True, exist_ok=True)
     if args.ground_project:
         ground_root = output / "ground"
-        export_ground_samples(args.ground_project, base.resolve(), cache.resolve(), ground_root, frames)
+        if not args.score_overall or not (ground_root / "manifest.json").is_file():
+            export_ground_samples(args.ground_project, base.resolve(), cache.resolve(), ground_root,
+                                  None if args.score_overall else frames)
     ground_meta = None
     if ground_root:
         ground_meta = json.loads((ground_root / "manifest.json").read_text(encoding="utf-8"))
@@ -302,10 +310,10 @@ def main():
         write_preview(viewer, selection, samples, fusion_summary=summary)
         print(f"Open {viewer.resolve().as_uri()}", flush=True)
         return
-    if args.ground_predictions:
+    if full_score:
         from scripts.measure_stage2_head_union import score
 
-        score(dataset, indices, frames, args.ground_predictions, predict_radar, output,
+        score(dataset, indices, frames, args.ground_predictions or ground_root, predict_radar, output,
               training["batch_size"], selection, checkpoint,
               identity["manifests"]["val"]["faulty"])
         return
