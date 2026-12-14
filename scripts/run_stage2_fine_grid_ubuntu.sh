@@ -70,8 +70,14 @@
     DENOISER_NAME="${DENOISER_NAME}_divisor1"
   fi
   if [[ "$MODE" == spconv-divisor1-offset ]]; then
-    OFFSET_WEIGHT=0.2
-    DENOISER_NAME="${DENOISER_NAME}_offset${OFFSET_WEIGHT}"
+    case "${POINT_OFFSETS:-1}" in
+      0) DENOISER_NAME="${DENOISER_NAME}_no_offset" ;;
+      1)
+        OFFSET_WEIGHT=0.2
+        DENOISER_NAME="${DENOISER_NAME}_offset${OFFSET_WEIGHT}"
+        ;;
+      *) printf 'POINT_OFFSETS must be 0 or 1\n' >&2; exit 2 ;;
+    esac
     if [[ ! "$STEPS" =~ ^[0-9]+$ || ! "$GRADIENT_STEPS" =~ ^[0-9]+$ ]]; then
       printf 'STEPS and GRADIENT_STEPS must be integers\n' >&2
       exit 2
