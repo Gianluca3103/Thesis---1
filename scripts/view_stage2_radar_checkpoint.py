@@ -4,7 +4,10 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -54,15 +57,20 @@ def write_preview(output, selection, samples, *, fusion_summary=None, show_groun
                             "  if (id !== 'ground') $('layers').append(control);")
     else:
         page = page.replace("'Ground diffusion'", "'LiDAR ground additions'")
+    marker = "  ['clean', 'Clean LiDAR', '#cfdae5', false],"
+    extra_layers = []
     if "ground_truth" in samples[0]["points"]:
-        combined_label = "Combined reconstruction" if show_ground_head or fusion_summary else "Faulty + radar"
-        marker = "  ['clean', 'Clean LiDAR', '#cfdae5', false],"
-        page = page.replace(marker, marker + f"""
+        extra_layers.append("""
   ['ground_truth', 'Clean ground', '#a8de73', false],
   ['non_ground_truth', 'Clean non-ground', '#a598ff', false],
   ['radar_input', 'Radar input', '#43d8e7', false],
-  ['radar_leakage', 'Radar ground leakage', '#ff596e', true],
-  ['combined', '{combined_label}', '#e8e7a2', false],""")
+  ['radar_leakage', 'Radar ground leakage', '#ff596e', true],""")
+    if "combined" in samples[0]["points"]:
+        label = "Combined reconstruction" if show_ground_head or fusion_summary else "Faulty + radar"
+        extra_layers.append(f"\n  ['combined', '{label}', '#e8e7a2', false],")
+    if "shared_xyz" in samples[0]["points"]:
+        extra_layers.append("\n  ['shared_xyz', 'Shared radar and LiDAR voxels', '#ff66ed', true],")
+    page = page.replace(marker, marker + "".join(extra_layers))
     page = page.replace(
         """    const response = await fetch(sample.file);
     if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -97,6 +105,28 @@ def ground_preview_layers(cache, row, radar, union):
             "combined": np.concatenate((faulty[in_roi(faulty)], union))}
 
 
+def describe_overlap(ground, radar, union):
+    """Keep the original LiDAR point when showing a voxel predicted by both heads."""
+    ground_keys, radar_keys = _voxel_ids(ground), _voxel_ids(radar)
+    shared = ground[np.isin(ground_keys, radar_keys)]
+    radar_unique = ~np.isin(radar_keys, ground_keys)
+    counts = {"lidar_ground": len(ground), "radar": len(radar),
+              "shared": len(shared), "union": len(union)}
+    return shared, radar_unique, counts
+
+
+def export_ground_samples(project, base, cache, output, frames):
+    project = project.resolve()
+    run_name = "lidar_ground_completion_estimated_centroids"
+    subprocess.run(
+        [sys.executable, "-u", "-m", "scripts.export_lidar_ground_additions",
+         "--cache", str(cache / run_name), "--stage2-cache", str(cache),
+         "--best-run-root", str(base / "sensor_fusion_outputs" / run_name),
+         "--output", str(output.resolve()), "--frame-ids", *frames],
+        cwd=project, env={**os.environ, "PYTHONPATH": str(project)}, check=True,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, required=True)
@@ -120,6 +150,8 @@ def main():
                        help="Preview scored samples from a completed two-head evaluation folder")
     group.add_argument("--preview-ground-root", type=Path,
                        help="Preview samples with existing validation ground predictions")
+    group.add_argument("--ground-project", type=Path,
+                       help="Generate matching samples from the best compatible LiDAR ground checkpoint")
     args = parser.parse_args()
     base = args.base
     run = base / "sensor_fusion_outputs/stage2_fine_grid_256"
@@ -203,22 +235,31 @@ def main():
     schedule = cosine_alpha_bars(device=device)
     dataset = _dataset(paths, "val", limit=None)
     indices = {frame.frame_id: i for i, frame in enumerate(dataset.dataset.frames)}
-    if args.preview_ground_root:
-        meta = json.loads((args.preview_ground_root / "manifest.json").read_text(encoding="utf-8"))
-        if (meta["split"] != "val" or set(meta["frame_ids"]) != set(indices) or
-                meta["fault_manifest_sha256"] != identity["manifests"]["val"]["faulty"]):
-            parser.error("Ground predictions must use the same validation frames and faults")
+    ground_root = args.preview_ground_root
+    available = [frame for frame in indices if valid_ground_frames is None or frame in valid_ground_frames]
+    if ground_root:
+        supplied = json.loads((ground_root / "manifest.json").read_text(encoding="utf-8"))
+        supplied_frames = set(supplied["frame_ids"])
+        available = [frame for frame in available if frame in supplied_frames]
     frames = args.frame_ids
     if frames is None:
         frames = (list(indices) if args.ground_predictions else
-                  select_frames([i for i in indices if valid_ground_frames is None or i in valid_ground_frames],
-                                dataset.fault_kinds,
+                  select_frames(available, dataset.fault_kinds,
                                 count=args.count, seed=training["seed"]))
     if not frames or len(set(frames)) != len(frames) or any(frame not in indices for frame in frames):
         parser.error("Provide unique frame IDs belonging to the validation split")
     if ground_cache and not args.ground_predictions and not set(frames).issubset(valid_ground_frames):
         parser.error("Every preview frame needs valid cached ground labels")
     output.mkdir(parents=True, exist_ok=True)
+    if args.ground_project:
+        ground_root = output / "ground"
+        export_ground_samples(args.ground_project, base.resolve(), cache.resolve(), ground_root, frames)
+    ground_meta = None
+    if ground_root:
+        ground_meta = json.loads((ground_root / "manifest.json").read_text(encoding="utf-8"))
+        if (ground_meta["split"] != "val" or not set(frames).issubset(ground_meta["frame_ids"]) or
+                ground_meta["fault_manifest_sha256"] != identity["manifests"]["val"]["faulty"]):
+            parser.error("Ground predictions must cover the selected validation frames and faults")
     if args.latent_audit:
         from models.radar_lidar_stage2.latent_audit import LatentAudit
 
@@ -242,8 +283,12 @@ def main():
             x0_clip=training.get("x0_clip", 2.0),
         )
 
-    print(f"Epoch {saved['epoch']} · {validation_summary(selection)}"
-          f" · threshold {selection['threshold']:.9g}", flush=True)
+    print(f"Radar epoch {saved['epoch']} · threshold {selection['threshold']:.9g}", flush=True)
+    if ground_meta:
+        print(f"LiDAR ground epoch {ground_meta['epoch']} · threshold {ground_meta['threshold']:.9g} "
+              f"· {ground_meta['checkpoint']}", flush=True)
+    else:
+        print(validation_summary(selection), flush=True)
     if args.fusion_preview:
         from scripts.view_stage2_head_union import make_preview_samples
 
@@ -265,32 +310,38 @@ def main():
               identity["manifests"]["val"]["faulty"])
         return
 
-    samples = []
+    samples, overlap_rows = [], []
     for frame in frames:
         row = dataset[indices[frame]]
         added, = predict_radar([row])
         clean, faulty = row["full_clean_xyz"], row["faulty_xyz"]
         ground = np.empty((0, 3), dtype=np.float32)
         union = added
-        if args.preview_ground_root:
-            with np.load(args.preview_ground_root / f"{frame}.npz", allow_pickle=False) as archive:
+        if ground_root:
+            with np.load(ground_root / f"{frame}.npz", allow_pickle=False) as archive:
                 ground, added, union, _ = merge_additions(
                     np.asarray(faulty), archive["xyz"], added, dataset.fault_regions.get(frame), None, None)
-        predicted = torch.from_numpy(np.column_stack(
-            (np.zeros(len(union), dtype=np.int64), voxel_keys(union)[:, ::-1])))
-        reference, observed, completed = full_frame_voxels(clean, faulty, predicted)
-        reference_keys = encode_keys(reference, GRID.shape_zyx)
-        before = exact_iou(observed, reference_keys)
-        after = exact_iou(completed, reference_keys)
-        summary = (f"{len(added):,} radar-conditioned additions · "
-                   f"frame full-scene exact IoU {before:.2%} → {after:.2%}"
-                   f" ({100 * (after - before):+.2f} pp)")
+        shared, unique, counts = describe_overlap(ground, added, union)
+        if ground_root:
+            overlap_rows.append({"frame": frame, **counts})
+            summary = (f"{counts['lidar_ground']:,} LiDAR ground · {counts['radar']:,} radar · "
+                       f"{counts['shared']:,} shared voxels · {counts['union']:,} combined additions")
+        else:
+            predicted = torch.from_numpy(np.column_stack(
+                (np.zeros(len(union), dtype=np.int64), voxel_keys(union)[:, ::-1])))
+            reference, observed, completed = full_frame_voxels(clean, faulty, predicted)
+            reference_keys = encode_keys(reference, GRID.shape_zyx)
+            before, after = exact_iou(observed, reference_keys), exact_iou(completed, reference_keys)
+            summary = (f"{len(added):,} radar-conditioned additions · "
+                       f"frame full-scene exact IoU {before:.2%} → {after:.2%}"
+                       f" ({100 * (after - before):+.2f} pp)")
         print(f"{frame} · {summary}", flush=True)
         clean, faulty = clean.numpy(), faulty.numpy()
         clean, faulty = clean[in_roi(clean)], faulty[in_roi(faulty)]
         filename = f"{frame}.npz"
         extras = ground_preview_layers(ground_cache, row, added, union) if ground_cache else {}
-        unique = ~np.isin(_voxel_ids(added), _voxel_ids(ground))
+        if ground_root:
+            extras.update(shared_xyz=shared, combined=np.concatenate((faulty, union)))
         radar_view = np.concatenate((added[unique], added[~unique]))
         np.savez_compressed(output / filename, clean_xyz=clean, faulty_xyz=faulty,
                             radar_added_xyz=added, ground_added_xyz=ground, combined_added_xyz=union, **extras)
@@ -301,7 +352,18 @@ def main():
                                         radar_unique=int(unique.sum()),
                                         **{key: _encoded(xyz) for key, xyz in extras.items()})))
     viewer = output / "index.html"
-    write_preview(viewer, selection, samples, show_ground_head=bool(args.preview_ground_root))
+    summary = None
+    if ground_meta:
+        summary = (f"Radar epoch {saved['epoch']} · threshold {selection['threshold']:.9g} · "
+                   f"LiDAR ground epoch {ground_meta['epoch']} · threshold {ground_meta['threshold']:.9g}")
+        report = {"radar_checkpoint": str(checkpoint), "radar_epoch": saved["epoch"],
+                  "radar_threshold": selection["threshold"], "ground_checkpoint": ground_meta["checkpoint"],
+                  "ground_epoch": ground_meta["epoch"], "ground_threshold": ground_meta["threshold"],
+                  "frames": overlap_rows}
+        report_path = output / "overlap.json"
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"Sample overlap: {report_path}", flush=True)
+    write_preview(viewer, selection, samples, fusion_summary=summary, show_ground_head=bool(ground_root))
     print(f"Open {viewer.resolve().as_uri()}", flush=True)
 
 

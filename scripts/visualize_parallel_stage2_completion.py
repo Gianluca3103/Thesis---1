@@ -123,7 +123,7 @@ function draw() {
   const cosYaw = Math.cos(camera.yaw), sinYaw = Math.sin(camera.yaw);
   const cosPitch = Math.cos(camera.pitch), sinPitch = Math.sin(camera.pitch);
   const drawingOrder = ['clean', 'ground_truth', 'non_ground_truth', 'combined',
-    'faulty', 'radar_input', 'ground', 'radar', 'radar_leakage'];
+    'faulty', 'radar_input', 'ground', 'radar', 'radar_leakage', 'shared_xyz'];
   for (const key of drawingOrder) {
     const layer = layers.find(([id]) => id === key);
     if (!layer) continue;
@@ -131,7 +131,8 @@ function draw() {
     if (!checks[id].checked) continue;
     const points = active.points[id];
     const end = id === 'radar' && checks.ground.checked ? 3 * active.radarUnique : points.length;
-    const size = ['ground', 'radar', 'radar_input', 'radar_leakage'].includes(id) ? 2.5 : 1.4;
+    const size = id === 'shared_xyz' ? 3.5 :
+      (['ground', 'radar', 'radar_input', 'radar_leakage'].includes(id) ? 2.5 : 1.4);
     ctx.fillStyle = color;
     for (let i = 0; i < end; i += 3) {
       const x = points[i] - 16, y = points[i + 1], z = points[i + 2];

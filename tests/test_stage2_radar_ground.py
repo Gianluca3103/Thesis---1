@@ -34,7 +34,7 @@ from scripts.train_stage2_minkowski_completion import (
     _losses,
     _prepare,
 )
-from scripts.view_stage2_radar_checkpoint import ground_preview_layers, write_preview
+from scripts.view_stage2_radar_checkpoint import describe_overlap, ground_preview_layers, write_preview
 
 
 class FixtureEncoder(torch.nn.Module):
@@ -223,6 +223,17 @@ class RadarGroundTest(unittest.TestCase):
             write_preview(output, {"epoch": 1, "objective": "in_gate", "iou": 0.5, "threshold": 0.5},
                           [{"points": {name: "" for name in layers}}])
             self.assertIn("Radar ground leakage", output.read_text(encoding="utf-8"))
+
+    def test_preview_overlap_uses_shared_voxels_and_lidar_positions(self):
+        points = self.centers.numpy()
+        ground = points[:2]
+        radar = points[1:3].copy()
+        radar[0, 0] += 0.03
+        union = points[:3]
+        shared, unique, counts = describe_overlap(ground, radar, union)
+        np.testing.assert_array_equal(shared, ground[1:2])
+        self.assertEqual(unique.tolist(), [False, True])
+        self.assertEqual(counts, {"lidar_ground": 2, "radar": 2, "shared": 1, "union": 3})
 
 
 if __name__ == "__main__":
