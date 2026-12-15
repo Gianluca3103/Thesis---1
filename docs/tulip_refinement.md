@@ -51,6 +51,10 @@ export PYTHONPATH="$CODE${PYTHONPATH:+:$PYTHONPATH}"
 
 Run from the thesis source checkout. Add `--resume` to training to continue from `latest.pth`. The best checkpoint is selected by validation masked range L1. The default uses FP32, and `--bf16` is available for training. Inference takes the frozen reconstruction, calibration, and trained weights. Evaluation and visualization open the clean reference separately after inference.
 
+## ROS HDL-64E S3 reference grid
+
+`scripts/convert_tulip_velodyne_calibration.py` converts the [ROS reference YAML](https://github.com/ros-drivers/velodyne/blob/8cdc0f37c8d6df1614bdbc424dd09f40a3c29251/velodyne_pointcloud/params/64e_s3-xiesc.yaml) using Python with PyYAML. It uses the 64 elevation and rotation angles, a common ray origin and 2,048 uniform azimuth columns by default. These are nominal rays from a reference sensor applied to existing VoD XYZ. The converter records the source URL and checksum. Use the resulting JSON for `--geometry` and add `--allow-reference-grid` to training, inference, evaluation and visualization. Use a separate model output directory for this experiment. Previously packed scenes can be reused.
+
 ## Geometry and metrics
 
 - Input channels contain the nearest overall range, nearest ranges and presence masks for each provenance, collision count, and a feasible-refinement mask. Every return retains its original index. A pixel with multiple projected returns provides scene context but all reconstructed returns in that pixel remain fixed. Off-grid returns and points whose assigned pixel ray misses their original voxel also remain fixed.

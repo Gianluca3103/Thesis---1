@@ -17,7 +17,7 @@ from models.tulip_refinement.data import (
     write_json, write_npz,
 )
 from models.tulip_refinement.geometry import (
-    NativeGrid, assert_invariants, project_scene, refine_xyz,
+    REFERENCE_GRID, NativeGrid, assert_invariants, project_scene, refine_xyz,
 )
 from models.tulip_refinement.model import Refiner, bounded_ranges, masked_l1
 
@@ -56,8 +56,13 @@ def checkpoint(path, state):
     atomic(path, lambda handle: torch.save(state, handle))
 
 
+def read_grid(args):
+    return NativeGrid.read(args.geometry, allow_synthetic=args.allow_synthetic,
+                           allow_reference_grid=args.allow_reference_grid)
+
+
 def train(args):
-    grid = NativeGrid.read(args.geometry, allow_synthetic=args.allow_synthetic)
+    grid = read_grid(args)
     device = torch.device(args.device)
     if args.bf16 and (device.type != "cuda" or not torch.cuda.is_bf16_supported()):
         raise ValueError("BF16 training requires a CUDA device with BF16 support")
@@ -73,6 +78,8 @@ def train(args):
                 "train_manifest": digest(args.scenes / "train/manifest.json"),
                 "val_manifest": digest(args.scenes / "val/manifest.json"),
                 "clean_root": str(args.clean_root.resolve())}
+    if grid.mode == REFERENCE_GRID:
+        identity["geometry_mode"] = grid.mode
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
     start, best = 1, float("inf")
     last = args.output / "latest.pth"
@@ -110,7 +117,7 @@ def train(args):
 def infer(args):
     if args.output.resolve() == args.scenes.resolve():
         raise ValueError("Choose a separate output directory for refined scenes")
-    grid = NativeGrid.read(args.geometry, allow_synthetic=args.allow_synthetic)
+    grid = read_grid(args)
     device = torch.device(args.device)
     saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     config = saved["identity"]
@@ -123,6 +130,8 @@ def infer(args):
     identity = {"split": args.split, "frame_ids": [p.stem for p in paths], "coordinate_frame": "lidar",
                 "checkpoint_sha256": digest(args.checkpoint), "geometry_sha256": digest(args.geometry),
                 "original_manifest_sha256": digest(args.scenes / args.split / "manifest.json")}
+    if grid.mode == REFERENCE_GRID:
+        identity["geometry_mode"] = grid.mode
     source = folder / "source.json"
     if source.is_file() and read_json(source) != identity:
         raise ValueError(f"Existing output belongs to different inputs at {folder}")
@@ -177,7 +186,7 @@ def matched(args, names=None):
 def evaluate(args):
     from models.tulip_refinement.metrics import frame_scores, summarize
 
-    grid = NativeGrid.read(args.geometry, allow_synthetic=args.allow_synthetic)
+    grid = read_grid(args)
     totals, frames = Counter(), []
     for fid, original, refined, provenance, status in tqdm(matched(args), desc="Score geometry", unit="frame"):
         clean = read_clean(args.clean_root, args.split, fid)
@@ -186,7 +195,7 @@ def evaluate(args):
         frames.append({"frame": fid, **summarize(scores)})
     result = summarize(totals)
     write_json(args.output / f"{args.split}_metrics.json",
-               {"geometry_mode": read_json(args.geometry)["geometry_mode"], "split": args.split,
+               {"geometry_mode": grid.mode, "split": args.split,
                 "summary": result, "frames": frames})
     print(json.dumps(result, indent=2), flush=True)
 
@@ -194,8 +203,9 @@ def evaluate(args):
 def visualize(args):
     from models.tulip_refinement.visualize import save_views
 
-    grid = NativeGrid.read(args.geometry, allow_synthetic=args.allow_synthetic)
-    label = "Synthetic frame" if read_json(args.geometry)["geometry_mode"] == "synthetic_test" else "Frame"
+    grid = read_grid(args)
+    label = {"synthetic_test": "Synthetic frame",
+             REFERENCE_GRID: "Frame on ROS reference grid"}.get(grid.mode, "Frame")
     for fid, original, refined, provenance, _ in matched(args, args.frames):
         clean = read_clean(args.clean_root, args.split, fid)
         save_views(args.output, fid, clean, original, refined, provenance, grid, label)
@@ -217,6 +227,8 @@ def setup():
         current = phases.add_parser(phase)
         path_options(current, "scenes", "geometry", "output")
         current.add_argument("--allow-synthetic", action="store_true", help=argparse.SUPPRESS)
+        current.add_argument("--allow-reference-grid", action="store_true",
+                             help="Use an approximate ray grid from a reference sensor")
         current.add_argument("--limit", type=int, default=3 if phase == "visualize" else None)
         if phase != "train":
             current.add_argument("--split", choices=SPLITS, default="val")

@@ -15,6 +15,7 @@ PROVENANCE = ("measured", "lidar_head", "radar_head")
 ORIGIN = np.asarray(GRID.minimum_xyz)
 SIZE = np.asarray(GRID.voxel_xyz)
 CHANNELS = 9
+REFERENCE_GRID = "reference_sensor_approximate"
 
 
 @dataclass(frozen=True)
@@ -28,17 +29,23 @@ class NativeGrid:
     maximum: float
     beam_error: float | None
     directions: np.ndarray
+    mode: str
 
     @property
     def shape(self):
         return len(self.elevations), self.columns
 
     @classmethod
-    def read(cls, path, *, allow_synthetic=False):
+    def read(cls, path, *, allow_synthetic=False, allow_reference_grid=False):
         payload = json.loads(path.read_text(encoding="utf-8"))
         mode = payload.get("geometry_mode")
-        if mode != "calibrated_native" and not (allow_synthetic and mode == "synthetic_test"):
-            raise ValueError("Provide a calibrated_native ray grid. Estimated and virtual grids are unsupported.")
+        permitted = {"calibrated_native"}
+        if allow_synthetic:
+            permitted.add("synthetic_test")
+        if allow_reference_grid:
+            permitted.add(REFERENCE_GRID)
+        if mode not in permitted:
+            raise ValueError("Provide a calibrated_native ray grid or opt in to a reference sensor grid.")
         if not payload.get("calibration_source"):
             raise ValueError("The ray grid needs its calibration source recorded")
         return cls.from_mapping(payload)
@@ -67,7 +74,8 @@ class NativeGrid:
         pitch = elevations[:, None]
         directions = np.stack(np.broadcast_arrays(
             np.cos(pitch) * np.cos(azimuth), np.cos(pitch) * np.sin(azimuth), np.sin(pitch)), axis=-1)
-        return cls(elevations, columns, offset, corrections, origin, lo, hi, error, directions)
+        return cls(elevations, columns, offset, corrections, origin, lo, hi, error, directions,
+                   cfg.get("geometry_mode", "calibrated_native"))
 
     def project(self, xyz):
         shifted = xyz.astype(np.float64) - self.origin
