@@ -21,6 +21,7 @@ from common import CLASSES, INTEGRATION, MODES, UPSTREAM, atomic, json_file, rea
 from detector import make_dataset
 from metrics import THRESHOLDS, evaluation
 from pcdet.models import build_network, load_data_to_gpu, model_fn_decorator
+from pcdet.utils.loss_utils import SigmoidFocalClassificationLoss
 from pcdet.utils.common_utils import mask_points_by_range
 from pcdet.utils.common_utils import set_random_seed
 from train_utils.optimization import build_optimizer, build_scheduler
@@ -73,19 +74,46 @@ def smoke_identity(args):
     env = startup()
     return {"data": sha256(args.data / "dataset.json"), "integration": INTEGRATION,
             "driver": sha256(Path(__file__)), "gpu": env["gpu"], "cuda": env["cuda"],
-            "torch": env["torch"], "amp": args.amp, "batch_size_override": args.batch_size}
+            "torch": env["torch"], "precision": training_precision(args),
+            "batch_size_override": args.batch_size}
 
 
 def latest_checkpoint(path, payload):
     atomic(path, lambda handle: torch.save(payload, handle))
 
 
-def backward_batch(forward, model, sample, optimizer, scaler, amp, grad_clip):
+def training_precision(args):
+    if args.bf16:
+        return "bf16"
+    return "fp16" if args.amp else "fp32"
+
+
+def focal_inputs_fp32(_module, inputs):
+    # The upstream backbone sums focal outputs over all occupied voxels before dividing.
+    # Keep both the per-voxel math and the reduction out of FP16.
+    return tuple(value.float() for value in inputs)
+
+
+def training_model(cfg, dataset, precision):
+    if precision == "bf16" and not torch.cuda.is_bf16_supported():
+        raise RuntimeError("The selected CUDA device does not support BF16")
+    model = build_network(cfg.MODEL, len(CLASSES), dataset).cuda()
+    for module in model.modules():
+        if isinstance(module, SigmoidFocalClassificationLoss):
+            module.register_forward_pre_hook(focal_inputs_fp32)
+    return model
+
+
+def backward_batch(forward, model, sample, optimizer, scaler, precision, grad_clip):
     optimizer.zero_grad()
-    with torch.cuda.amp.autocast(enabled=amp):
+    dtype = torch.bfloat16 if precision == "bf16" else torch.float16
+    with torch.cuda.amp.autocast(enabled=precision != "fp32", dtype=dtype):
         loss, components, _ = forward(model, sample)
     if not torch.isfinite(loss):
-        raise FloatingPointError(f"Nonfinite loss at sample {sample['frame_id']}")
+        bad = {name: value for name, value in components.items()
+               if isinstance(value, (float, np.floating)) and not np.isfinite(value)}
+        raise FloatingPointError(f"Nonfinite {precision} loss at sample {sample['frame_id']}. "
+                                 f"Nonfinite components: {bad}")
     scaler.scale(loss).backward()
     scaler.unscale_(optimizer)
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
@@ -95,24 +123,27 @@ def backward_batch(forward, model, sample, optimizer, scaler, amp, grad_clip):
 def train(args, mode, smoke=False):
     versions = startup()
     set_random_seed(args.seed)
-    cfg, training = load_experiment(args, mode, "val", True, limit=4 if smoke else None)
+    precision = training_precision(args)
+    smoke_frames = max(4, args.batch_size or 4)
+    cfg, training = load_experiment(args, mode, "val", True, limit=smoke_frames if smoke else None)
     _, validation = load_experiment(args, mode, "val", limit=3 if smoke else None)
     batch = args.batch_size or cfg.OPTIMIZATION.BATCH_SIZE_PER_GPU
     splits = read_json(args.data / "dataset.json")["splits"]
     schedule_epochs = args.epochs or cfg.OPTIMIZATION.NUM_EPOCHS
     epochs = 1 if smoke else schedule_epochs
     train_batches = loader(training, batch, args.workers, shuffle=True, seed=args.seed)
-    model = build_network(cfg.MODEL, len(CLASSES), training).cuda()
+    model = training_model(cfg, training, precision)
     optimizer = build_optimizer(model, cfg.OPTIMIZATION)
     # Keep the first update on the full OneCycle schedule when smoke uses only a few frames.
     schedule_batches = ceil(len(splits["train"]) / batch) if smoke else len(train_batches)
     scheduler, _ = build_scheduler(optimizer, schedule_batches, schedule_epochs, -1, cfg.OPTIMIZATION)
-    scaler = torch.cuda.amp.GradScaler(enabled=args.amp, init_scale=cfg.OPTIMIZATION.get("LOSS_SCALE_FP16", 2**16))
+    scaler = torch.cuda.amp.GradScaler(
+        enabled=precision == "fp16", init_scale=cfg.OPTIMIZATION.get("LOSS_SCALE_FP16", 2**16))
     forward = model_fn_decorator()
     root = args.output / ("smoke" if smoke else "outputs") / mode
     root.mkdir(parents=True, exist_ok=True)
     latest = root / "latest.pth"
-    run = dict(mode=mode, seed=args.seed, batch=batch, epochs=epochs, amp=args.amp,
+    run = dict(mode=mode, seed=args.seed, batch=batch, epochs=epochs, amp=args.amp, precision=precision,
                steps_per_epoch=len(train_batches), val_every=args.val_every,
                config_sha256=sha256(args.data / "configs" / f"{mode}_val.yaml"),
                data_sha256=sha256(args.data / "dataset.json"), upstream=UPSTREAM, integration=INTEGRATION)
@@ -120,15 +151,19 @@ def train(args, mode, smoke=False):
     if args.resume and latest.is_file() and not smoke:
         state = torch.load(latest, map_location="cpu", weights_only=True)
         previous = dict(state["identity"])
-        change_precision = getattr(args, "resume_fp32", False) and previous["amp"] and not args.amp
+        previous.setdefault("precision", "fp16" if previous["amp"] else "fp32")
+        previous_precision = previous["precision"]
+        change_precision = previous_precision != precision and (
+            (args.resume_fp32 and precision == "fp32") or (args.resume_bf16 and precision == "bf16"))
         if change_precision:
-            previous["amp"] = False
+            previous.update(precision=precision, amp=args.amp)
         if previous != run:
             raise ValueError("Resume must use the original configuration, data, and schedule")
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
         if change_precision:
-            print(f"{mode}: resuming in FP32 after AMP epoch {state['epoch']}", flush=True)
+            print(f"{mode}: switching from {previous_precision} to {precision} after epoch {state['epoch']}",
+                  flush=True)
         else:
             scaler.load_state_dict(state["scaler"])
         start, iteration, best = state["epoch"] + 1, state["global_step"], state["best"]
@@ -155,8 +190,8 @@ def train(args, mode, smoke=False):
                 optimizer.lr = float(optimizer.lr)
                 optimizer.mom = float(optimizer.mom)
                 loss, components, finite_gradients = backward_batch(
-                    forward, model, sample, optimizer, scaler, args.amp, cfg.OPTIMIZATION.GRAD_NORM_CLIP)
-                if not finite_gradients and (smoke or not args.amp):
+                    forward, model, sample, optimizer, scaler, precision, cfg.OPTIMIZATION.GRAD_NORM_CLIP)
+                if not finite_gradients and (smoke or precision != "fp16"):
                     raise RuntimeError(f"Nonfinite {mode} gradients at sample {sample['frame_id']}")
                 if smoke:
                     changed = next(param for param in model.parameters()
@@ -173,7 +208,7 @@ def train(args, mode, smoke=False):
                         writer.add_scalar("train/" + key, value, iteration)
                 writer.add_scalar("train/lr", optimizer.lr, iteration)
                 iteration += 1
-            row = {"epoch": epoch, "train_loss": float(np.mean(running)), "amp": args.amp}
+            row = {"epoch": epoch, "train_loss": float(np.mean(running)), "precision": precision}
             improved = False
             if smoke or epoch % args.val_every == 0 or epoch == epochs:
                 preds, resources = predict(model, validation, args.workers, 1)
@@ -300,18 +335,24 @@ if __name__ == "__main__":
     parser.add_argument("--val-every", type=int, default=1)
     parser.add_argument("--save-every", type=int, default=5)
     parser.add_argument("--seed", type=int, default=666)
-    parser.add_argument("--amp", action="store_true")
+    precision_options = parser.add_mutually_exclusive_group()
+    precision_options.add_argument("--amp", action="store_true", help="Use FP16 autocast")
+    precision_options.add_argument("--bf16", action="store_true", help="Use BF16 autocast")
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--resume-fp32", action="store_true",
-                        help="Resume a checkpoint in FP32 while keeping its training schedule")
+    resume_precision = parser.add_mutually_exclusive_group()
+    resume_precision.add_argument("--resume-fp32", action="store_true",
+                                  help="Resume a checkpoint in FP32 while keeping its training schedule")
+    resume_precision.add_argument("--resume-bf16", action="store_true",
+                                  help="Resume with BF16 autocast while keeping the training schedule")
     parser.add_argument("--raw-clean", action="store_true")
     args = parser.parse_args()
     settings = [args.epochs, args.batch_size, args.eval_batch_size, args.val_every, args.save_every]
     if args.workers < 0 or any(value is not None and value < 1 for value in settings):
         parser.error("Provide valid epochs, batch sizes, workers and checkpoint intervals")
-    if args.resume_fp32:
-        if args.phase != "train" or args.amp:
-            parser.error("--resume-fp32 requires train with AMP disabled")
+    if args.resume_fp32 or args.resume_bf16:
+        if args.phase != "train" or args.amp or (args.resume_fp32 and args.bf16):
+            parser.error("Use --resume-fp32 or --resume-bf16 with train and its matching precision")
+        args.bf16 = args.resume_bf16
         args.resume = True
     if args.phase == "smoke":
         smoke(args)

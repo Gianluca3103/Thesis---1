@@ -68,6 +68,8 @@ Run `bash "$LAUNCH/run.sh" benchmark --mode clean` with the GPU idle to compare 
 
 To recover from an AMP failure, run smoke with the same batch size and AMP disabled, then use `train --resume-fp32` with the original batch size, epoch count, and validation cadence. This preserves the saved weights, optimizer state, and OneCycle position. Subsequent epochs run in FP32.
 
+For batch sizes where FP32 uses too much memory, run smoke with `--bf16` at the intended batch size and use `train --resume-bf16` to try BF16 autocast on the same checkpoint and schedule. The benchmark accepts `--precision bf16` for throughput and memory checks. SVEFusion's focal losses use FP32 inputs in all training modes. Non-finite forward losses report the affected loss components and frame IDs.
+
 ## Evaluate and visualize
 
 ```bash

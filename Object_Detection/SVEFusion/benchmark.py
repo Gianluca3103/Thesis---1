@@ -10,9 +10,9 @@ import time
 import torch
 from tqdm import tqdm
 
-from common import CLASSES, MODES, json_file, sha256
-from experiment import backward_batch, load_experiment, loader, startup
-from pcdet.models import build_network, model_fn_decorator
+from common import MODES, json_file, sha256
+from experiment import backward_batch, load_experiment, loader, startup, training_model
+from pcdet.models import model_fn_decorator
 from pcdet.utils.common_utils import set_random_seed
 from train_utils.optimization import build_optimizer, build_scheduler
 
@@ -20,12 +20,13 @@ from train_utils.optimization import build_optimizer, build_scheduler
 def trial(args, batch, workers, precision):
     set_random_seed(args.seed)
     amp = precision == "amp"
+    compute_precision = "fp16" if amp else precision
     cfg, training = load_experiment(args, args.mode, "val", training=True)
     if args.warmup_frames + args.frames > len(training):
         raise ValueError("Benchmark frames exceed the available training split")
     batches = loader(training, batch, workers, shuffle=True, seed=args.seed)
     settings = cfg.OPTIMIZATION
-    model = build_network(cfg.MODEL, len(CLASSES), training).cuda().train()
+    model = training_model(cfg, training, compute_precision).train()
     optimizer = build_optimizer(model, settings)
     scheduler, _ = build_scheduler(optimizer, len(batches), settings.NUM_EPOCHS, -1, settings)
     scaler = torch.cuda.amp.GradScaler(enabled=amp, init_scale=settings.get("LOSS_SCALE_FP16", 2**16))
@@ -49,7 +50,7 @@ def trial(args, batch, workers, precision):
         optimizer.lr = float(optimizer.lr)
         optimizer.mom = float(optimizer.mom)
         loss, _, finite_gradients = backward_batch(
-            forward, model, sample, optimizer, scaler, amp, settings.GRAD_NORM_CLIP)
+            forward, model, sample, optimizer, scaler, compute_precision, settings.GRAD_NORM_CLIP)
         if not finite_gradients:
             if not amp:
                 raise FloatingPointError(f"Nonfinite gradients at sample {sample['frame_id']}")
@@ -114,7 +115,7 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=MODES, default="clean")
     parser.add_argument("--batch-sizes", type=int, nargs="+", default=[2, 4, 8])
     parser.add_argument("--workers", type=int, nargs="+", default=[4, 8])
-    parser.add_argument("--precision", choices=("amp", "fp32"), nargs="+", default=["amp", "fp32"])
+    parser.add_argument("--precision", choices=("amp", "bf16", "fp32"), nargs="+", default=["amp", "fp32"])
     parser.add_argument("--warmup-frames", type=int, default=32)
     parser.add_argument("--frames", type=int, default=128)
     parser.add_argument("--seed", type=int, default=666)
