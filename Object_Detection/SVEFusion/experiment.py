@@ -2,7 +2,9 @@
 
 import argparse
 import csv
+from itertools import islice
 import json
+from math import ceil
 from pathlib import Path
 import pickle
 import subprocess
@@ -84,11 +86,15 @@ def train(args, mode, smoke=False):
     cfg, training = load_experiment(args, mode, "val", True, limit=4 if smoke else None)
     _, validation = load_experiment(args, mode, "val", limit=3 if smoke else None)
     batch = args.batch_size or cfg.OPTIMIZATION.BATCH_SIZE_PER_GPU
-    epochs = 1 if smoke else (args.epochs or cfg.OPTIMIZATION.NUM_EPOCHS)
+    splits = read_json(args.data / "dataset.json")["splits"]
+    schedule_epochs = args.epochs or cfg.OPTIMIZATION.NUM_EPOCHS
+    epochs = 1 if smoke else schedule_epochs
     train_batches = loader(training, batch, args.workers, shuffle=True, seed=args.seed)
     model = build_network(cfg.MODEL, len(CLASSES), training).cuda()
     optimizer = build_optimizer(model, cfg.OPTIMIZATION)
-    scheduler, _ = build_scheduler(optimizer, len(train_batches), epochs, -1, cfg.OPTIMIZATION)
+    # Keep the first update on the full OneCycle schedule when smoke uses only a few frames.
+    schedule_batches = ceil(len(splits["train"]) / batch) if smoke else len(train_batches)
+    scheduler, _ = build_scheduler(optimizer, schedule_batches, schedule_epochs, -1, cfg.OPTIMIZATION)
     scaler = torch.cuda.amp.GradScaler(enabled=args.amp, init_scale=cfg.OPTIMIZATION.get("LOSS_SCALE_FP16", 2**16))
     forward = model_fn_decorator()
     root = args.output / ("smoke" if smoke else "outputs") / mode
@@ -115,16 +121,20 @@ def train(args, mode, smoke=False):
            lambda stream: stream.write(subprocess.check_output([sys.executable, "-m", "pip", "freeze"])))
     atomic(root / "config.yaml",
            lambda stream: stream.write((args.data / "configs" / f"{mode}_val.yaml").read_bytes()))
-    atomic(root / "splits.json", lambda stream: stream.write(
-        json.dumps(read_json(args.data / "dataset.json")["splits"], indent=2).encode()))
+    json_file(root / "splits.json", splits)
     with SummaryWriter(str(root / "tensorboard")) as writer:
         for epoch in range(start, epochs + 1):
             set_random_seed(args.seed + epoch)
             train_batches.generator.manual_seed(args.seed + epoch)
             model.train()
             running = []
-            for sample in tqdm(train_batches, desc=f"{mode} epoch {epoch}/{epochs}", unit="batch"):
+            batches = islice(train_batches, 1) if smoke else train_batches
+            total = 1 if smoke else len(train_batches)
+            for sample in tqdm(batches, total=total, desc=f"{mode} epoch {epoch}/{epochs}", unit="batch"):
                 scheduler.step(iteration, epoch - 1)
+                # The upstream scheduler produces NumPy scalars. Store plain floats in checkpoints.
+                optimizer.lr = float(optimizer.lr)
+                optimizer.mom = float(optimizer.mom)
                 optimizer.zero_grad()
                 with torch.cuda.amp.autocast(enabled=args.amp):
                     loss, components, _ = forward(model, sample)
@@ -150,8 +160,6 @@ def train(args, mode, smoke=False):
                         writer.add_scalar("train/" + key, value, iteration)
                 writer.add_scalar("train/lr", optimizer.lr, iteration)
                 iteration += 1
-                if smoke:
-                    break
             row = {"epoch": epoch, "train_loss": float(np.mean(running))}
             improved = False
             if smoke or epoch % args.val_every == 0 or epoch == epochs:
