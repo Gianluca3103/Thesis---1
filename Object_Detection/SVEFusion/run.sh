@@ -9,6 +9,17 @@ DEVICE="${GPU:-0}"
 export CUDA_VISIBLE_DEVICES="$DEVICE"
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}" OPENBLAS_NUM_THREADS=1
 
+run_detector() (
+  # OpenPCDet reads the checkout revision from its current working directory.
+  cd "$SVE"
+  export PYTHONPATH="$SVE:$SVE/tools" PYTHONNOUSERSITE=1
+  "$SVE_PY" -u "$@"
+)
+
+prepare_infos() {
+  run_detector "$HERE/detector.py" --sve "$SVE" --data "$ROOT/data" "$@"
+}
+
 phase="${1:-help}"
 if (( $# )); then shift; fi
 case "$phase" in
@@ -40,21 +51,23 @@ case "$phase" in
           --ground-additions "${GROUND_ADDITIONS:-$ROOT/reconstruction/ground}" \
           --radar-additions "${RADAR_ADDITIONS:-$ROOT/reconstruction/radar}"
       )
-      PYTHONPATH="$SVE:$SVE/tools" "$SVE_PY" -u "$HERE/detector.py" --sve "$SVE" --data "$ROOT/data" "$@"
+      prepare_infos "$@"
     fi
     ;;
   smoke|train|matrix)
     if [[ "$phase" == smoke ]]; then
-      "$SVE_PY" "$THESIS/scripts/check_svefusion_detector_env.py" --sve-root "$SVE"
+      run_detector "$THESIS/scripts/check_svefusion_detector_env.py" --sve-root "$SVE"
     fi
-    PYTHONPATH="$SVE:$SVE/tools" "$SVE_PY" -u "$HERE/experiment.py" "$phase" \
-      --data "$ROOT/data" --output "$ROOT" "$@"
+    run_detector "$HERE/experiment.py" "$phase" --data "$ROOT/data" --output "$ROOT" "$@"
     ;;
   report|visualize)
-    PYTHONPATH="$SVE:$SVE/tools" "$SVE_PY" -u "$HERE/$phase.py" --data "$ROOT/data" --output "$ROOT" "$@"
+    run_detector "$HERE/$phase.py" --data "$ROOT/data" --output "$ROOT" "$@"
+    ;;
+  infos)
+    prepare_infos "$@"
     ;;
   verify)
     "$SVE_PY" -u "$HERE/verify.py" --data "$ROOT/data" "$@"
     ;;
-  *) echo "Usage: bash $0 {export|prepare|verify|smoke|train|matrix|report|visualize}" >&2; exit 2 ;;
+  *) echo "Usage: bash $0 {export|prepare|infos|verify|smoke|train|matrix|report|visualize}" >&2; exit 2 ;;
 esac

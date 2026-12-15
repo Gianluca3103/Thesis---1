@@ -34,8 +34,14 @@ def baseline(sve):
         return subprocess.check_output(["git", "-C", str(sve), *args], text=True).strip()
     if git("rev-parse", "HEAD") != INTEGRATION or git("merge-base", "HEAD", UPSTREAM) != UPSTREAM:
         raise ValueError(f"SVEFusion sources must match the pinned integration {INTEGRATION}")
-    if git("status", "--porcelain", "--untracked-files=no", "--", "pcdet", "tools"):
-        raise ValueError("SVEFusion tracked source files are modified")
+    changes = git("status", "--porcelain", "--untracked-files=no", "--",
+                  "pcdet", "tools", ":(exclude)pcdet/version.py")
+    if changes:
+        raise ValueError(f"SVEFusion tracked source files are modified:\n{changes}")
+    version = (sve / "pcdet/version.py").read_text().strip()
+    # Upstream setup.py writes this tracked file while building the CUDA extensions.
+    if version not in (git("show", "HEAD:pcdet/version.py"), f'__version__ = "0.6.0+{INTEGRATION[:7]}"'):
+        raise ValueError("SVEFusion pcdet/version.py does not match the pinned build")
     return yaml.safe_load((sve / "tools/cfgs/VoD_models/SVEFusion.yaml").read_text())
 
 

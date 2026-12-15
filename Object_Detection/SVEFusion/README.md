@@ -47,6 +47,8 @@ The reconstruction export uses `$BASE/stage2-clean/env.sh`, the existing Stage I
 
 The smoke performs a forward, loss, backward, finite-gradient check, optimizer update, and validation pass for each input mode. It checks calibrated radar and boxes on matched validation samples. The training launcher requires a passing smoke for the chosen dataset, GPU, precision, and batch setting. The example uses batch 2 and AMP for GPU memory. Omitting both flags uses the official batch of 4 and full precision for all modes. Training uses the official 80-epoch Adam OneCycle schedule, learning rate 0.0025, weight decay 0.05, detection range, internal voxels of 0.16 × 0.16 × 0.125 m, detection head, and losses. Flip, rotation, and scale remain joint across both sensors and the boxes. Ground-truth database sampling is disabled.
 
+If preparation already wrote `data/dataset.json` and stopped while generating detector metadata, run `bash "$LAUNCH/run.sh" infos` to generate the VoD metadata and configs from the existing scans.
+
 Use the same settings on resume. The latest checkpoint records the completed epoch, optimizer and AMP state, and the global step used to reconstruct the OneCycle schedule.
 
 ```bash
