@@ -25,7 +25,9 @@ fi
   echo "Use a dedicated SVEFusion checkout at $INTEGRATION." >&2; exit 1;
 }
 git -C "$SVE" merge-base --is-ancestor "$UPSTREAM" HEAD
-if ! git -C "$SVE" diff --quiet "$INTEGRATION" -- pcdet tools ':(exclude)pcdet/version.py'; then
+if ! git -C "$SVE" diff --quiet "$INTEGRATION" -- pcdet tools ':(exclude)pcdet/version.py' \
+    ':(exclude,glob)**/__pycache__/*.pyc' \
+    ':(exclude)pcdet/ops/iou3d_nms/iou3d_nms_cuda.cpython-38-x86_64-linux-gnu.so'; then
   echo 'The pinned SVEFusion sources have local changes. Use a clean checkout.' >&2; exit 1
 fi
 version=$(cat "$SVE/pcdet/version.py")

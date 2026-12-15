@@ -35,7 +35,9 @@ def baseline(sve):
     if git("rev-parse", "HEAD") != INTEGRATION or git("merge-base", "HEAD", UPSTREAM) != UPSTREAM:
         raise ValueError(f"SVEFusion sources must match the pinned integration {INTEGRATION}")
     changes = git("status", "--porcelain", "--untracked-files=no", "--",
-                  "pcdet", "tools", ":(exclude)pcdet/version.py")
+                  "pcdet", "tools", ":(exclude)pcdet/version.py",
+                  ":(exclude,glob)**/__pycache__/*.pyc",
+                  ":(exclude)pcdet/ops/iou3d_nms/iou3d_nms_cuda.cpython-38-x86_64-linux-gnu.so")
     if changes:
         raise ValueError(f"SVEFusion tracked source files are modified:\n{changes}")
     version = (sve / "pcdet/version.py").read_text().strip()

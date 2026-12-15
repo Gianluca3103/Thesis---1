@@ -13,6 +13,10 @@ run_detector() (
   # OpenPCDet reads the checkout revision from its current working directory.
   cd "$SVE"
   export PYTHONPATH="$SVE:$SVE/tools" PYTHONNOUSERSITE=1
+  export PYTHONPYCACHEPREFIX="$ROOT/__pycache__"
+  local vod_warnings='ignore::DeprecationWarning:pcdet.datasets.vod_evaluation.rotate_iou_cpu'
+  vod_warnings+=',ignore::DeprecationWarning:pcdet.datasets.vod_evaluation.kitti_official_evaluate'
+  export PYTHONWARNINGS="${PYTHONWARNINGS:-$vod_warnings}"
   "$SVE_PY" -u "$@"
 )
 
