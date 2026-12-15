@@ -70,6 +70,8 @@ To recover from an AMP failure, run smoke with the same batch size and AMP disab
 
 For batch sizes where FP32 uses too much memory, run smoke with `--bf16` at the intended batch size and use `train --resume-bf16` to try BF16 autocast on the same checkpoint and schedule. The benchmark accepts `--precision bf16` for throughput and memory checks. SVEFusion's focal losses use FP32 inputs in all training modes. Non-finite forward losses report the affected loss components and frame IDs.
 
+To keep a larger effective batch after switching to FP32, add `--micro-batch-size 4` to both smoke and `train --resume-fp32`. The loader keeps the original batch size, frame order, and optimizer steps per epoch. Each microbatch runs its own forward and backward pass, and gradients are weighted by frame count before clipping and stepping once. BatchNorm statistics and auxiliary voxel-loss normalization are computed per microbatch. The epoch history records the precision and microbatch size.
+
 ## Evaluate and visualize
 
 ```bash

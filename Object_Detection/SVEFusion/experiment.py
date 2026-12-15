@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from functools import partial
 from itertools import islice
 import json
 from math import ceil
@@ -27,9 +28,16 @@ from pcdet.utils.common_utils import set_random_seed
 from train_utils.optimization import build_optimizer, build_scheduler
 
 
-def loader(dataset, batch, workers, *, shuffle=False, seed=666):
+def collate_microbatches(frames, *, collate, size):
+    return [collate(frames[start:start + size]) for start in range(0, len(frames), size)]
+
+
+def loader(dataset, batch, workers, *, shuffle=False, seed=666, micro_batch=None):
+    collate = dataset.collate_batch
+    if micro_batch is not None and micro_batch < batch:
+        collate = partial(collate_microbatches, collate=collate, size=micro_batch)
     return DataLoader(dataset, batch_size=batch, num_workers=workers, pin_memory=True,
-                      shuffle=shuffle, collate_fn=dataset.collate_batch,
+                      shuffle=shuffle, collate_fn=collate,
                       generator=torch.Generator().manual_seed(seed))
 
 
@@ -75,7 +83,7 @@ def smoke_identity(args):
     return {"data": sha256(args.data / "dataset.json"), "integration": INTEGRATION,
             "driver": sha256(Path(__file__)), "gpu": env["gpu"], "cuda": env["cuda"],
             "torch": env["torch"], "precision": training_precision(args),
-            "batch_size_override": args.batch_size}
+            "batch_size_override": args.batch_size, "micro_batch_size_override": args.micro_batch_size}
 
 
 def latest_checkpoint(path, payload):
@@ -104,8 +112,7 @@ def training_model(cfg, dataset, precision):
     return model
 
 
-def backward_batch(forward, model, sample, optimizer, scaler, precision, grad_clip):
-    optimizer.zero_grad()
+def batch_loss(forward, model, sample, precision):
     dtype = torch.bfloat16 if precision == "bf16" else torch.float16
     with torch.cuda.amp.autocast(enabled=precision != "fp32", dtype=dtype):
         loss, components, _ = forward(model, sample)
@@ -114,10 +121,38 @@ def backward_batch(forward, model, sample, optimizer, scaler, precision, grad_cl
                if isinstance(value, (float, np.floating)) and not np.isfinite(value)}
         raise FloatingPointError(f"Nonfinite {precision} loss at sample {sample['frame_id']}. "
                                  f"Nonfinite components: {bad}")
-    scaler.scale(loss).backward()
+    return loss, components
+
+
+def backward_batch(forward, model, sample, optimizer, scaler, precision, grad_clip):
+    optimizer.zero_grad()
+    if isinstance(sample, list) and len(sample) > 1:
+        frame_count = sum(part["batch_size"] for part in sample)
+        total_loss, components = 0.0, {}
+        for index, part in enumerate(sample):
+            if index:
+                # The upstream forward increments this buffer. Count each effective batch once.
+                model.global_step.sub_(1)
+            # OpenPCDet populates the batch dict with GPU tensors during forward.
+            loss, terms = batch_loss(forward, model, part.copy(), precision)
+            weight = part["batch_size"] / frame_count
+            scaler.scale(loss * weight).backward()
+            total_loss = total_loss + loss.detach() * weight
+            for name, value in terms.items():
+                if isinstance(value, torch.Tensor) and value.numel() == 1:
+                    value = value.detach()
+                elif not np.isscalar(value):
+                    continue
+                components[name] = components.get(name, 0.0) + value * weight
+            del loss, terms
+    else:
+        part = sample[0] if isinstance(sample, list) else sample
+        loss, components = batch_loss(forward, model, part, precision)
+        scaler.scale(loss).backward()
+        total_loss = loss.detach()
     scaler.unscale_(optimizer)
     norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-    return loss, components, bool(torch.isfinite(norm))
+    return total_loss, components, bool(torch.isfinite(norm))
 
 
 def train(args, mode, smoke=False):
@@ -128,10 +163,13 @@ def train(args, mode, smoke=False):
     cfg, training = load_experiment(args, mode, "val", True, limit=smoke_frames if smoke else None)
     _, validation = load_experiment(args, mode, "val", limit=3 if smoke else None)
     batch = args.batch_size or cfg.OPTIMIZATION.BATCH_SIZE_PER_GPU
+    micro_batch = args.micro_batch_size or batch
+    if micro_batch > batch:
+        raise ValueError("Microbatch size must be at most the batch size")
     splits = read_json(args.data / "dataset.json")["splits"]
     schedule_epochs = args.epochs or cfg.OPTIMIZATION.NUM_EPOCHS
     epochs = 1 if smoke else schedule_epochs
-    train_batches = loader(training, batch, args.workers, shuffle=True, seed=args.seed)
+    train_batches = loader(training, batch, args.workers, shuffle=True, seed=args.seed, micro_batch=micro_batch)
     model = training_model(cfg, training, precision)
     optimizer = build_optimizer(model, cfg.OPTIMIZATION)
     # Keep the first update on the full OneCycle schedule when smoke uses only a few frames.
@@ -143,7 +181,8 @@ def train(args, mode, smoke=False):
     root = args.output / ("smoke" if smoke else "outputs") / mode
     root.mkdir(parents=True, exist_ok=True)
     latest = root / "latest.pth"
-    run = dict(mode=mode, seed=args.seed, batch=batch, epochs=epochs, amp=args.amp, precision=precision,
+    run = dict(mode=mode, seed=args.seed, batch=batch, micro_batch_size=micro_batch,
+               epochs=epochs, amp=args.amp, precision=precision,
                steps_per_epoch=len(train_batches), val_every=args.val_every,
                config_sha256=sha256(args.data / "configs" / f"{mode}_val.yaml"),
                data_sha256=sha256(args.data / "dataset.json"), upstream=UPSTREAM, integration=INTEGRATION)
@@ -152,11 +191,15 @@ def train(args, mode, smoke=False):
         state = torch.load(latest, map_location="cpu", weights_only=True)
         previous = dict(state["identity"])
         previous.setdefault("precision", "fp16" if previous["amp"] else "fp32")
+        previous.setdefault("micro_batch_size", previous["batch"])
         previous_precision = previous["precision"]
+        previous_micro_batch = previous["micro_batch_size"]
         change_precision = previous_precision != precision and (
             (args.resume_fp32 and precision == "fp32") or (args.resume_bf16 and precision == "bf16"))
         if change_precision:
             previous.update(precision=precision, amp=args.amp)
+        if args.resume_fp32:
+            previous["micro_batch_size"] = micro_batch
         if previous != run:
             raise ValueError("Resume must use the original configuration, data, and schedule")
         model.load_state_dict(state["model"])
@@ -166,6 +209,9 @@ def train(args, mode, smoke=False):
                   flush=True)
         else:
             scaler.load_state_dict(state["scaler"])
+        if previous_micro_batch != micro_batch:
+            print(f"{mode}: accumulating microbatches of {micro_batch} for each batch of {batch}",
+                  flush=True)
         start, iteration, best = state["epoch"] + 1, state["global_step"], state["best"]
     elif latest.exists() and not smoke:
         raise FileExistsError(f"Existing checkpoints under {root}. Use --resume.")
@@ -192,7 +238,9 @@ def train(args, mode, smoke=False):
                 loss, components, finite_gradients = backward_batch(
                     forward, model, sample, optimizer, scaler, precision, cfg.OPTIMIZATION.GRAD_NORM_CLIP)
                 if not finite_gradients and (smoke or precision != "fp16"):
-                    raise RuntimeError(f"Nonfinite {mode} gradients at sample {sample['frame_id']}")
+                    parts = sample if isinstance(sample, list) else [sample]
+                    frames = [frame for part in parts for frame in part["frame_id"]]
+                    raise RuntimeError(f"Nonfinite {mode} gradients at frames {frames}")
                 if smoke:
                     changed = next(param for param in model.parameters()
                                    if param.grad is not None and bool(param.grad.abs().max() > 0))
@@ -208,7 +256,8 @@ def train(args, mode, smoke=False):
                         writer.add_scalar("train/" + key, value, iteration)
                 writer.add_scalar("train/lr", optimizer.lr, iteration)
                 iteration += 1
-            row = {"epoch": epoch, "train_loss": float(np.mean(running)), "precision": precision}
+            row = {"epoch": epoch, "train_loss": float(np.mean(running)), "precision": precision,
+                   "micro_batch_size": micro_batch}
             improved = False
             if smoke or epoch % args.val_every == 0 or epoch == epochs:
                 preds, resources = predict(model, validation, args.workers, 1)
@@ -329,6 +378,8 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=MODES)
     parser.add_argument("--split", choices=("val", "test"), default="val")
     parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--micro-batch-size", type=int,
+                        help="Split one optimizer batch into smaller forward/backward batches")
     parser.add_argument("--eval-batch-size", type=int, default=1)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--epochs", type=int)
@@ -346,7 +397,8 @@ if __name__ == "__main__":
                                   help="Resume with BF16 autocast while keeping the training schedule")
     parser.add_argument("--raw-clean", action="store_true")
     args = parser.parse_args()
-    settings = [args.epochs, args.batch_size, args.eval_batch_size, args.val_every, args.save_every]
+    settings = [args.epochs, args.batch_size, args.micro_batch_size,
+                args.eval_batch_size, args.val_every, args.save_every]
     if args.workers < 0 or any(value is not None and value < 1 for value in settings):
         parser.error("Provide valid epochs, batch sizes, workers and checkpoint intervals")
     if args.resume_fp32 or args.resume_bf16:
