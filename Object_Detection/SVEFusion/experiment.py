@@ -175,14 +175,15 @@ def train(args, mode, smoke=False):
                         writer.add_scalar(f"val/{name}_3d_ap", ap, epoch)
                 improved = score > best
                 best = max(best, score)
-            state = {"identity": run, "epoch": epoch, "global_step": iteration, "best": best,
-                     "model": model.state_dict(), "optimizer": optimizer.state_dict(),
-                     "scaler": scaler.state_dict()}
-            if improved:
-                latest_checkpoint(root / "best_map.pth", state)
-            if epoch % args.save_every == 0 or epoch == epochs:
-                latest_checkpoint(root / f"epoch_{epoch:03d}.pth", state)
-            latest_checkpoint(latest, state)
+            if not smoke:
+                state = {"identity": run, "epoch": epoch, "global_step": iteration, "best": best,
+                         "model": model.state_dict(), "optimizer": optimizer.state_dict(),
+                         "scaler": scaler.state_dict()}
+                if improved:
+                    latest_checkpoint(root / "best_map.pth", state)
+                if epoch % args.save_every == 0 or epoch == epochs:
+                    latest_checkpoint(root / f"epoch_{epoch:03d}.pth", state)
+                latest_checkpoint(latest, state)
             with (root / "history.jsonl").open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(row) + "\n")
             print(mode, json.dumps(row), flush=True)
@@ -221,7 +222,9 @@ def smoke(args):
                     if not np.array_equal(references[i][key], sample[key]):
                         raise ValueError(f"Violated shared radar/calibration/box inputs in {mode}: {key}")
         train(args, mode, smoke=True)
-    json_file(args.output / "smoke" / "passed.json", smoke_identity(args))
+    marker = args.output / "smoke" / "passed.json"
+    json_file(marker, smoke_identity(args))
+    print(f"All three SVEFusion smoke tests passed. Saved {marker}", flush=True)
 
 
 def matrix(args):

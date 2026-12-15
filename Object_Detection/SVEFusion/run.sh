@@ -3,6 +3,7 @@ set -euo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 THESIS="$(cd "$HERE/../.." && pwd)"
 ROOT="${DETECTOR_ROOT:-$HERE}"
+RESULTS="${DETECTOR_OUTPUT:-$ROOT}"
 SVE="${SVE_ROOT:-$ROOT/upstream}"
 SVE_PY="${SVE_PY:-${SVE_ENV:-$ROOT/env}/bin/python}"
 DEVICE="${GPU:-0}"
@@ -62,10 +63,10 @@ case "$phase" in
     if [[ "$phase" == smoke ]]; then
       run_detector "$THESIS/scripts/check_svefusion_detector_env.py" --sve-root "$SVE"
     fi
-    run_detector "$HERE/experiment.py" "$phase" --data "$ROOT/data" --output "$ROOT" "$@"
+    run_detector "$HERE/experiment.py" "$phase" --data "$ROOT/data" --output "$RESULTS" "$@"
     ;;
   report|visualize)
-    run_detector "$HERE/$phase.py" --data "$ROOT/data" --output "$ROOT" "$@"
+    run_detector "$HERE/$phase.py" --data "$ROOT/data" --output "$RESULTS" "$@"
     ;;
   infos)
     prepare_infos "$@"

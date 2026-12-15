@@ -49,6 +49,8 @@ The smoke performs a forward, loss, backward, finite-gradient check, optimizer u
 
 If preparation already wrote `data/dataset.json` and stopped while generating detector metadata, run `bash "$LAUNCH/run.sh" infos` to generate the VoD metadata and configs from the existing scans.
 
+The smoke test writes metrics and a small `smoke/passed.json` marker. Model checkpoints are saved during full training. To place results on another filesystem, set `DETECTOR_OUTPUT` to an absolute path and use the same value for smoke, train, matrix, report, and visualize. The dataset and environment live under `DETECTOR_ROOT`.
+
 Use the same settings on resume. The latest checkpoint records the completed epoch, optimizer and AMP state, and the global step used to reconstruct the OneCycle schedule.
 
 ```bash
