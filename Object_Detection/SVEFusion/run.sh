@@ -65,7 +65,7 @@ case "$phase" in
     fi
     run_detector "$HERE/experiment.py" "$phase" --data "$ROOT/data" --output "$RESULTS" "$@"
     ;;
-  report|visualize)
+  benchmark|report|visualize)
     run_detector "$HERE/$phase.py" --data "$ROOT/data" --output "$RESULTS" "$@"
     ;;
   infos)
@@ -74,5 +74,5 @@ case "$phase" in
   verify)
     "$SVE_PY" -u "$HERE/verify.py" --data "$ROOT/data" "$@"
     ;;
-  *) echo "Usage: bash $0 {export|prepare|infos|verify|smoke|train|matrix|report|visualize}" >&2; exit 2 ;;
+  *) echo "Usage: bash $0 {export|prepare|infos|verify|smoke|train|benchmark|matrix|report|visualize}" >&2; exit 2 ;;
 esac

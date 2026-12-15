@@ -64,6 +64,10 @@ bash "$LAUNCH/run.sh" train --mode reconstructed --batch-size 2 --amp
 
 Each `outputs/<mode>/` contains `best_map.pth` selected by entire-area validation 3D mAP, `latest.pth`, periodic checkpoints, TensorBoard logs, history, config, frame IDs, seed, and dependency versions. The common flags include `--workers`, `--batch-size`, `--epochs`, `--val-every`, `--save-every`, and `--seed`. Use a separate output root for each seed when repeating the experiment.
 
+Run `bash "$LAUNCH/run.sh" benchmark --mode clean` with the GPU idle to compare batches 2, 4, and 8, four or eight data workers, and AMP or FP32. Every trial starts from the same seed, warms up on 32 frames, and measures 128 frames including loading, forward, backward, and optimizer steps. The report lists frames per second, data wait, memory, AMP skips, and failed trials. Benchmark runs write a JSON report under `benchmarks/`.
+
+To recover from an AMP failure, run smoke with the same batch size and AMP disabled, then use `train --resume-fp32` with the original batch size, epoch count, and validation cadence. This preserves the saved weights, optimizer state, and OneCycle position. Subsequent epochs run in FP32.
+
 ## Evaluate and visualize
 
 ```bash

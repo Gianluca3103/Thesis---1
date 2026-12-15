@@ -80,6 +80,18 @@ def latest_checkpoint(path, payload):
     atomic(path, lambda handle: torch.save(payload, handle))
 
 
+def backward_batch(forward, model, sample, optimizer, scaler, amp, grad_clip):
+    optimizer.zero_grad()
+    with torch.cuda.amp.autocast(enabled=amp):
+        loss, components, _ = forward(model, sample)
+    if not torch.isfinite(loss):
+        raise FloatingPointError(f"Nonfinite loss at sample {sample['frame_id']}")
+    scaler.scale(loss).backward()
+    scaler.unscale_(optimizer)
+    norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+    return loss, components, bool(torch.isfinite(norm))
+
+
 def train(args, mode, smoke=False):
     versions = startup()
     set_random_seed(args.seed)
@@ -107,11 +119,18 @@ def train(args, mode, smoke=False):
     start, iteration, best = 1, 0, -1.0
     if args.resume and latest.is_file() and not smoke:
         state = torch.load(latest, map_location="cpu", weights_only=True)
-        if state["identity"] != run:
+        previous = dict(state["identity"])
+        change_precision = getattr(args, "resume_fp32", False) and previous["amp"] and not args.amp
+        if change_precision:
+            previous["amp"] = False
+        if previous != run:
             raise ValueError("Resume must use the original configuration, data, and schedule")
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
-        scaler.load_state_dict(state["scaler"])
+        if change_precision:
+            print(f"{mode}: resuming in FP32 after AMP epoch {state['epoch']}", flush=True)
+        else:
+            scaler.load_state_dict(state["scaler"])
         start, iteration, best = state["epoch"] + 1, state["global_step"], state["best"]
     elif latest.exists() and not smoke:
         raise FileExistsError(f"Existing checkpoints under {root}. Use --resume.")
@@ -135,15 +154,9 @@ def train(args, mode, smoke=False):
                 # The upstream scheduler produces NumPy scalars. Store plain floats in checkpoints.
                 optimizer.lr = float(optimizer.lr)
                 optimizer.mom = float(optimizer.mom)
-                optimizer.zero_grad()
-                with torch.cuda.amp.autocast(enabled=args.amp):
-                    loss, components, _ = forward(model, sample)
-                if not torch.isfinite(loss):
-                    raise RuntimeError(f"Nonfinite {mode} loss at sample {sample['frame_id']}")
-                scaler.scale(loss).backward()
-                scaler.unscale_(optimizer)
-                norm = torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.OPTIMIZATION.GRAD_NORM_CLIP)
-                if not bool(torch.isfinite(norm)) and (smoke or not args.amp):
+                loss, components, finite_gradients = backward_batch(
+                    forward, model, sample, optimizer, scaler, args.amp, cfg.OPTIMIZATION.GRAD_NORM_CLIP)
+                if not finite_gradients and (smoke or not args.amp):
                     raise RuntimeError(f"Nonfinite {mode} gradients at sample {sample['frame_id']}")
                 if smoke:
                     changed = next(param for param in model.parameters()
@@ -160,7 +173,7 @@ def train(args, mode, smoke=False):
                         writer.add_scalar("train/" + key, value, iteration)
                 writer.add_scalar("train/lr", optimizer.lr, iteration)
                 iteration += 1
-            row = {"epoch": epoch, "train_loss": float(np.mean(running))}
+            row = {"epoch": epoch, "train_loss": float(np.mean(running)), "amp": args.amp}
             improved = False
             if smoke or epoch % args.val_every == 0 or epoch == epochs:
                 preds, resources = predict(model, validation, args.workers, 1)
@@ -289,11 +302,17 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=666)
     parser.add_argument("--amp", action="store_true")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--resume-fp32", action="store_true",
+                        help="Resume a checkpoint in FP32 while keeping its training schedule")
     parser.add_argument("--raw-clean", action="store_true")
     args = parser.parse_args()
     settings = [args.epochs, args.batch_size, args.eval_batch_size, args.val_every, args.save_every]
     if args.workers < 0 or any(value is not None and value < 1 for value in settings):
         parser.error("Provide valid epochs, batch sizes, workers and checkpoint intervals")
+    if args.resume_fp32:
+        if args.phase != "train" or args.amp:
+            parser.error("--resume-fp32 requires train with AMP disabled")
+        args.resume = True
     if args.phase == "smoke":
         smoke(args)
     elif args.phase == "train":
