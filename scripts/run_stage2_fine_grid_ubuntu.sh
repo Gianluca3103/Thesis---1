@@ -55,6 +55,11 @@
       ;;
     *) printf 'RADAR_ONLY_FEATURES must be 0 or 1\n' >&2; exit 2 ;;
   esac
+  INITIAL_WIDTH="${SPCONV_INITIAL_WIDTH:-}"
+  if [[ -n "$INITIAL_WIDTH" && "${SPCONV_WIDE:-0}" != 1 ]]; then
+    printf 'SPCONV_INITIAL_WIDTH requires SPCONV_WIDE=1\n' >&2
+    exit 2
+  fi
   case "${SPCONV_WIDE:-0}" in
     0) ;;
     1)
@@ -62,8 +67,16 @@
         printf 'SPCONV_WIDE=1 requires SPCONV_LEVELS=3\n' >&2
         exit 2
       fi
-      DENOISER_NAME="${DENOISER_NAME}_width128_256_512"
+      INITIAL_WIDTH="${INITIAL_WIDTH:-128}"
+      case "$INITIAL_WIDTH" in
+        128|192) ;;
+        *) printf 'SPCONV_INITIAL_WIDTH must be 128 or 192\n' >&2; exit 2 ;;
+      esac
+      DENOISER_NAME="${DENOISER_NAME}_width${INITIAL_WIDTH}_256_512"
       spconv_options+=(--spconv-wide)
+      if [[ "$INITIAL_WIDTH" != 128 ]]; then
+        spconv_options+=(--spconv-initial-width "$INITIAL_WIDTH")
+      fi
       ;;
     *) printf 'SPCONV_WIDE must be 0 or 1\n' >&2; exit 2 ;;
   esac

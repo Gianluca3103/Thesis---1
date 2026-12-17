@@ -1006,6 +1006,8 @@ def main() -> None:
                                help="Project faulty-LiDAR vectors from 256 to 64 before fine-grid fusion")
     parser.add_argument("--spconv-wide", action="store_true",
                         help="Use 128/256/512 channels in the three-level fine-grid U-Net")
+    parser.add_argument("--spconv-initial-width", type=int, choices=(128, 192),
+                        help="Override the first width of the wide fine-grid U-Net")
     parser.add_argument("--backbone-width", type=int)
     parser.add_argument("--radar-encoder", choices=("voxel", "pointnet2"),
                         default="pointnet2")
@@ -1121,6 +1123,8 @@ def main() -> None:
     fine_grid = args.architecture == FINE_GRID_SPCONV
     if args.spconv_wide and (not fine_grid or args.spconv_levels != 3):
         parser.error("--spconv-wide requires three-level fine-grid SpConv")
+    if args.spconv_initial_width is not None and not args.spconv_wide:
+        parser.error("--spconv-initial-width requires --spconv-wide")
     if (args.radar_only_features or args.lidar_feature_adapter) and not fine_grid:
         parser.error("Sensor fusion ablations require fine-grid SpConv")
     if args.spconv_one_downsample and (not fine_grid or args.spconv_levels != 3):
@@ -1164,6 +1168,7 @@ def main() -> None:
                            radar_only=args.radar_only_features,
                            lidar_adapter=args.lidar_feature_adapter,
                            spconv_wide=args.spconv_wide,
+                           spconv_initial_width=args.spconv_initial_width,
                            point_offsets=args.point_offset_weight > 0).to(device)
     conditioner = None
     if args.faulty_lidar_encoder != "minkowski":
@@ -1224,6 +1229,8 @@ def main() -> None:
         identity["lidar_feature_adapter"] = True
     if args.spconv_wide:
         identity["spconv_wide"] = True
+    if args.spconv_initial_width == 192:
+        identity["spconv_initial_width"] = 192
     if fine_grid:
         identity["latent_sites"] = "radar-gate fine voxels, independent of clean/faulty LiDAR"
         identity["latent_channels"] = FINE_CHANNELS

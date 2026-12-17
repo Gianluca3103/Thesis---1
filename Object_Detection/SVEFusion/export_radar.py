@@ -59,6 +59,7 @@ def main():
                            radar_only=identity.get("radar_only_features", False),
                            lidar_adapter=identity.get("lidar_feature_adapter", False),
                            spconv_wide=identity.get("spconv_wide", False),
+                           spconv_initial_width=identity.get("spconv_initial_width"),
                            point_offsets=training.get("point_offset_weight", 0) > 0).to(device)
     model.load_state_dict(saved["model"])
     model.eval().requires_grad_(False)

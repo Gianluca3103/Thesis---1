@@ -509,11 +509,13 @@ def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
                    width: int | None = None, spconv_levels: int = 4,
                    point_offsets: bool = False, spconv_one_downsample: bool = False,
                    radar_only: bool = False, spconv_wide: bool = False,
-                   lidar_adapter: bool = False) -> nn.Module:
+                   lidar_adapter: bool = False, spconv_initial_width: int | None = None) -> nn.Module:
     if lidar_adapter and (architecture != FINE_GRID_SPCONV or radar_only):
         raise ValueError("The LiDAR adapter requires fine-grid SpConv with faulty-LiDAR features")
     if spconv_wide and (architecture != FINE_GRID_SPCONV or spconv_levels != 3):
         raise ValueError("128/256/512 channels require three-level fine-grid SpConv")
+    if spconv_initial_width is not None and (not spconv_wide or spconv_initial_width not in (128, 192)):
+        raise ValueError("An initial width of 128 or 192 requires wide fine-grid SpConv")
     if radar_only and architecture != FINE_GRID_SPCONV:
         raise ValueError("Radar-only feature fusion requires fine-grid SpConv")
     if spconv_one_downsample and (architecture != FINE_GRID_SPCONV or spconv_levels != 3):
@@ -534,10 +536,13 @@ def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
         if width is not None:
             raise ValueError("Shared-grid SpConv uses a fixed channel progression")
         if architecture == FINE_GRID_SPCONV:
+            widths = WIDE_SPCONV_WIDTHS if spconv_wide else None
+            if spconv_initial_width is not None:
+                widths = (spconv_initial_width, *WIDE_SPCONV_WIDTHS[1:])
             model = SharedGridSpConvUNet(latent_channels=FINE_CHANNELS, latent_stride=1,
                                        levels=spconv_levels, one_downsample=spconv_one_downsample,
                                        radar_only=radar_only, lidar_adapter=lidar_adapter,
-                                       widths=WIDE_SPCONV_WIDTHS if spconv_wide else None)
+                                       widths=widths)
             if point_offsets:
                 model.point_offset_head = RadarPointOffsetHead(FINE_CHANNELS)
             return model
