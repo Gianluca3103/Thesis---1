@@ -101,9 +101,10 @@ TUNED_CHECKPOINTS = {
 }
 
 
-def _restore_tuned_checkpoints(output: Path, identity: dict) -> dict:
+def _restore_tuned_checkpoints(output: Path, identity: dict, objectives=TUNED_CHECKPOINTS) -> dict:
     best = {}
-    for objective, name in TUNED_CHECKPOINTS.items():
+    for objective in objectives:
+        name = TUNED_CHECKPOINTS[objective]
         path = output / name
         if not path.is_file():
             continue
@@ -116,8 +117,8 @@ def _restore_tuned_checkpoints(output: Path, identity: dict) -> dict:
 
 
 def _consider_tuned_checkpoints(output: Path, best: dict, payload: dict, tuned: dict) -> None:
-    for objective, name in TUNED_CHECKPOINTS.items():
-        report = tuned[objective]
+    for objective, report in tuned.items():
+        name = TUNED_CHECKPOINTS[objective]
         if objective == "full_scene":
             score = report["full_scene"]["completed"]["iou"]
             gain = report["full_scene"]["improvement"]["iou"]
@@ -135,10 +136,10 @@ def _consider_tuned_checkpoints(output: Path, best: dict, payload: dict, tuned: 
               f"gain={100 * gain:+.2f} pp", flush=True)
 
 
-def _seed_tuned_checkpoints(output, best, saved, identity, score_model):
+def _seed_tuned_checkpoints(output, best, saved, identity, score_model, *, include_legacy=True):
     candidates = {int(saved["epoch"]): saved}
     legacy_best = output / "best_iou.ckpt"
-    if legacy_best.is_file():
+    if include_legacy and legacy_best.is_file():
         prior = torch.load(legacy_best, map_location="cpu", weights_only=True)
         if prior["identity"] != identity:
             raise ValueError(f"Existing checkpoint belongs to a different experiment: {legacy_best}")
@@ -861,7 +862,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
         if loss_only:
             return result
         if validation is not None:
-            result.update(validation.metrics(threshold))
+            result.update(validation.metrics(
+                threshold, in_gate_only=getattr(args, "select_in_gate_iou_checkpoint", False)))
             return result
         result.update(missing_cell_additions=summarize(missing),
                       full_scene=completion_summary(faulty_total, completed_total))
@@ -1051,6 +1053,8 @@ def main() -> None:
     parser.add_argument("--reconstruction-val-every", type=int, default=5)
     parser.add_argument("--select-tuned-iou-checkpoints", action="store_true",
                         help="Every epoch, select separate full-scene and in-gate exact-IoU checkpoints")
+    parser.add_argument("--select-in-gate-iou-checkpoint", action="store_true",
+                        help="Every epoch, tune the threshold and select the checkpoint by exact in-gate IoU")
     parser.add_argument("--validation-bce-every-epoch", action="store_true",
                         help="Measure full-rollout validation BCE on epochs between reconstruction metrics")
     parser.add_argument("--metrics-only-validation", action="store_true",
@@ -1070,8 +1074,12 @@ def main() -> None:
     if bool(ground_config) != bool(args.radar_ground_cache_root):
         parser.error("Provide a radar ground config or ablation together with --radar-ground-cache-root")
     ground_weight = ground_config.active_penalty if ground_config else 0.0
-    if args.select_tuned_iou_checkpoints and args.phase != "train":
-        parser.error("--select-tuned-iou-checkpoints requires training mode")
+    if args.select_tuned_iou_checkpoints and args.select_in_gate_iou_checkpoint:
+        parser.error("Choose either dual-objective or in-gate-only checkpoint selection")
+    select_tuned = args.select_tuned_iou_checkpoints or args.select_in_gate_iou_checkpoint
+    objectives = ("in_gate",) if args.select_in_gate_iou_checkpoint else tuple(TUNED_CHECKPOINTS)
+    if select_tuned and args.phase != "train":
+        parser.error("Tuned checkpoint selection requires training mode")
     if args.metrics_only_validation and (args.phase != "train" or args.validation_bce_every_epoch):
         parser.error("--metrics-only-validation requires training without --validation-bce-every-epoch")
     mse_key = "x0_mse" if args.prediction_type == "x0" else "noise_mse"
@@ -1266,16 +1274,19 @@ def main() -> None:
     val_loader, n_val = _build_loader(args, "val", limit=args.val_limit,
                                       batch_size=args.batch_size)
     if args.phase == "train":
-        best_tuned = (_restore_tuned_checkpoints(args.output_root, identity)
-                      if args.select_tuned_iou_checkpoints else {})
-        if args.select_tuned_iou_checkpoints and saved is not None and len(best_tuned) < len(TUNED_CHECKPOINTS):
+        best_tuned = (_restore_tuned_checkpoints(args.output_root, identity, objectives)
+                      if select_tuned else {})
+        if select_tuned and saved is not None and len(best_tuned) < len(objectives):
             def score_existing(checkpoint):
                 model.load_state_dict(checkpoint["model"])
                 return _evaluate(val_loader, autoencoder, model, alpha_bars, device, args,
                                  threshold=0.5, split="val", conditioner=conditioner,
                                  include_bce=False, tune_iou=True)
-            _seed_tuned_checkpoints(args.output_root, best_tuned, saved, identity, score_existing)
+            _seed_tuned_checkpoints(args.output_root, best_tuned, saved, identity, score_existing,
+                                    include_legacy=not args.select_in_gate_iou_checkpoint)
             model.load_state_dict(saved["model"])
+        if args.select_in_gate_iou_checkpoint:
+            best = best_tuned.get("in_gate", {}).get("iou", -1.0)
         train_loader, n_train = _build_loader(args, "train", limit=args.train_limit,
                                               batch_size=args.batch_size)
         latent_layout = f"stride-1 latent, {FINE_CHANNELS} channels; " if fine_grid else ""
@@ -1308,7 +1319,7 @@ def main() -> None:
                            conditioner=conditioner)
             val = {}
             lr_halved = False
-            metrics_due = args.select_tuned_iou_checkpoints or epoch % args.reconstruction_val_every == 0
+            metrics_due = select_tuned or epoch % args.reconstruction_val_every == 0
             if not args.metrics_only_validation:
                 val = _epoch(val_loader, autoencoder, model, None,
                              alpha_bars, device, args, epoch, label="val",
@@ -1323,7 +1334,7 @@ def main() -> None:
                                       device, args, threshold=0.5, split="val",
                                       conditioner=conditioner, loss_only=not metrics_due,
                                       include_bce=not args.metrics_only_validation,
-                                      tune_iou=args.select_tuned_iou_checkpoints)
+                                      tune_iou=select_tuned)
                 if not args.metrics_only_validation:
                     val.update({key: value for key, value in occupancy.items() if key.startswith("validation_")})
                     val["validation_total_loss"] = (args.mse_weight * val[mse_key] +
@@ -1334,9 +1345,12 @@ def main() -> None:
                 if metrics_due:
                     full = occupancy
             if full is not None:
-                current = (full["missing_cell_additions"]["iou_0p2m"]
-                           if args.configuration_id is not None else
-                           full["full_scene"]["completed"]["iou"])
+                if args.select_in_gate_iou_checkpoint:
+                    current = full["tuned"]["in_gate"]["missing_cell_additions"]["iou"]
+                else:
+                    current = (full["missing_cell_additions"]["iou_0p2m"]
+                               if args.configuration_id is not None else
+                               full["full_scene"]["completed"]["iou"])
                 improved = current > best
                 best = max(best, current)
             else:
@@ -1356,12 +1370,12 @@ def main() -> None:
             payload = {"identity": identity, "epoch": epoch,
                        "model": model.state_dict(), "optimizer": optimizer.state_dict(),
                        "best_val_iou": best, "early_stop": early_stop}
-            if args.select_tuned_iou_checkpoints:
+            if select_tuned:
                 _consider_tuned_checkpoints(args.output_root, best_tuned, payload, full["tuned"])
                 record["best_tuned_iou"] = best_tuned
             with (args.output_root / "history.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record) + "\n")
-            if improved:
+            if improved and not args.select_in_gate_iou_checkpoint:
                 _atomic_save(args.output_root / "best_iou.ckpt", payload)
             _atomic_save(args.output_root / "last.ckpt", payload)
             text = (f"Epoch {epoch:03d} | train loss={train['total_loss']:.5f} "
@@ -1446,7 +1460,7 @@ def main() -> None:
             path = args.output_root / TUNED_CHECKPOINTS[objective]
             print(f"Best {objective.replace('_', ' ')}: {path} (epoch {selection['epoch']}, "
                   f"threshold {selection['threshold']:.9g})", flush=True)
-        checkpoint = args.output_root / (TUNED_CHECKPOINTS["full_scene"] if best_tuned else "best_iou.ckpt")
+        checkpoint = args.output_root / (TUNED_CHECKPOINTS[objectives[0]] if best_tuned else "best_iou.ckpt")
         if args.metrics_only_validation:
             if not best_tuned and checkpoint.is_file():
                 print(f"Best checkpoint: {checkpoint}", flush=True)
@@ -1462,7 +1476,9 @@ def main() -> None:
             return
     if evaluation_selection is not None:
         selected = evaluation_selection["threshold"]
-        selection_metric = f"validation_{evaluation_selection['objective']}_exact_iou_gain"
+        objective = evaluation_selection["objective"]
+        selection_metric = ("validation_in_gate_exact_iou" if objective == "in_gate"
+                            else "validation_full_scene_exact_iou_gain")
         sweep = {"threshold": selected, "selection_metric": selection_metric}
         print(f"Evaluating at the saved selection threshold {selected:.9g}.", flush=True)
     else:

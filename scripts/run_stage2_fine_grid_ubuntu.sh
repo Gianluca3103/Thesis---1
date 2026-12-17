@@ -227,7 +227,7 @@ PY
     --point-offset-weight "$OFFSET_WEIGHT" \
     --latent-scale "$LATENT_SCALE" --x0-clip "$X0_CLIP" \
     --rollout-steps "$STEPS" --gradient-steps "$GRADIENT_STEPS" --validation-steps "$STEPS" \
-    --select-tuned-iou-checkpoints --epochs "$STAGE2_EPOCHS" \
+    --select-in-gate-iou-checkpoint --epochs "$STAGE2_EPOCHS" \
     --batch-size "$BATCH_SIZE" --train-microbatch-size "$MICROBATCH_SIZE" \
     --workers "$WORKERS" --output-root "$DENOISER" \
     "${activation[@]}" "${limits[@]}" "${resume[@]}" "${ground_options[@]}" "${benchmark[@]}" \

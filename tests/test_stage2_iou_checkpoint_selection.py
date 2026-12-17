@@ -32,6 +32,8 @@ def test_one_prediction_set_selects_distinct_gate_and_scene_thresholds():
     assert gate["full_scene"]["completed"]["iou"] == pytest.approx(38 / 59)
     assert result["missing_cell_additions"]["iou"] == gate["missing_cell_additions"]["iou"]
     assert "iou_0p2m" in full["full_scene"]["completed"]
+    gate_only = validation.metrics(reference_threshold=0.5, in_gate_only=True)
+    assert gate_only["tuned"] == {"in_gate": gate}
 
 
 def _metrics(full_gain, gate_iou, full_threshold=0.52, gate_threshold=0.27):
@@ -77,3 +79,17 @@ def test_resume_seeds_both_objectives_from_the_available_legacy_weights(tmp_path
     assert scored == [15, 42]
     assert best["full_scene"]["epoch"] == 15
     assert best["in_gate"]["epoch"] == 42
+
+
+def test_in_gate_only_resume_uses_in_gate_history(tmp_path):
+    identity = {"experiment": "radar"}
+    epoch1 = {"epoch": 1, "identity": identity, "model": {}}
+    epoch2 = {"epoch": 2, "identity": identity, "model": {}}
+    _consider_tuned_checkpoints(tmp_path, {}, epoch1, _metrics(0.05, 0.26))
+    best = _restore_tuned_checkpoints(tmp_path, identity, ("in_gate",))
+    tuned = {"in_gate": _metrics(0.10, 0.30)["in_gate"]}
+    _consider_tuned_checkpoints(tmp_path, best, epoch2, tuned)
+    assert set(best) == {"in_gate"}
+    assert best["in_gate"]["epoch"] == 2
+    old_full = torch.load(tmp_path / TUNED_CHECKPOINTS["full_scene"], weights_only=True)
+    assert old_full["epoch"] == 1

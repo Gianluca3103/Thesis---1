@@ -47,14 +47,17 @@ class TunedOccupancyValidation:
             keys, probability.numpy(), truth, candidates[occupied], clean, observed,
             truth if full_occupied is None else full_occupied.numpy(), radar_ground))
 
-    def metrics(self, reference_threshold: float) -> dict:
+    def metrics(self, reference_threshold: float, *, in_gate_only: bool = False) -> dict:
         if not self.frames:
             raise ValueError("No validation frames were scored")
         original_tp = self.faulty["exact_tp"]
         original_union = self.faulty["eligible_target"] + self.faulty["predicted"] - original_tp
         scores = np.concatenate([frame.probability for frame in self.frames])
         hits = np.concatenate([frame.occupied for frame in self.frames])
-        if all(frame.full_occupied is frame.occupied for frame in self.frames):
+        if in_gate_only:
+            gate, = best_iou_breakpoints(scores, hits, ((0, max(1, self.gate_targets)),))
+            objectives = {"in_gate": gate}
+        elif all(frame.full_occupied is frame.occupied for frame in self.frames):
             full, gate = best_iou_breakpoints(
                 scores, hits, ((original_tp, max(1, original_union)), (0, max(1, self.gate_targets))))
         else:
@@ -64,12 +67,12 @@ class TunedOccupancyValidation:
             full, gate = best_iou_breakpoints(
                 scores, targets, ((original_tp, max(1, original_union)), (0, max(1, self.gate_targets))))
             del targets
+        if not in_gate_only:
+            objectives = {"full_scene": full, "in_gate": gate}
         del scores, hits
 
-        selected = {
-            "full_scene": 1.001 if full["threshold"] is None else full["threshold"],
-            "in_gate": 1.001 if gate["threshold"] is None else gate["threshold"],
-        }
+        selected = {name: 1.001 if result["threshold"] is None else result["threshold"]
+                    for name, result in objectives.items()}
         summaries = {}
         for threshold in dict.fromkeys((reference_threshold, *selected.values())):
             missing = empty_accumulator()
@@ -92,7 +95,7 @@ class TunedOccupancyValidation:
                 summaries[threshold]["radar_ground"] = radar_ground_summary(radar_counts)
 
         tuned = {name: summaries[threshold] for name, threshold in selected.items()}
-        for name, threshold_result in (("full_scene", full), ("in_gate", gate)):
+        for name, threshold_result in objectives.items():
             report = tuned[name]
             missing = report["missing_cell_additions"]
             hits = (report["full_scene"]["completed"]["exact_tp"] - original_tp
