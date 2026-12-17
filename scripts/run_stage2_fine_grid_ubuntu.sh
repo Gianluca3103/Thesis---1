@@ -20,6 +20,7 @@
   AE_EPOCHS="${AE_EPOCHS:-100}"
   STAGE2_EPOCHS="${STAGE2_EPOCHS:-100}"
   SPCONV_LEVELS="${SPCONV_LEVELS:-4}"
+  SPCONV_ONE_DOWNSAMPLE="${SPCONV_ONE_DOWNSAMPLE:-0}"
   case "$SPCONV_LEVELS" in
     3)
       DENOISER_NAME=spconv_3level_mse0.5_bce1.5
@@ -32,6 +33,19 @@
       BCE_WEIGHT=2
       ;;
     *) printf 'SPCONV_LEVELS must be 3 or 4\n' >&2; exit 2 ;;
+  esac
+  spconv_options=()
+  case "$SPCONV_ONE_DOWNSAMPLE" in
+    0) ;;
+    1)
+      if [[ "$SPCONV_LEVELS" != 3 ]]; then
+        printf 'SPCONV_ONE_DOWNSAMPLE=1 requires SPCONV_LEVELS=3\n' >&2
+        exit 2
+      fi
+      DENOISER_NAME="${DENOISER_NAME}_1down"
+      spconv_options=(--spconv-one-downsample)
+      ;;
+    *) printf 'SPCONV_ONE_DOWNSAMPLE must be 0 or 1\n' >&2; exit 2 ;;
   esac
   LATENT_SCALE=4
   X0_CLIP=2
@@ -176,7 +190,7 @@ PY
     --radar-cache-root "$RADAR" --radar-feature-root "$RADAR" \
     --faulty-lidar-checkpoint "$OUT/autoencoders/faulty_lidar_voxel/best.ckpt" \
     --radar-checkpoint "$OUT/autoencoders/radar_voxel/best.ckpt" \
-    --architecture spconv_unet_fine_grid --spconv-levels "$SPCONV_LEVELS" \
+    --architecture spconv_unet_fine_grid --spconv-levels "$SPCONV_LEVELS" "${spconv_options[@]}" \
     --radar-encoder voxel --faulty-lidar-encoder voxel \
     --prediction-type x0 --mse-weight "$MSE_WEIGHT" --bce-weight "$BCE_WEIGHT" \
     --point-offset-weight "$OFFSET_WEIGHT" \

@@ -153,7 +153,7 @@ class SpConvGridUNet(nn.Module):
     widths = (64, 128, 256, 256)
 
     def __init__(self, fusion: nn.Module, *, output_channels: int, latent_stride: int,
-                 levels: int = 4):
+                 levels: int = 4, one_downsample: bool = False):
         super().__init__()
         if levels not in (3, 4):
             raise ValueError("SpConv U-Net supports three or four levels")
@@ -170,10 +170,14 @@ class SpConvGridUNet(nn.Module):
             spconv.SubMConv3d(width, width, 3, padding=1, indice_key=f"shared_encoder_{level}")
             for level, width in enumerate(self.widths))
         self.encoder_norm = nn.ModuleList(nn.LayerNorm(width) for width in self.widths)
+        # A pointwise projection changes channels while keeping the second level's active sites.
+        same_grid_level = 1 if one_downsample else -1
         self.down = nn.ModuleList(
+            spconv.SubMConv3d(low, high, 1) if level == same_grid_level else
             spconv.SparseConv3d(low, high, 2, stride=2, indice_key=f"shared_down_{level}")
             for level, (low, high) in enumerate(transitions))
         self.up = nn.ModuleList(
+            spconv.SubMConv3d(high, low, 1) if level == same_grid_level else
             spconv.SparseInverseConv3d(high, low, 2, indice_key=f"shared_down_{level}")
             for level, (low, high) in enumerate(transitions))
         self.decoder = nn.ModuleList(
@@ -218,11 +222,13 @@ class SpConvGridUNet(nn.Module):
 class SharedGridSpConvUNet(SpConvGridUNet):
     """Fuse the noisy LiDAR latent with measured LiDAR and radar features."""
 
-    def __init__(self, *, latent_channels=LATENT_CHANNELS, latent_stride=2, levels: int = 4):
+    def __init__(self, *, latent_channels=LATENT_CHANNELS, latent_stride=2, levels: int = 4,
+                 one_downsample: bool = False):
         super().__init__(
             CommonFusion(radar_channels=latent_channels, output_channels=self.widths[0],
                          latent_channels=latent_channels, latent_stride=latent_stride),
-            output_channels=latent_channels, latent_stride=latent_stride, levels=levels)
+            output_channels=latent_channels, latent_stride=latent_stride, levels=levels,
+            one_downsample=one_downsample)
 
     def forward(self, parents, noisy, faulty, radar, present, timestep):
         features = self.fusion(parents, noisy, faulty, radar, present, timestep)
@@ -485,7 +491,9 @@ class TFDMDerivedMambaDenoiser(nn.Module):
 
 def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
                    width: int | None = None, spconv_levels: int = 4,
-                   point_offsets: bool = False) -> nn.Module:
+                   point_offsets: bool = False, spconv_one_downsample: bool = False) -> nn.Module:
+    if spconv_one_downsample and (architecture != FINE_GRID_SPCONV or spconv_levels != 3):
+        raise ValueError("One downsample requires the three-level fine-grid SpConv U-Net")
     if point_offsets and architecture != FINE_GRID_SPCONV:
         raise ValueError("Radar point offsets require the stride-one fine-grid SpConv U-Net")
     if spconv_levels != 4 and architecture not in (SHARED_GRID_SPCONV, FINE_GRID_SPCONV):
@@ -503,7 +511,7 @@ def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
             raise ValueError("Shared-grid SpConv uses a fixed channel progression")
         if architecture == FINE_GRID_SPCONV:
             model = SharedGridSpConvUNet(latent_channels=FINE_CHANNELS, latent_stride=1,
-                                       levels=spconv_levels)
+                                       levels=spconv_levels, one_downsample=spconv_one_downsample)
             if point_offsets:
                 model.point_offset_head = RadarPointOffsetHead(FINE_CHANNELS)
             return model

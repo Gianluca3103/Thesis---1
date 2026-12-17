@@ -995,6 +995,8 @@ def main() -> None:
                         default="minkowski_unet")
     parser.add_argument("--spconv-levels", type=int, choices=(3, 4), default=4,
                         help="Use 64/128/256 channels with 3 levels or add a fourth 256-channel level")
+    parser.add_argument("--spconv-one-downsample", action="store_true",
+                        help="Keep the 128- and 256-channel stages on the same grid")
     parser.add_argument("--backbone-width", type=int)
     parser.add_argument("--radar-encoder", choices=("voxel", "pointnet2"),
                         default="pointnet2")
@@ -1102,6 +1104,8 @@ def main() -> None:
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
     fine_grid = args.architecture == FINE_GRID_SPCONV
+    if args.spconv_one_downsample and (not fine_grid or args.spconv_levels != 3):
+        parser.error("--spconv-one-downsample requires three-level fine-grid SpConv")
     if ground_config and not fine_grid:
         parser.error("Prepared radar ground targets require stride-one fine-grid SpConv")
     if ground_config and args.phase == "train":
@@ -1137,6 +1141,7 @@ def main() -> None:
     autoencoder.eval().requires_grad_(False)
     model = build_backbone(args.architecture, width=args.backbone_width,
                            spconv_levels=args.spconv_levels,
+                           spconv_one_downsample=args.spconv_one_downsample,
                            point_offsets=args.point_offset_weight > 0).to(device)
     conditioner = None
     if args.faulty_lidar_encoder != "minkowski":
@@ -1188,6 +1193,8 @@ def main() -> None:
         identity["radar_width"] = conditioner.radar_channels
     if args.spconv_levels != 4:
         identity["spconv_levels"] = args.spconv_levels
+    if args.spconv_one_downsample:
+        identity["spconv_one_downsample"] = True
     if fine_grid:
         identity["latent_sites"] = "radar-gate fine voxels, independent of clean/faulty LiDAR"
         identity["latent_channels"] = FINE_CHANNELS
@@ -1258,7 +1265,9 @@ def main() -> None:
                                               batch_size=args.batch_size)
         latent_layout = f"stride-1 latent, {FINE_CHANNELS} channels; " if fine_grid else ""
         if shared_grid:
-            latent_layout += f"SpConv widths {'/'.join(map(str, model.widths))}; "
+            downsamples = len(model.widths) - 1 - int(args.spconv_one_downsample)
+            latent_layout += (f"SpConv widths {'/'.join(map(str, model.widths))}; "
+                              f"spatial downsampling stages {downsamples}; ")
         print(f"Stage II {args.architecture}: {sum(p.numel() for p in model.parameters()):,} "
               f"trainable parameters; {n_train} train / {n_val} val frames; "
               f"frozen LiDAR decoder; {latent_layout}"
