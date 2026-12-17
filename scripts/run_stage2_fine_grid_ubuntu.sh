@@ -47,6 +47,14 @@
       ;;
     *) printf 'SPCONV_ONE_DOWNSAMPLE must be 0 or 1\n' >&2; exit 2 ;;
   esac
+  case "${RADAR_ONLY_FEATURES:-0}" in
+    0) ;;
+    1)
+      DENOISER_NAME="${DENOISER_NAME}_radar_only"
+      spconv_options+=(--radar-only-features)
+      ;;
+    *) printf 'RADAR_ONLY_FEATURES must be 0 or 1\n' >&2; exit 2 ;;
+  esac
   LATENT_SCALE=4
   X0_CLIP=2
   OFFSET_WEIGHT=0
@@ -76,6 +84,11 @@
     *) printf 'Usage: %s [train|smoke|spconv|spconv-divisor1|spconv-divisor1-offset]\n' "$0" >&2; exit 2 ;;
   esac
   BATCH_SIZE="${BATCH_SIZE:-1}"
+  case "${RADAR_ACTIVATION_CHECKPOINT:-$checkpointing}" in
+    on) activation=(--activation-checkpoint); checkpointing=on ;;
+    off) activation=(); checkpointing=off ;;
+    *) printf 'RADAR_ACTIVATION_CHECKPOINT must be on or off\n' >&2; exit 2 ;;
+  esac
 
   if [[ "$MODE" == spconv-divisor1 || "$MODE" == spconv-divisor1-offset ]]; then
     LATENT_SCALE=1
@@ -179,9 +192,15 @@ PY
   fi
   RADAR="$CACHE/radar_filtered_cache6vox_1p6m"
   DENOISER="$OUT/$DENOISER_NAME"
-  mkdir -p "$DENOISER"
   resume=()
-  if [[ -s "$DENOISER/last.ckpt" ]]; then resume=(--resume "$DENOISER/last.ckpt"); fi
+  benchmark=()
+  if [[ -n "${RADAR_BENCHMARK_DIR:-}" ]]; then
+    DENOISER="$RADAR_BENCHMARK_DIR"
+    benchmark=(--benchmark-frames "${RADAR_BENCHMARK_FRAMES:-96}" --benchmark-timing)
+  elif [[ -s "$DENOISER/last.ckpt" ]]; then
+    resume=(--resume "$DENOISER/last.ckpt")
+  fi
+  mkdir -p "$DENOISER"
 
   printf '\nFine-grid SpConv | batch %s | workers %s | activation checkpointing %s | %s levels\n' \
     "$BATCH_SIZE" "$WORKERS" "$checkpointing" "$SPCONV_LEVELS"
@@ -199,6 +218,6 @@ PY
     --select-tuned-iou-checkpoints --epochs "$STAGE2_EPOCHS" \
     --batch-size "$BATCH_SIZE" --train-microbatch-size "$MICROBATCH_SIZE" \
     --workers "$WORKERS" --output-root "$DENOISER" \
-    "${activation[@]}" "${limits[@]}" "${resume[@]}" "${ground_options[@]}" \
+    "${activation[@]}" "${limits[@]}" "${resume[@]}" "${ground_options[@]}" "${benchmark[@]}" \
     2>&1 | tee -a "$DENOISER/train.log"
 )

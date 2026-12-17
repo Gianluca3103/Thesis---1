@@ -56,6 +56,7 @@ def main():
     model = build_backbone(identity["architecture"], width=identity["backbone_width"],
                            spconv_levels=identity.get("spconv_levels", 4),
                            spconv_one_downsample=identity.get("spconv_one_downsample", False),
+                           radar_only=identity.get("radar_only_features", False),
                            point_offsets=training.get("point_offset_weight", 0) > 0).to(device)
     model.load_state_dict(saved["model"])
     model.eval().requires_grad_(False)
@@ -63,6 +64,7 @@ def main():
         radar_variant="voxel", lidar_variant=identity["faulty_lidar_encoder"],
         radar_checkpoint=paths.radar_checkpoint, lidar_checkpoint=paths.faulty_lidar_checkpoint,
         device=device, shared_grid=True, fine_grid=True,
+        lidar_presence_only=identity.get("radar_only_features", False),
         expected_decoder_sha256=identity["lidar_checkpoint_sha256"],
         expected_fault_manifests={split: sha256(paths.faulty_root / split / "manifest.json")
                                   for split in ("train", "val")},

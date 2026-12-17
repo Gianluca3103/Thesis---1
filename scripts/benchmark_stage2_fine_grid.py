@@ -17,19 +17,23 @@ def main() -> None:
     parser.add_argument("--spconv-levels", type=int, choices=(3, 4), default=4)
     parser.add_argument("--frames", type=int, default=96,
                         help="Measured frames per trial after 64 warmup frames")
+    parser.add_argument("--launcher-mode", choices=("spconv", "spconv-divisor1", "spconv-divisor1-offset"),
+                        help="Benchmark the selected launcher configuration and its environment settings")
+    parser.add_argument("--report", type=Path, help="Also write the benchmark report at this path")
     args = parser.parse_args()
     if args.frames < 8 or args.frames % 8:
         parser.error("--frames must be a positive multiple of 8")
 
     cache = args.base / "Cache"
-    run = args.base / "sensor_fusion_outputs" / "stage2_fine_grid_256"
+    run = (Path(os.environ["OUT"]) if args.launcher_mode and "OUT" in os.environ
+           else args.base / "sensor_fusion_outputs" / "stage2_fine_grid_256")
     autoencoders = run / "autoencoders"
     radar = cache / "radar_filtered_cache6vox_1p6m"
     vod = (args.base.parent / "View-of-Delft" / "view_of_delft_detection_PUBLIC" /
            "view_of_delft_PUBLIC")
     denoiser = "spconv_3level_mse0.5_bce1.5" if args.spconv_levels == 3 else "spconv"
     last = run / denoiser / "last.ckpt"
-    resume = last.is_file()
+    resume = not args.launcher_mode and last.is_file()
     training = {
         "lr": 2e-4, "latent_scale": 4.0, "prediction_type": "x0",
         "mse_weight": 0.2, "bce_weight": 2.0, "rollout_steps": 8,
@@ -87,11 +91,19 @@ def main() -> None:
             *command, "--output-root", str(trial_dir), "--batch-size", str(batch_size),
             "--workers", str(workers),
         ]
-        if checkpoint:
+        env = None
+        if args.launcher_mode:
+            trial_command = ["bash", str(Path(__file__).with_name("run_stage2_fine_grid_ubuntu.sh")),
+                             args.launcher_mode]
+            env = dict(os.environ, BASE=str(args.base), OUT=str(run), BATCH_SIZE=str(batch_size),
+                       WORKERS=str(workers), SPCONV_LEVELS=str(args.spconv_levels),
+                       RADAR_ACTIVATION_CHECKPOINT=mode, RADAR_BENCHMARK_DIR=str(trial_dir),
+                       RADAR_BENCHMARK_FRAMES=str(args.frames))
+        elif checkpoint:
             trial_command.append("--activation-checkpoint")
         print(f"Running {name}", flush=True)
         with log_path.open("w", encoding="utf-8") as log:
-            completed = subprocess.run(trial_command, stdout=log, stderr=subprocess.STDOUT)
+            completed = subprocess.run(trial_command, stdout=log, stderr=subprocess.STDOUT, env=env)
         if completed.returncode:
             log_text = log_path.read_text(encoding="utf-8", errors="replace")
             failure = log_text.lower()
@@ -125,21 +137,25 @@ def main() -> None:
     measure(1, False, 4)
     for batch in (2, 4, 8):
         trial = measure(batch, False, 4)
-        if not trial["fit"] and not measure(batch, True, 4)["fit"]:
+        checkpointed = measure(batch, True, 4) if args.launcher_mode or not trial["fit"] else None
+        if not trial["fit"] and not checkpointed["fit"]:
             break
     fastest = max((trial for trial in trials if trial["fit"]),
                   key=lambda trial: trial["frames_per_second"], default=None)
     if fastest is not None:
         cpu_slots = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
-        for workers in (8, 16):
+        for workers in ((8, 16, 24) if args.launcher_mode else (8, 16)):
             if workers <= (cpu_slots or 1):
                 measure(fastest["batch_size"], fastest["activation_checkpoint"], workers)
     ranked = sorted((trial for trial in trials if trial["fit"]),
                     key=lambda trial: trial["frames_per_second"], reverse=True)
     best = ranked[0] if ranked else None
     report = output / "results.json"
-    report.write_text(json.dumps({"spconv_levels": args.spconv_levels, "selected": best,
-                                  "trials": trials}, indent=2) + "\n")
+    results = json.dumps({"spconv_levels": args.spconv_levels, "selected": best,
+                          "trials": trials}, indent=2) + "\n"
+    report.write_text(results)
+    if args.report:
+        args.report.write_text(results)
     if best is None:
         raise RuntimeError(f"No trial left 10% GPU memory headroom. See {report}")
     print(f"Fastest with memory headroom: {best['name']} at "

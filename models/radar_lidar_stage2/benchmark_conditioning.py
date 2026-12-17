@@ -69,7 +69,8 @@ class FrozenConditioning(nn.Module):
                  device: torch.device,
                  expected_decoder_sha256: str | None = None,
                  expected_fault_manifests: dict[str, str] | None = None,
-                 shared_grid: bool = False, fine_grid: bool = False):
+                 shared_grid: bool = False, fine_grid: bool = False,
+                 lidar_presence_only: bool = False):
         super().__init__()
         if radar_variant not in ("voxel", "pointnet2") or lidar_variant not in (
                 "voxel", "pointnet2"):
@@ -78,6 +79,8 @@ class FrozenConditioning(nn.Module):
             raise ValueError("Shared-grid conditioning requires a voxel radar encoder")
         if fine_grid and (not shared_grid or lidar_variant != "voxel"):
             raise ValueError("Fine-grid conditioning requires both voxel encoders")
+        if lidar_presence_only and not fine_grid:
+            raise ValueError("Direct LiDAR presence requires the fine grid")
         self.radar_variant, self.lidar_variant = radar_variant, lidar_variant
         self.shared_grid = shared_grid
         self.fine_grid = fine_grid
@@ -111,9 +114,11 @@ class FrozenConditioning(nn.Module):
             raise ValueError("LiDAR structural checkpoint was not trained faulty-to-faulty")
         if bool(saved.get("fine_grid")) != fine_grid:
             raise ValueError("Faulty-LiDAR checkpoint resolution does not match the denoiser")
-        self.lidar_model = LidarLatentEncoder(expected, saved["width"], fine_grid=fine_grid)
-        self.lidar_model.load_state_dict(saved["model_state"], strict=True)
-        self.lidar_model.to(device).eval().requires_grad_(False)
+        self.lidar_model = None
+        if not lidar_presence_only:
+            self.lidar_model = LidarLatentEncoder(expected, saved["width"], fine_grid=fine_grid)
+            self.lidar_model.load_state_dict(saved["model_state"], strict=True)
+            self.lidar_model.to(device).eval().requires_grad_(False)
 
     @torch.no_grad()
     def forward(self, rows: list[dict], parents: torch.Tensor,
@@ -127,8 +132,12 @@ class FrozenConditioning(nn.Module):
                                       dtype=torch.long)
                            for i, xyz in enumerate(clouds)])
         fine = voxelize_bxyz(combined, batch)
-        source_sites, source_features = self.lidar_model(fine)
-        lidar, present = gather_codes(source_sites, source_features, parents)
+        if self.lidar_model is None:
+            _, present = gather_codes(fine, combined.new_empty((len(fine), 0)), parents)
+            lidar = combined.new_zeros((len(parents), self.latent_channels))
+        else:
+            source_sites, source_features = self.lidar_model(fine)
+            lidar, present = gather_codes(source_sites, source_features, parents)
         if self.radar_variant == "pointnet2":
             anchors = [(row["learned_radar_xyz"].to(device),
                         row["learned_radar_features"].to(

@@ -50,14 +50,16 @@ class CommonFusion(nn.Module):
     """The baseline's radar adapter, positional/time encoding and concatenation."""
 
     def __init__(self, radar_channels=RADAR_CHANNELS, output_channels=96, *,
-                 latent_channels=LATENT_CHANNELS, latent_stride=2):
+                 latent_channels=LATENT_CHANNELS, latent_stride=2, radar_only=False):
         super().__init__()
         self.radar_channels = radar_channels
         self.latent_channels = latent_channels
         self.latent_stride = latent_stride
+        self.radar_only = radar_only
         self.radar_adapter = nn.Sequential(
             nn.LayerNorm(radar_channels), nn.Linear(radar_channels, 64), nn.SiLU())
-        self.input = nn.Linear(latent_channels * 2 + 64 + 1 + 3 + 16, output_channels)
+        input_latents = latent_channels if radar_only else 2 * latent_channels
+        self.input = nn.Linear(input_latents + 64 + 1 + 3 + 16, output_channels)
 
     def forward(self, parents, noisy, faulty, radar, present, timestep):
         _validate(parents, noisy, faulty, radar, present, timestep,
@@ -72,7 +74,8 @@ class CommonFusion(nn.Module):
         time = torch.cat((angles.sin(), angles.cos()), 1)
         position = ((parents[:, 1:].to(noisy.dtype) + self.latent_stride / 2) /
                     noisy.new_tensor(GRID.shape_zyx[::-1]) * 2 - 1)
-        features = torch.cat((noisy, faulty, self.radar_adapter(radar),
+        latents = (noisy,) if self.radar_only else (noisy, faulty)
+        features = torch.cat((*latents, self.radar_adapter(radar),
                               present[:, None].to(noisy.dtype), position,
                               time), 1)
         return F.silu(self.input(features))
@@ -223,10 +226,11 @@ class SharedGridSpConvUNet(SpConvGridUNet):
     """Fuse the noisy LiDAR latent with measured LiDAR and radar features."""
 
     def __init__(self, *, latent_channels=LATENT_CHANNELS, latent_stride=2, levels: int = 4,
-                 one_downsample: bool = False):
+                 one_downsample: bool = False, radar_only: bool = False):
         super().__init__(
             CommonFusion(radar_channels=latent_channels, output_channels=self.widths[0],
-                         latent_channels=latent_channels, latent_stride=latent_stride),
+                         latent_channels=latent_channels, latent_stride=latent_stride,
+                         radar_only=radar_only),
             output_channels=latent_channels, latent_stride=latent_stride, levels=levels,
             one_downsample=one_downsample)
 
@@ -491,7 +495,10 @@ class TFDMDerivedMambaDenoiser(nn.Module):
 
 def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
                    width: int | None = None, spconv_levels: int = 4,
-                   point_offsets: bool = False, spconv_one_downsample: bool = False) -> nn.Module:
+                   point_offsets: bool = False, spconv_one_downsample: bool = False,
+                   radar_only: bool = False) -> nn.Module:
+    if radar_only and architecture != FINE_GRID_SPCONV:
+        raise ValueError("Radar-only feature fusion requires fine-grid SpConv")
     if spconv_one_downsample and (architecture != FINE_GRID_SPCONV or spconv_levels != 3):
         raise ValueError("One downsample requires the three-level fine-grid SpConv U-Net")
     if point_offsets and architecture != FINE_GRID_SPCONV:
@@ -511,7 +518,8 @@ def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
             raise ValueError("Shared-grid SpConv uses a fixed channel progression")
         if architecture == FINE_GRID_SPCONV:
             model = SharedGridSpConvUNet(latent_channels=FINE_CHANNELS, latent_stride=1,
-                                       levels=spconv_levels, one_downsample=spconv_one_downsample)
+                                       levels=spconv_levels, one_downsample=spconv_one_downsample,
+                                       radar_only=radar_only)
             if point_offsets:
                 model.point_offset_head = RadarPointOffsetHead(FINE_CHANNELS)
             return model

@@ -392,6 +392,7 @@ def main() -> None:
         identity["architecture"], width=identity["backbone_width"],
         spconv_levels=identity.get("spconv_levels", 4),
         spconv_one_downsample=identity.get("spconv_one_downsample", False),
+        radar_only=identity.get("radar_only_features", False),
         point_offsets=identity["training"].get("point_offset_weight", 0) > 0).to(device)
     radar_model.load_state_dict(radar["model"])
     radar_model.eval().requires_grad_(False)
@@ -415,6 +416,7 @@ def main() -> None:
             radar_checkpoint=args.radar_checkpoint, lidar_checkpoint=args.faulty_lidar_checkpoint,
             device=device, expected_decoder_sha256=decoder_hash, shared_grid=shared_grid,
             fine_grid=fine_grid,
+            lidar_presence_only=identity.get("radar_only_features", False),
             expected_fault_manifests={split: sha256(args.faulty_root / split / "manifest.json")
                                       for split in ("train", "val")})
 
