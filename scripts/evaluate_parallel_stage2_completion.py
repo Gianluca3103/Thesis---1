@@ -393,6 +393,7 @@ def main() -> None:
         spconv_levels=identity.get("spconv_levels", 4),
         spconv_one_downsample=identity.get("spconv_one_downsample", False),
         radar_only=identity.get("radar_only_features", False),
+        spconv_wide=identity.get("spconv_wide", False),
         point_offsets=identity["training"].get("point_offset_weight", 0) > 0).to(device)
     radar_model.load_state_dict(radar["model"])
     radar_model.eval().requires_grad_(False)

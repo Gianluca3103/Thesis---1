@@ -999,6 +999,8 @@ def main() -> None:
                         help="Keep the 128- and 256-channel stages on the same grid")
     parser.add_argument("--radar-only-features", action="store_true",
                         help="Omit faulty-LiDAR vectors from fine-grid fusion while keeping presence")
+    parser.add_argument("--spconv-wide", action="store_true",
+                        help="Use 128/256/512 channels in the three-level fine-grid U-Net")
     parser.add_argument("--backbone-width", type=int)
     parser.add_argument("--radar-encoder", choices=("voxel", "pointnet2"),
                         default="pointnet2")
@@ -1106,6 +1108,8 @@ def main() -> None:
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
     fine_grid = args.architecture == FINE_GRID_SPCONV
+    if args.spconv_wide and (not fine_grid or args.spconv_levels != 3):
+        parser.error("--spconv-wide requires three-level fine-grid SpConv")
     if args.radar_only_features and not fine_grid:
         parser.error("--radar-only-features requires fine-grid SpConv")
     if args.spconv_one_downsample and (not fine_grid or args.spconv_levels != 3):
@@ -1147,6 +1151,7 @@ def main() -> None:
                            spconv_levels=args.spconv_levels,
                            spconv_one_downsample=args.spconv_one_downsample,
                            radar_only=args.radar_only_features,
+                           spconv_wide=args.spconv_wide,
                            point_offsets=args.point_offset_weight > 0).to(device)
     conditioner = None
     if args.faulty_lidar_encoder != "minkowski":
@@ -1203,6 +1208,8 @@ def main() -> None:
         identity["spconv_one_downsample"] = True
     if args.radar_only_features:
         identity["radar_only_features"] = True
+    if args.spconv_wide:
+        identity["spconv_wide"] = True
     if fine_grid:
         identity["latent_sites"] = "radar-gate fine voxels, independent of clean/faulty LiDAR"
         identity["latent_channels"] = FINE_CHANNELS

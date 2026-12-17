@@ -55,6 +55,18 @@
       ;;
     *) printf 'RADAR_ONLY_FEATURES must be 0 or 1\n' >&2; exit 2 ;;
   esac
+  case "${SPCONV_WIDE:-0}" in
+    0) ;;
+    1)
+      if [[ "$SPCONV_LEVELS" != 3 ]]; then
+        printf 'SPCONV_WIDE=1 requires SPCONV_LEVELS=3\n' >&2
+        exit 2
+      fi
+      DENOISER_NAME="${DENOISER_NAME}_width128_256_512"
+      spconv_options+=(--spconv-wide)
+      ;;
+    *) printf 'SPCONV_WIDE must be 0 or 1\n' >&2; exit 2 ;;
+  esac
   LATENT_SCALE=4
   X0_CLIP=2
   OFFSET_WEIGHT=0
