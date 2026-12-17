@@ -67,6 +67,18 @@
       ;;
     *) printf 'SPCONV_WIDE must be 0 or 1\n' >&2; exit 2 ;;
   esac
+  case "${LIDAR_FEATURE_ADAPTER:-0}" in
+    0) ;;
+    1)
+      if [[ "${RADAR_ONLY_FEATURES:-0}" == 1 ]]; then
+        printf 'The LiDAR adapter requires faulty-LiDAR features\n' >&2
+        exit 2
+      fi
+      DENOISER_NAME="${DENOISER_NAME}_lidar64"
+      spconv_options+=(--lidar-feature-adapter)
+      ;;
+    *) printf 'LIDAR_FEATURE_ADAPTER must be 0 or 1\n' >&2; exit 2 ;;
+  esac
   LATENT_SCALE=4
   X0_CLIP=2
   OFFSET_WEIGHT=0

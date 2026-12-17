@@ -262,6 +262,7 @@ def main():
                            spconv_levels=identity["spconv_levels"],
                            spconv_one_downsample=identity.get("spconv_one_downsample", False),
                            radar_only=identity.get("radar_only_features", False),
+                           lidar_adapter=identity.get("lidar_feature_adapter", False),
                            spconv_wide=identity.get("spconv_wide", False),
                            point_offsets=training.get("point_offset_weight", 0) > 0).to(device)
     model.load_state_dict(saved["model"])

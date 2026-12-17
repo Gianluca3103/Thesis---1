@@ -51,16 +51,22 @@ class CommonFusion(nn.Module):
     """The baseline's radar adapter, positional/time encoding and concatenation."""
 
     def __init__(self, radar_channels=RADAR_CHANNELS, output_channels=96, *,
-                 latent_channels=LATENT_CHANNELS, latent_stride=2, radar_only=False):
+                 latent_channels=LATENT_CHANNELS, latent_stride=2, radar_only=False,
+                 lidar_adapter=False):
         super().__init__()
+        if radar_only and lidar_adapter:
+            raise ValueError("A LiDAR feature adapter requires faulty-LiDAR features")
         self.radar_channels = radar_channels
         self.latent_channels = latent_channels
         self.latent_stride = latent_stride
         self.radar_only = radar_only
         self.radar_adapter = nn.Sequential(
             nn.LayerNorm(radar_channels), nn.Linear(radar_channels, 64), nn.SiLU())
-        input_latents = latent_channels if radar_only else 2 * latent_channels
-        self.input = nn.Linear(input_latents + 64 + 1 + 3 + 16, output_channels)
+        self.lidar_adapter = (nn.Sequential(nn.LayerNorm(latent_channels),
+                                           nn.Linear(latent_channels, 64), nn.SiLU())
+                              if lidar_adapter else None)
+        lidar_channels = 0 if radar_only else (64 if lidar_adapter else latent_channels)
+        self.input = nn.Linear(latent_channels + lidar_channels + 64 + 1 + 3 + 16, output_channels)
 
     def forward(self, parents, noisy, faulty, radar, present, timestep):
         _validate(parents, noisy, faulty, radar, present, timestep,
@@ -75,6 +81,8 @@ class CommonFusion(nn.Module):
         time = torch.cat((angles.sin(), angles.cos()), 1)
         position = ((parents[:, 1:].to(noisy.dtype) + self.latent_stride / 2) /
                     noisy.new_tensor(GRID.shape_zyx[::-1]) * 2 - 1)
+        if self.lidar_adapter is not None:
+            faulty = self.lidar_adapter(faulty)
         latents = (noisy,) if self.radar_only else (noisy, faulty)
         features = torch.cat((*latents, self.radar_adapter(radar),
                               present[:, None].to(noisy.dtype), position,
@@ -229,12 +237,12 @@ class SharedGridSpConvUNet(SpConvGridUNet):
 
     def __init__(self, *, latent_channels=LATENT_CHANNELS, latent_stride=2, levels: int = 4,
                  one_downsample: bool = False, radar_only: bool = False,
-                 widths: tuple[int, ...] | None = None):
+                 widths: tuple[int, ...] | None = None, lidar_adapter: bool = False):
         first_width = self.widths[0] if widths is None else widths[0]
         super().__init__(
             CommonFusion(radar_channels=latent_channels, output_channels=first_width,
                          latent_channels=latent_channels, latent_stride=latent_stride,
-                         radar_only=radar_only),
+                         radar_only=radar_only, lidar_adapter=lidar_adapter),
             output_channels=latent_channels, latent_stride=latent_stride, levels=levels,
             one_downsample=one_downsample, widths=widths)
 
@@ -500,7 +508,10 @@ class TFDMDerivedMambaDenoiser(nn.Module):
 def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
                    width: int | None = None, spconv_levels: int = 4,
                    point_offsets: bool = False, spconv_one_downsample: bool = False,
-                   radar_only: bool = False, spconv_wide: bool = False) -> nn.Module:
+                   radar_only: bool = False, spconv_wide: bool = False,
+                   lidar_adapter: bool = False) -> nn.Module:
+    if lidar_adapter and (architecture != FINE_GRID_SPCONV or radar_only):
+        raise ValueError("The LiDAR adapter requires fine-grid SpConv with faulty-LiDAR features")
     if spconv_wide and (architecture != FINE_GRID_SPCONV or spconv_levels != 3):
         raise ValueError("128/256/512 channels require three-level fine-grid SpConv")
     if radar_only and architecture != FINE_GRID_SPCONV:
@@ -525,7 +536,7 @@ def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
         if architecture == FINE_GRID_SPCONV:
             model = SharedGridSpConvUNet(latent_channels=FINE_CHANNELS, latent_stride=1,
                                        levels=spconv_levels, one_downsample=spconv_one_downsample,
-                                       radar_only=radar_only,
+                                       radar_only=radar_only, lidar_adapter=lidar_adapter,
                                        widths=WIDE_SPCONV_WIDTHS if spconv_wide else None)
             if point_offsets:
                 model.point_offset_head = RadarPointOffsetHead(FINE_CHANNELS)

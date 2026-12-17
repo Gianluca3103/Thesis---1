@@ -999,8 +999,11 @@ def main() -> None:
                         help="Use 64/128/256 channels with 3 levels or add a fourth 256-channel level")
     parser.add_argument("--spconv-one-downsample", action="store_true",
                         help="Keep the 128- and 256-channel stages on the same grid")
-    parser.add_argument("--radar-only-features", action="store_true",
+    sensor_inputs = parser.add_mutually_exclusive_group()
+    sensor_inputs.add_argument("--radar-only-features", action="store_true",
                         help="Omit faulty-LiDAR vectors from fine-grid fusion while keeping presence")
+    sensor_inputs.add_argument("--lidar-feature-adapter", action="store_true",
+                               help="Project faulty-LiDAR vectors from 256 to 64 before fine-grid fusion")
     parser.add_argument("--spconv-wide", action="store_true",
                         help="Use 128/256/512 channels in the three-level fine-grid U-Net")
     parser.add_argument("--backbone-width", type=int)
@@ -1118,8 +1121,8 @@ def main() -> None:
     fine_grid = args.architecture == FINE_GRID_SPCONV
     if args.spconv_wide and (not fine_grid or args.spconv_levels != 3):
         parser.error("--spconv-wide requires three-level fine-grid SpConv")
-    if args.radar_only_features and not fine_grid:
-        parser.error("--radar-only-features requires fine-grid SpConv")
+    if (args.radar_only_features or args.lidar_feature_adapter) and not fine_grid:
+        parser.error("Sensor fusion ablations require fine-grid SpConv")
     if args.spconv_one_downsample and (not fine_grid or args.spconv_levels != 3):
         parser.error("--spconv-one-downsample requires three-level fine-grid SpConv")
     if ground_config and not fine_grid:
@@ -1159,6 +1162,7 @@ def main() -> None:
                            spconv_levels=args.spconv_levels,
                            spconv_one_downsample=args.spconv_one_downsample,
                            radar_only=args.radar_only_features,
+                           lidar_adapter=args.lidar_feature_adapter,
                            spconv_wide=args.spconv_wide,
                            point_offsets=args.point_offset_weight > 0).to(device)
     conditioner = None
@@ -1216,6 +1220,8 @@ def main() -> None:
         identity["spconv_one_downsample"] = True
     if args.radar_only_features:
         identity["radar_only_features"] = True
+    if args.lidar_feature_adapter:
+        identity["lidar_feature_adapter"] = True
     if args.spconv_wide:
         identity["spconv_wide"] = True
     if fine_grid:
