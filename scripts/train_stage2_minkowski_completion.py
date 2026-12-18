@@ -1016,7 +1016,7 @@ def main() -> None:
                                help="Project faulty-LiDAR vectors from 256 to 64 before fine-grid fusion")
     parser.add_argument("--spconv-wide", action="store_true",
                         help="Use 128/256/512 channels in the three-level fine-grid U-Net")
-    parser.add_argument("--spconv-initial-width", type=int, choices=(128, 192),
+    parser.add_argument("--spconv-initial-width", type=int, choices=(64, 128, 192),
                         help="Override the first width of the wide fine-grid U-Net")
     parser.add_argument("--diffusion-channels", type=int, choices=(128,),
                         help="Use a learned 128-channel bottleneck around the frozen LiDAR decoder")
@@ -1246,8 +1246,8 @@ def main() -> None:
         identity["lidar_feature_adapter"] = True
     if args.spconv_wide:
         identity["spconv_wide"] = True
-    if args.spconv_initial_width == 192:
-        identity["spconv_initial_width"] = 192
+    if args.spconv_initial_width not in (None, 128):
+        identity["spconv_initial_width"] = args.spconv_initial_width
     if fine_grid:
         identity["latent_sites"] = "radar-gate fine voxels, independent of clean/faulty LiDAR"
         identity["latent_channels"] = args.diffusion_channels or FINE_CHANNELS

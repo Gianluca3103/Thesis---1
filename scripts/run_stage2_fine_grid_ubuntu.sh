@@ -69,8 +69,8 @@
       fi
       INITIAL_WIDTH="${INITIAL_WIDTH:-128}"
       case "$INITIAL_WIDTH" in
-        128|192) ;;
-        *) printf 'SPCONV_INITIAL_WIDTH must be 128 or 192\n' >&2; exit 2 ;;
+        64|128|192) ;;
+        *) printf 'SPCONV_INITIAL_WIDTH must be 64, 128, or 192\n' >&2; exit 2 ;;
       esac
       DENOISER_NAME="${DENOISER_NAME}_width${INITIAL_WIDTH}_256_512"
       spconv_options+=(--spconv-wide)

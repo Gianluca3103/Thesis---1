@@ -534,8 +534,8 @@ def build_backbone(architecture: str, *, radar_channels=RADAR_CHANNELS,
         raise ValueError("The LiDAR adapter requires fine-grid SpConv with faulty-LiDAR features")
     if spconv_wide and (architecture != FINE_GRID_SPCONV or spconv_levels != 3):
         raise ValueError("128/256/512 channels require three-level fine-grid SpConv")
-    if spconv_initial_width is not None and (not spconv_wide or spconv_initial_width not in (128, 192)):
-        raise ValueError("An initial width of 128 or 192 requires wide fine-grid SpConv")
+    if spconv_initial_width is not None and (not spconv_wide or spconv_initial_width not in (64, 128, 192)):
+        raise ValueError("An initial width of 64, 128, or 192 requires wide fine-grid SpConv")
     if radar_only and architecture != FINE_GRID_SPCONV:
         raise ValueError("Radar-only feature fusion requires fine-grid SpConv")
     if spconv_one_downsample and (architecture != FINE_GRID_SPCONV or spconv_levels != 3):
