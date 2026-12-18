@@ -39,7 +39,7 @@ from models.radar_lidar_stage2.minkowski_completion import (
     SparseLatentDenoiser, decode_codes, gather_codes, gather_logits,
     radar_anchor_features, radar_parent_sites, voxelize_bxyz)
 from models.radar_lidar_stage2.benchmark_backbones import (
-    ARCHITECTURES, FINE_GRID_SPCONV, SHARED_GRID_SPCONV, build_backbone,
+    ARCHITECTURES, FINE_GRID_SPCONV, SHARED_GRID_SPCONV, build_backbone, diffusion_to_lidar,
 )
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.fine_grid_latent import FINE_CHANNELS, FINE_WIDTHS
@@ -277,17 +277,21 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
     """Full-noise DDIM; only final gradient_steps retain an autograd graph."""
     if prediction_type not in ("epsilon", "x0"):
         raise ValueError(f"Unknown Stage II prediction type: {prediction_type}")
+    if steps < 1 or (steps == 1 and prediction_type != "x0"):
+        raise ValueError("A single denoising step requires direct x0 prediction")
+    # A one-step rollout predicts x0 directly from the full-noise endpoint.
     schedule = torch.linspace(999, 0, steps, device=parents.device).round().long()
     if not bool((schedule[:-1] > schedule[1:]).all()):
         raise ValueError("Sampling steps must be distinct")
-    noise = torch.empty_like(faulty)
+    channels = getattr(model, "diffusion_channels", faulty.shape[1])
+    noise = faulty.new_empty((len(faulty), channels))
     for batch, frame_id in enumerate(frame_ids):
         digest = hashlib.blake2b(f"{seed}:{frame_id}".encode(),
                                  digest_size=8).digest()
         generator = torch.Generator(device=faulty.device).manual_seed(
             int.from_bytes(digest, "little") % 2**63)
         selected = parents[:, 0] == batch
-        noise[selected] = torch.randn((int(selected.sum()), faulty.shape[1]),
+        noise[selected] = torch.randn((int(selected.sum()), channels),
                                       generator=generator, device=faulty.device)
     xt = noise
     for index, step in enumerate(schedule):
@@ -335,10 +339,12 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
     batch_time = torch.randint(0, 1000, (len(rows),), device=device,
                                generator=generator)
     alpha = alpha_bars[batch_time[parents[:, 0].long()], None]
-    epsilon = torch.randn(target.shape, device=device, dtype=target.dtype,
-                          generator=generator)
     clean_latent = target / latent_scale
-    xt = alpha.sqrt() * clean_latent + (1 - alpha).sqrt() * epsilon
+    compressor = getattr(model, "latent_compressor", None)
+    diffusion_target = compressor(clean_latent) if compressor is not None else clean_latent
+    epsilon = torch.randn(diffusion_target.shape, device=device, dtype=target.dtype,
+                          generator=generator)
+    xt = alpha.sqrt() * diffusion_target + (1 - alpha).sqrt() * epsilon
     inputs = (parents, xt, faulty / latent_scale, radar,
               faulty_present, batch_time)
     predicted = (checkpoint(model, *inputs, use_reentrant=False)
@@ -346,6 +352,9 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                  else model(*inputs))
     reduction = "sum" if batch_counts is not None else "mean"
     expected = clean_latent if prediction_type == "x0" else epsilon
+    if prediction_type == "x0":
+        # Keep the MSE target in the frozen encoder's space even when the bottleneck is learned.
+        predicted = diffusion_to_lidar(model, predicted)
     mse = F.mse_loss(predicted, expected, reduction=reduction)
     if batch_counts is not None:
         mse = mse / (batch_counts[0] * predicted.shape[1])
@@ -360,7 +369,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
     allowed = ~observed_at_gate
     logits_needed = generated_bce or ground_penalty_weight
     if logits_needed:
-        decoded = decode_codes(autoencoder, parents, x0 * latent_scale)
+        decoded = decode_codes(autoencoder, parents, diffusion_to_lidar(model, x0) * latent_scale)
         gate_logits = gather_logits(decoded.coordinates, decoded.logits, fine)
         if remove_ground:
             is_ground = ground_only(
@@ -719,7 +728,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                 if compute_chamfer:
                     torch.cuda.synchronize(device)
                     sample_seconds += time.perf_counter() - phase_start
-                decoded = decode_codes(autoencoder, parents, x0 * args.latent_scale)
+                decoder_latent = diffusion_to_lidar(model, x0)
+                decoded = decode_codes(autoencoder, parents, decoder_latent * args.latent_scale)
                 gate_logits = gather_logits(decoded.coordinates, decoded.logits,
                                             fine)
                 if not bool(torch.isfinite(gate_logits).all()):
@@ -756,11 +766,11 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                     reference = autoencoder.encode(clean)
                     clean_codes, _ = gather_codes(reference.C, reference.F,
                                                   parents)
-                    errors = x0 * args.latent_scale - clean_codes
+                    errors = decoder_latent * args.latent_scale - clean_codes
                     latent_squared += float(errors.square().sum())
                     latent_absolute += float(errors.abs().sum())
                     latent_cosine += float(F.cosine_similarity(
-                        x0, clean_codes, dim=1, eps=1e-8).sum())
+                        decoder_latent, clean_codes, dim=1, eps=1e-8).sum())
                     latent_values += errors.numel()
                     latent_sites += len(parents)
                 if score_bce:
@@ -1008,6 +1018,8 @@ def main() -> None:
                         help="Use 128/256/512 channels in the three-level fine-grid U-Net")
     parser.add_argument("--spconv-initial-width", type=int, choices=(128, 192),
                         help="Override the first width of the wide fine-grid U-Net")
+    parser.add_argument("--diffusion-channels", type=int, choices=(128,),
+                        help="Use a learned 128-channel bottleneck around the frozen LiDAR decoder")
     parser.add_argument("--backbone-width", type=int)
     parser.add_argument("--radar-encoder", choices=("voxel", "pointnet2"),
                         default="pointnet2")
@@ -1100,11 +1112,13 @@ def main() -> None:
             args.lr_halving_patience < 0 or
             args.lr <= 0 or not math.isfinite(args.latent_scale) or args.latent_scale <= 0 or
             not math.isfinite(args.x0_clip) or args.x0_clip <= 0 or
-            not 2 <= args.rollout_steps <= 1000 or
+            not 1 <= args.rollout_steps <= 1000 or
             not 1 <= args.gradient_steps <= args.rollout_steps or
-            not 2 <= args.validation_steps <= 1000 or
+            not 1 <= args.validation_steps <= 1000 or
             args.reconstruction_val_every < 1 or args.calibration_frames < 1 or args.benchmark_frames < 0):
         parser.error("Invalid training, rollout, or validation settings")
+    if min(args.rollout_steps, args.validation_steps) == 1 and args.prediction_type != "x0":
+        parser.error("A single denoising step requires direct x0 prediction")
     if args.benchmark_frames and (args.phase != "train" or
                                   args.configuration_id is not None or 64 % args.batch_size or
                                   args.benchmark_frames % args.batch_size):
@@ -1121,6 +1135,8 @@ def main() -> None:
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
     fine_grid = args.architecture == FINE_GRID_SPCONV
+    if args.diffusion_channels is not None and (not fine_grid or args.prediction_type != "x0"):
+        parser.error("--diffusion-channels requires direct x0 fine-grid SpConv")
     if args.spconv_wide and (not fine_grid or args.spconv_levels != 3):
         parser.error("--spconv-wide requires three-level fine-grid SpConv")
     if args.spconv_initial_width is not None and not args.spconv_wide:
@@ -1169,6 +1185,7 @@ def main() -> None:
                            lidar_adapter=args.lidar_feature_adapter,
                            spconv_wide=args.spconv_wide,
                            spconv_initial_width=args.spconv_initial_width,
+                           diffusion_channels=args.diffusion_channels,
                            point_offsets=args.point_offset_weight > 0).to(device)
     conditioner = None
     if args.faulty_lidar_encoder != "minkowski":
@@ -1233,7 +1250,9 @@ def main() -> None:
         identity["spconv_initial_width"] = 192
     if fine_grid:
         identity["latent_sites"] = "radar-gate fine voxels, independent of clean/faulty LiDAR"
-        identity["latent_channels"] = FINE_CHANNELS
+        identity["latent_channels"] = args.diffusion_channels or FINE_CHANNELS
+    if args.diffusion_channels is not None:
+        identity["diffusion_channels"] = args.diffusion_channels
     # Preserve compatibility with already-running fixed-LR checkpoints.
     if args.lr_halving_patience:
         identity["training"]["lr_halving_patience"] = args.lr_halving_patience
@@ -1302,7 +1321,7 @@ def main() -> None:
             best = best_tuned.get("in_gate", {}).get("iou", -1.0)
         train_loader, n_train = _build_loader(args, "train", limit=args.train_limit,
                                               batch_size=args.batch_size)
-        latent_layout = f"stride-1 latent, {FINE_CHANNELS} channels; " if fine_grid else ""
+        latent_layout = (f"stride-1 latent, {model.diffusion_channels} channels; " if fine_grid else "")
         if shared_grid:
             downsamples = len(model.widths) - 1 - int(args.spconv_one_downsample)
             latent_layout += (f"SpConv widths {'/'.join(map(str, model.widths))}; "

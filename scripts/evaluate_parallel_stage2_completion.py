@@ -16,7 +16,7 @@ from tqdm import tqdm
 from models.lidar_minkowski_ae import build_lidar_autoencoder
 from models.radar_lidar_stage1.sparse import encode_keys
 from models.radar_lidar_stage2.benchmark_backbones import (
-    FINE_GRID_SPCONV, SHARED_GRID_SPCONV, build_backbone,
+    FINE_GRID_SPCONV, SHARED_GRID_SPCONV, build_backbone, diffusion_to_lidar,
 )
 from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.clean_selected_metrics import empty_accumulator, summarize, voxel_centers
@@ -83,7 +83,7 @@ def radar_scored_xyz(rows, decoder, model, conditioner, schedule, device, *,
                          [row["frame_id"] for row in rows], steps=steps,
                          seed=seed, gradient_steps=0, prediction_type=prediction_type,
                          x0_clip=x0_clip)
-    decoded = decode_codes(decoder, parents, correction * scale)
+    decoded = decode_codes(decoder, parents, diffusion_to_lidar(model, correction) * scale)
     logits = gather_logits(decoded.coordinates, decoded.logits, fine)
     if not bool(torch.isfinite(logits).all()):
         raise RuntimeError(f"Radar branch produced nonfinite scores for {rows[0]['frame_id']}")
@@ -380,7 +380,8 @@ def main() -> None:
     if (not 0 <= ground_settings["threshold"] <= 1 or
             not 0 <= radar_settings["threshold"] <= 1.001 or
             not 2 <= ground_settings["steps"] <= 1000 or
-            not 2 <= radar_settings["steps"] <= 1000):
+            not 1 <= radar_settings["steps"] <= 1000 or
+            (radar_settings["steps"] == 1 and radar_settings.get("prediction_type") != "x0")):
         parser.error("Invalid diffusion steps or occupancy threshold")
     view = RangeView(**ground_identity["view"])
     ground_model = build_ground_model(
@@ -396,6 +397,7 @@ def main() -> None:
         lidar_adapter=identity.get("lidar_feature_adapter", False),
         spconv_wide=identity.get("spconv_wide", False),
         spconv_initial_width=identity.get("spconv_initial_width"),
+        diffusion_channels=identity.get("diffusion_channels"),
         point_offsets=identity["training"].get("point_offset_weight", 0) > 0).to(device)
     radar_model.load_state_dict(radar["model"])
     radar_model.eval().requires_grad_(False)

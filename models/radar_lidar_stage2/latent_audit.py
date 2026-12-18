@@ -73,10 +73,14 @@ class LatentAudit:
                 self.measure(f"{name}_after_divisor_present", normalized[present])
         record("radar_before_layernorm", radar)
         record("radar_after_layernorm", model.fusion.radar_adapter[0](radar))
+        compressor = getattr(model, "latent_compressor", None)
+        if compressor is not None:
+            clean_scaled = compressor(clean_scaled)
+            record("clean_lidar_diffusion_latent", clean_scaled)
 
         # Fix the Gaussian sample across forward timesteps so only the schedule changes.
         generator = torch.Generator(device=clean.device).manual_seed(self.seed + int(frame))
-        epsilon = torch.randn(clean.shape, device=clean.device, dtype=clean.dtype,
+        epsilon = torch.randn(clean_scaled.shape, device=clean.device, dtype=clean.dtype,
                               generator=generator)
         record("forward_epsilon", epsilon)
         for t in self.steps:
@@ -120,11 +124,15 @@ class LatentAudit:
                 next_noise = (1 - next_alpha).sqrt() * residual
             return prediction
 
+        trace.diffusion_channels = clean_scaled.shape[1]
         denoised = sample(trace, sites, faulty_scaled, faulty_present, radar, self.schedule,
                           [frame], steps=len(self.steps), seed=self.seed, gradient_steps=0,
                           prediction_type=self.prediction_type, x0_clip=self.x0_clip)
         if step != len(self.steps):
             raise RuntimeError("Sampler did not run all audited steps")
+        expander = getattr(model, "latent_expander", None)
+        if expander is not None:
+            denoised = expander(denoised)
         record("decoder_input_after_rescale", denoised * self.scale)
         np.savez_compressed(self.output / f"{frame}_latent_values.npz", **samples)
         self.frames.append(frame)

@@ -93,6 +93,14 @@
     *) printf 'LIDAR_FEATURE_ADAPTER must be 0 or 1\n' >&2; exit 2 ;;
   esac
   LATENT_SCALE=4
+  case "${DIFFUSION_CHANNELS:-256}" in
+    256) ;;
+    128)
+      DENOISER_NAME="${DENOISER_NAME}_latent128"
+      spconv_options+=(--diffusion-channels 128)
+      ;;
+    *) printf 'DIFFUSION_CHANNELS must be 128 or 256\n' >&2; exit 2 ;;
+  esac
   X0_CLIP=2
   OFFSET_WEIGHT=0
   BATCH_SIZE="${BATCH_SIZE:-}"
