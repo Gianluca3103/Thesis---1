@@ -42,11 +42,16 @@ MAX_SWEEP_GAP_NS = 125_000_000
 MAX_HISTORY_NS = 1_200_000_000
 MAX_POSE_GAP_S = 0.2
 COMPATIBLE_ADAPTER_HASHES = {
-    # The first exporter used a stricter directory lookup, with the same frame
-    # IDs, sensor transforms, stack generation and output format.
+    # LF (GitHub/Linux) and CRLF (Windows archives) for supported exporters.
+    # Their frame IDs, sensor transforms and sweep policy are compatible.
     "59558780315e055c0bd72447952ad3c92a114ce001d162df37df7fa9c795f449",
+    "64f80507a4a76a01d12950c9ac663b1e7ace62464eb422bafbab53140d1743bf",
     "8b3aa3d83e7a41afb75aad19319ad598b976679cce95a4a32085c20ef110ac81",
+    "56c2d95a87ca1ddbce9bc09aad5d3ea6bfd9f1043ea484b1f1ee5aa06460f9a5",
+    "8141fe2b992043607da15d15df2659c3bd0d7c10aba8df49597160e0cb95d8ec",
     "5d04ed995a7141a6d5f45c68d33df208c205bfa8990b19f6ffce1c99178ad08b",
+    "884d1537212b2fa477df63c5aef92e1fba3bcaf5c40bc2d7ce090c38f740b48d",
+    "689b72c37c941aeb30f797b77195b4f182f1b998f22c82144497a8ad8e4cefdd",
 }
 
 
@@ -312,7 +317,8 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     plan = {"dataset": str(raw), "sessions": sessions, "sweeps": SWEEPS,
             "limit_per_recording": args.limit_per_recording, "doppler_sign": args.doppler_sign,
-            "adapter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+            "adapter_sha256": hashlib.sha256(
+                Path(__file__).read_bytes().replace(b"\r\n", b"\n")).hexdigest()}
     if excluded:
         plan["excluded_training_recordings"] = sorted(excluded)
     plan_path = output / "dataset_plan.json"
@@ -324,7 +330,10 @@ def main():
                 and not (output / "lidar" / "ImageSets" / "train.txt").exists()):
             existing["excluded_training_recordings"] = plan["excluded_training_recordings"]
         if existing != plan:
-            raise ValueError(f"Dataset plan changed. Use a fresh output directory instead of {output}")
+            changed = sorted(key for key in existing.keys() | plan.keys()
+                             if existing.get(key) != plan.get(key))
+            raise ValueError(f"Dataset plan differs in {', '.join(changed)}. "
+                             f"Check the saved settings in {plan_path}.")
     write_json(plan_path, plan)
     tasks = [(raw / name, split, index, output, args.limit_per_recording, args.doppler_sign,
               args.minimum_free_gib * 2**30)
