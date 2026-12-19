@@ -40,6 +40,11 @@ MAX_NEWEST_AGE_NS = 75_000_000
 MAX_SWEEP_GAP_NS = 125_000_000
 MAX_HISTORY_NS = 1_200_000_000
 MAX_POSE_GAP_S = 0.2
+COMPATIBLE_ADAPTER_HASHES = {
+    # The first exporter used a stricter directory lookup, with the same frame
+    # IDs, sensor transforms, stack generation and output format.
+    "59558780315e055c0bd72447952ad3c92a114ce001d162df37df7fa9c795f449",
+}
 
 
 def discover_sessions(raw):
@@ -57,16 +62,46 @@ def discover_sessions(raw):
     return {name: HOLDOUT.get(name, "train") for name in sessions}
 
 
+def timestamp_binaries(paths):
+    return [path for path in paths
+            if path.suffix.casefold() == ".bin" and path.stem.isascii()
+            and path.stem.isdecimal() and path.is_file()]
+
+
+def aeva_scans(session):
+    canonical = session / "LiDAR" / "Aeva"
+    scans = timestamp_binaries(canonical.iterdir()) if canonical.is_dir() else []
+    if not scans:
+        named_aeva, lidar_only, archives = [], [], []
+        for directory, _, filenames in os.walk(session, followlinks=False):
+            folder = Path(directory)
+            parts = folder.relative_to(session).parts
+            tokens = [set(re.findall(r"[a-z0-9]+", part.casefold())) for part in parts]
+            is_aeva = any("aeva" in words for words in tokens)
+            is_lidar = any("lidar" in words for words in tokens)
+            if is_aeva or is_lidar:
+                found = timestamp_binaries(folder / name for name in filenames)
+                (named_aeva if is_aeva else lidar_only).extend(found)
+            archives.extend(folder / name for name in filenames
+                            if re.search(r"aeva|lidar", name, re.I)
+                            and name.casefold().endswith((".zip", ".7z", ".tar", ".tar.gz")))
+        scans = named_aeva or lidar_only
+        if not scans:
+            archives = ", ".join(str(path.relative_to(session)) for path in archives[:4])
+            hint = f" Extract the LiDAR archive in this recording: {archives}." if archives else ""
+            raise FileNotFoundError(
+                f"No timestamp-named Aeva .bin files in a LiDAR/Aeva folder under {session}.{hint}")
+        if len({path.parent for path in scans}) > 1:
+            folders = sorted({str(path.parent.relative_to(session)) for path in scans})
+            raise ValueError(f"Multiple Aeva point-cloud folders in {session}: {folders}")
+    scans.sort(key=lambda path: int(path.stem))
+    if len({int(path.stem) for path in scans}) != len(scans):
+        raise ValueError(f"Duplicate Aeva timestamps in {session}")
+    return scans
+
+
 def session_inputs(session):
-    lidar_dir = session / "LiDAR" / "Aeva"
-    if not lidar_dir.is_dir():
-        lidar_dir = next(
-            (p for p in session.rglob("Aeva") if p.is_dir() and p.parent.name.lower() == "lidar"),
-            lidar_dir,
-        )
-    lidar = sorted(lidar_dir.glob("*.bin"), key=lambda path: int(path.stem))
-    if not lidar:
-        raise FileNotFoundError(f"No Aeva point clouds in {session}")
+    lidar = aeva_scans(session)
     radar_times, radar = radar_paths(str(session))
     if len(radar) < SWEEPS:
         raise ValueError(f"Fewer than {SWEEPS} Continental sweeps in {session}")
@@ -154,10 +189,6 @@ def stacked_radar(timestamp, radar, times, lidar_gt, radar_gt, imu_from_lidar, l
 
 def convert_session(task):
     session, split, ordinal, target, limit, sign, reserve = task
-    inputs = session_inputs(session)
-    lidar, *radar_input = inputs
-    if len(lidar) >= 1_000_000:
-        raise ValueError(f"Recording too long for numeric frame IDs: {session}")
     receipt = target / "recordings" / f"{session.name}.json"
     lidar_root = target / "lidar" / "training"
     radar_root = target / VARIANT / "training"
@@ -167,6 +198,9 @@ def convert_session(task):
                for frame, _stamp in report["frames"] for root in (lidar_root, radar_root)
                for modality, extension in (("velodyne", ".bin"), ("calib", ".txt"))):
             return report
+    lidar, *radar_input = session_inputs(session)
+    if len(lidar) >= 1_000_000:
+        raise ValueError(f"Recording too long for numeric frame IDs: {session}")
     frames, skipped = [], []
     for index, path in enumerate(lidar):
         if limit is not None and len(frames) >= limit:
@@ -225,8 +259,12 @@ def main():
             "limit_per_recording": args.limit_per_recording, "doppler_sign": args.doppler_sign,
             "adapter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
     plan_path = output / "dataset_plan.json"
-    if plan_path.is_file() and json.loads(plan_path.read_text()) != plan:
-        raise ValueError(f"Dataset plan changed. Use a fresh output directory instead of {output}")
+    if plan_path.is_file():
+        existing = json.loads(plan_path.read_text())
+        if existing.get("adapter_sha256") in COMPATIBLE_ADAPTER_HASHES:
+            existing["adapter_sha256"] = plan["adapter_sha256"]
+        if existing != plan:
+            raise ValueError(f"Dataset plan changed. Use a fresh output directory instead of {output}")
     write_json(plan_path, plan)
     tasks = [(raw / name, split, index, output, args.limit_per_recording, args.doppler_sign,
               args.minimum_free_gib * 2**30)
