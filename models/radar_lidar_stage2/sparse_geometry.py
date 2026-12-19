@@ -40,6 +40,21 @@ class Stage2Grid:
 GRID = Stage2Grid()
 
 
+def voxel_indices_in_grid(xyz: torch.Tensor, grid: Stage2Grid = GRID
+                          ) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the physical ROI mask and the XYZ voxel index of each kept point."""
+    minimum = xyz.new_tensor(grid.minimum_xyz)
+    maximum = xyz.new_tensor(grid.maximum_xyz)
+    size = xyz.new_tensor(grid.voxel_xyz)
+    inside = ((xyz >= minimum) & (xyz < maximum)).all(-1)
+    cells = torch.floor((xyz[inside] - minimum) / size).long()
+    # Subtracting a negative minimum can round a point just inside the upper
+    # bound onto the outer face. The physical mask already rejects points
+    # actually on or beyond that face.
+    upper = cells.new_tensor(grid.shape_zyx[::-1]) - 1
+    return inside, torch.minimum(cells, upper)
+
+
 def sorted_unique(coords: torch.Tensor, shape_zyx: tuple[int, int, int]) -> torch.Tensor:
     if coords.ndim != 2 or coords.shape[1] != 4:
         raise ValueError("Expected [N,4] batch,z,y,x sparse coordinates")
@@ -146,14 +161,11 @@ def voxelize_means(points_xyz: torch.Tensor, *, grid: Stage2Grid = GRID
     xyz = points_xyz[:, :3]
     if xyz.ndim != 2 or xyz.shape[1] != 3:
         raise ValueError("LiDAR XYZ must be [N,3]")
-    minimum = xyz.new_tensor(grid.minimum_xyz)
-    maximum = xyz.new_tensor(grid.maximum_xyz)
-    size = xyz.new_tensor(grid.voxel_xyz)
-    xyz = xyz[((xyz >= minimum) & (xyz < maximum)).all(-1)]
+    inside, ijk = voxel_indices_in_grid(xyz, grid)
+    xyz = xyz[inside]
     if not len(xyz):
         return torch.empty((0, 4), dtype=torch.long, device=points_xyz.device), \
             points_xyz.new_empty((0, 3))
-    ijk = torch.floor((xyz - minimum) / size).long()
     coords = torch.cat((torch.zeros((len(ijk), 1), dtype=torch.long,
                                     device=ijk.device), ijk[:, [2, 1, 0]]), dim=1)
     keys = encode_keys(coords, grid.shape_zyx)

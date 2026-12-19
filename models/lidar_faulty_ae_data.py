@@ -8,13 +8,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import numpy as np
 from torch.utils.data import Dataset
 
 from Fault_Localization_Model.vod_dataset.vod_io import discover_vod_frames
 from models.radar_lidar_stage2.fault_data import load_faulty
 from models.radar_lidar_stage2.mild_fault_data import PARTIAL_ONLY_VERSION
-from models.radar_lidar_stage2.sparse_geometry import GRID
+from models.lidar_minkowski_ae_data import voxelize_lidar_xyz
 
 
 class FaultyVoxelFrames(Dataset):
@@ -40,12 +39,7 @@ class FaultyVoxelFrames(Dataset):
     def __getitem__(self, index):
         frame_id = self.frames[index].frame_id
         xyz = load_faulty(self.fault_root, self.split, frame_id).numpy()
-        minimum = np.asarray(GRID.minimum_xyz, dtype=np.float32)
-        maximum = np.asarray(GRID.maximum_xyz, dtype=np.float32)
-        size = np.asarray(GRID.voxel_xyz, dtype=np.float32)
-        inside = np.all((xyz >= minimum) & (xyz < maximum), axis=1)
-        cells = np.floor((xyz[inside] - minimum) / size).astype(np.int32)
-        cells = np.unique(cells, axis=0).astype(np.int32, copy=False)
+        cells = voxelize_lidar_xyz(xyz)
         if len(cells) == 0:
             raise ValueError(f"Faulty LiDAR frame has no occupied Stage-II cells: {frame_id}")
         return {"frame_id": frame_id, "cells": cells}

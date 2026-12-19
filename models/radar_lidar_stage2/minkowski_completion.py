@@ -13,7 +13,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from models.lidar_minkowski_ae import FineVoxelAutoencoder, SparseVoxelAutoencoder, _inside, _keys
-from models.radar_lidar_stage2.sparse_geometry import GRID
+from models.radar_lidar_stage2.sparse_geometry import GRID, voxel_indices_in_grid
 
 try:
     import MinkowskiEngine as ME
@@ -30,12 +30,8 @@ def voxelize_bxyz(points: torch.Tensor, batch_ids: torch.Tensor) -> torch.Tensor
     """Occupied Stage-II voxel coordinates, sorted and unique in BXYZ order."""
     if points.ndim != 2 or points.shape[1] != 3 or batch_ids.shape != (len(points),):
         raise ValueError("Expected XYZ points and one batch ID per point")
-    minimum = points.new_tensor(GRID.minimum_xyz)
-    maximum = points.new_tensor(GRID.maximum_xyz)
-    size = points.new_tensor(GRID.voxel_xyz)
-    valid = ((points >= minimum) & (points < maximum)).all(1)
-    cells = torch.floor((points[valid] - minimum) / size).int()
-    return torch.unique(torch.cat((batch_ids[valid, None].int(), cells), 1), dim=0)
+    valid, cells = voxel_indices_in_grid(points)
+    return torch.unique(torch.cat((batch_ids[valid, None].int(), cells.int()), 1), dim=0)
 
 
 def radar_parent_sites(fine_zyx: list[torch.Tensor], device: torch.device, *,

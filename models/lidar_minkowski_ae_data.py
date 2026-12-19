@@ -19,15 +19,18 @@ from models.radar_lidar_stage2.sparse_geometry import GRID
 def voxelize_clean_lidar(points: np.ndarray, lidar_from_radar: np.ndarray) -> np.ndarray:
     """Return unique XYZ voxel indices; never cap the number of LiDAR points."""
     cropped = crop_lidar_to_radar_fov(points, lidar_from_radar)
-    xyz = np.asarray(cropped[:, :3], dtype=np.float32)
+    return voxelize_lidar_xyz(cropped[:, :3])
+
+
+def voxelize_lidar_xyz(points: np.ndarray) -> np.ndarray:
+    xyz = np.asarray(points, dtype=np.float32)
     minimum = np.asarray(GRID.minimum_xyz, dtype=np.float32)
     maximum = np.asarray(GRID.maximum_xyz, dtype=np.float32)
     size = np.asarray(GRID.voxel_xyz, dtype=np.float32)
     inside = np.all((xyz >= minimum) & (xyz < maximum), axis=1)
     cells = np.floor((xyz[inside] - minimum) / size).astype(np.int32)
     shape_xyz = np.asarray(GRID.shape_zyx[::-1], dtype=np.int32)
-    cells = cells[np.all((cells >= 0) & (cells < shape_xyz), axis=1)]
-    return np.unique(cells, axis=0).astype(np.int32, copy=False)
+    return np.unique(np.minimum(cells, shape_xyz - 1), axis=0)
 
 
 def occupancy_counts(predicted: np.ndarray, target: np.ndarray) -> dict[str, int]:

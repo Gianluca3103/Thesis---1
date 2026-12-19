@@ -6,7 +6,7 @@ import torch
 
 from models.radar_lidar_stage1.sparse import encode_keys
 
-from .sparse_geometry import GRID, Stage2Grid
+from .sparse_geometry import GRID, Stage2Grid, voxel_indices_in_grid
 
 
 def voxelize_means_batched(points_xyz: torch.Tensor,
@@ -21,16 +21,12 @@ def voxelize_means_batched(points_xyz: torch.Tensor,
             point_batch_ids.device != xyz.device or
             point_batch_ids.dtype not in (torch.int32, torch.int64)):
         raise ValueError("Point batch IDs must be an integer [N] tensor on the point device")
-    minimum = xyz.new_tensor(grid.minimum_xyz)
-    maximum = xyz.new_tensor(grid.maximum_xyz)
-    size = xyz.new_tensor(grid.voxel_xyz)
-    inside = ((xyz >= minimum) & (xyz < maximum)).all(-1)
+    inside, ijk = voxel_indices_in_grid(xyz, grid)
     batch_ids = point_batch_ids[inside].long()
     xyz = xyz[inside]
     if not len(xyz):
         return (torch.empty((0, 4), dtype=torch.long, device=points_xyz.device),
                 points_xyz.new_empty((0, 3)))
-    ijk = torch.floor((xyz - minimum) / size).long()
     coords = torch.cat((batch_ids[:, None], ijk[:, [2, 1, 0]]), dim=1)
     keys = encode_keys(coords, grid.shape_zyx)
     unique, inverse = torch.unique(keys, sorted=True, return_inverse=True)

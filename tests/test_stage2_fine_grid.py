@@ -5,6 +5,7 @@ from unittest.mock import patch
 import torch
 
 from models.lidar_minkowski_ae import FineVoxelAutoencoder
+from models.lidar_minkowski_ae_data import voxelize_lidar_xyz
 from models.radar_lidar_crossmodal_v1.radar_self_autoencoder import SLOTS, target_slots
 from models.radar_lidar_stage1.sparse import SparseSites
 from models.radar_lidar_stage2.benchmark_backbones import CommonFusion
@@ -12,10 +13,23 @@ from models.radar_lidar_stage2.benchmark_conditioning import _shared_radar_sites
 from models.radar_lidar_stage2.fine_grid_latent import FINE_CHANNELS, FINE_GRID, FineVoxelLatent
 from models.radar_lidar_stage2.minkowski_completion import decode_codes, radar_parent_sites, voxelize_bxyz
 from models.radar_lidar_stage2.point_offsets import RadarPointOffsetHead, offset_point_xyz
+from models.radar_lidar_stage2.sparse_batch import voxelize_means_batched
+from models.radar_lidar_stage2.sparse_geometry import GRID, voxelize_means
 from scripts.train_stage2_minkowski_completion import _clean_centroid_offsets, _epoch, _evaluate
 
 
 class FineGridTest(unittest.TestCase):
+    def test_rounding_at_upper_boundary_keeps_only_in_bounds_points(self):
+        upper = torch.tensor(GRID.maximum_xyz)
+        edge = torch.nextafter(upper, torch.zeros_like(upper))
+        points = torch.stack((edge, upper))
+        batch = torch.tensor([0, 0])
+        self.assertEqual(voxelize_bxyz(points, batch).tolist(), [[0, 159, 159, 15]])
+        self.assertEqual(voxelize_lidar_xyz(points.numpy()).tolist(), [[159, 159, 15]])
+        for coords, means in (voxelize_means(points), voxelize_means_batched(points, batch)):
+            self.assertEqual(coords.tolist(), [[0, 15, 159, 159]])
+            torch.testing.assert_close(means, edge[None])
+
     def test_radar_offsets_target_clean_centroids_and_stay_inside_voxels(self):
         cells = torch.tensor([[0, 3, 2, 1], [1, 3, 2, 1]], dtype=torch.int32)
         centers = FINE_GRID.centers_xyz(cells[:, [0, 3, 2, 1]])
