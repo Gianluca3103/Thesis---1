@@ -52,7 +52,13 @@ COMPATIBLE_ADAPTER_HASHES = {
     "5d04ed995a7141a6d5f45c68d33df208c205bfa8990b19f6ffce1c99178ad08b",
     "884d1537212b2fa477df63c5aef92e1fba3bcaf5c40bc2d7ce090c38f740b48d",
     "689b72c37c941aeb30f797b77195b4f182f1b998f22c82144497a8ad8e4cefdd",
+    "85d7e55fd02f2e0e5a13e7db62c9aae8e52b3b31174f1602403f0ab96e00dc31",
+    "00d84a8be003d1cf5ad07586d27c071382e90b00db5b264682c779b170a6d322",
 }
+
+
+class MissingAevaScans(FileNotFoundError):
+    """A recording has no extracted timestamped Aeva input."""
 
 
 def discover_sessions(raw):
@@ -89,11 +95,14 @@ def timestamp_binaries(paths):
 
 
 def aeva_scans(session):
+    def fail_walk(error):
+        raise error
+
     canonical = session / "LiDAR" / "Aeva"
     scans = timestamp_binaries(canonical.iterdir()) if canonical.is_dir() else []
     if not scans:
         named_aeva, lidar_only, archives = [], [], []
-        for directory, _, filenames in os.walk(session, followlinks=False):
+        for directory, _, filenames in os.walk(session, onerror=fail_walk, followlinks=False):
             folder = Path(directory)
             parts = folder.relative_to(session).parts
             tokens = [set(re.findall(r"[a-z0-9]+", part.casefold())) for part in parts]
@@ -109,7 +118,7 @@ def aeva_scans(session):
         if not scans:
             archives = ", ".join(str(path.relative_to(session)) for path in archives[:4])
             hint = f" Extract the LiDAR archive in this recording: {archives}." if archives else ""
-            raise FileNotFoundError(
+            raise MissingAevaScans(
                 f"No timestamp-named Aeva .bin files in a LiDAR/Aeva folder under {session}.{hint}")
         if len({path.parent for path in scans}) > 1:
             folders = sorted({str(path.parent.relative_to(session)) for path in scans})
@@ -133,6 +142,20 @@ def session_inputs(session):
     radar_extrinsic = unique_file(session, "Continental_LiDAR.txt")
     imu_from_lidar, lidar_from_radar = _sensor_extrinsics(str(imu_extrinsic), str(radar_extrinsic))
     return (lidar, radar, np.asarray(radar_times), lidar_gt, radar_gt, imu_from_lidar, lidar_from_radar)
+
+
+def exclude_missing_aeva(raw, output, sessions, excluded):
+    for name, split in sessions.items():
+        if name in excluded or (output / "recordings" / f"{name}.json").is_file():
+            continue
+        try:
+            aeva_scans(raw / name)
+        except MissingAevaScans as error:
+            if split != "train":
+                raise MissingAevaScans(f"Held-out {split} recording {name} has no usable Aeva data: {error}") from error
+            print(f"Skipping {name}: {error}", flush=True)
+            excluded.add(name)
+    check_exclusions(sessions, excluded)
 
 
 def write_atomic(path, data):
@@ -303,8 +326,12 @@ def main():
     if output == raw or raw in output.parents:
         parser.error("Output must be outside the raw dataset")
     sessions = discover_sessions(raw)
-    excluded = set(args.exclude_training_recording)
+    plan_path = output / "dataset_plan.json"
+    existing = json.loads(plan_path.read_text()) if plan_path.is_file() else None
+    old_excluded = set(existing.get("excluded_training_recordings", [])) if existing else set()
+    excluded = old_excluded | set(args.exclude_training_recording)
     check_exclusions(sessions, excluded)
+    exclude_missing_aeva(raw, output, sessions, excluded)
     for name in sorted(excluded):
         print(f"Excluding training recording: {name}", flush=True)
     if args.plan_only:
@@ -321,12 +348,10 @@ def main():
                 Path(__file__).read_bytes().replace(b"\r\n", b"\n")).hexdigest()}
     if excluded:
         plan["excluded_training_recordings"] = sorted(excluded)
-    plan_path = output / "dataset_plan.json"
-    if plan_path.is_file():
-        existing = json.loads(plan_path.read_text())
+    if existing is not None:
         if existing.get("adapter_sha256") in COMPATIBLE_ADAPTER_HASHES:
             existing["adapter_sha256"] = plan["adapter_sha256"]
-        if (excluded and "excluded_training_recordings" not in existing
+        if (old_excluded < excluded
                 and not (output / "lidar" / "ImageSets" / "train.txt").exists()):
             existing["excluded_training_recordings"] = plan["excluded_training_recordings"]
         if existing != plan:
