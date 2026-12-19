@@ -25,6 +25,8 @@ from Fault_Localization_Model.hercules_dataset import (
 )
 from Fault_Localization_Model.hercules_tracking import compensate_doppler
 from Fault_Localization_Model.vod_dataset.lossless_rows import MAGIC, decode_rows, encode_rows
+from Fault_Localization_Model.vod_dataset.aeva_reference import AEVA_MAGIC, encode_aeva_reference
+from Fault_Localization_Model.vod_dataset.vod_io import load_vod_lidar
 
 
 HOLDOUT = {
@@ -54,6 +56,8 @@ COMPATIBLE_ADAPTER_HASHES = {
     "689b72c37c941aeb30f797b77195b4f182f1b998f22c82144497a8ad8e4cefdd",
     "85d7e55fd02f2e0e5a13e7db62c9aae8e52b3b31174f1602403f0ab96e00dc31",
     "00d84a8be003d1cf5ad07586d27c071382e90b00db5b264682c779b170a6d322",
+    "286b092482b0680aacb53caa05aca1b0732739c8b5e8083c225a674cf773f8fa",
+    "88f35e177f2aca32e8346b63232171a9160a63eaae6d76feac998b979dd285ae",
 }
 
 
@@ -188,13 +192,36 @@ def compact_existing_file(path):
 
 
 def compact_existing_pairs(target, pool):
-    paths = sorted(path for sensor in ("lidar", VARIANT)
-                   for path in (target / sensor / "training" / "velodyne").glob("*.bin"))
+    paths = sorted((target / VARIANT / "training" / "velodyne").glob("*.bin"))
     if not paths:
         return
     saved = sum(tqdm(pool.map(compact_existing_file, paths, chunksize=16), total=len(paths),
-                     desc="Compress existing pairs", unit="file"))
-    print(f"Existing pair compression reclaimed {saved / 2**30:.2f} GiB", flush=True)
+                     desc="Compress existing radar pairs", unit="file"))
+    print(f"Existing radar compression reclaimed {saved / 2**30:.2f} GiB", flush=True)
+
+
+def reference_existing_lidar(task):
+    session, _split, ordinal, target, *_ = task
+    directory = target / "lidar" / "training" / "velodyne"
+    saved = 0
+    if not directory.is_dir():
+        return saved
+    for index, source in enumerate(aeva_scans(session)):
+        cached = directory / f"{ordinal * 1_000_000 + index:09d}.bin"
+        if not cached.is_file():
+            continue
+        with cached.open("rb") as stream:
+            if stream.read(len(AEVA_MAGIC)) == AEVA_MAGIC:
+                continue
+        reference = encode_aeva_reference(source)
+        if cached.stat().st_size <= len(reference):
+            continue
+        if load_vod_lidar(cached).tobytes() != load_hercules_lidar(source).tobytes():
+            raise ValueError(f"Cached LiDAR differs from the original Aeva scan: {cached} ({source})")
+        previous_size = cached.stat().st_size
+        write_atomic(cached, reference)
+        saved += previous_size - len(reference)
+    return saved
 
 
 def calibration(transform):
@@ -292,7 +319,7 @@ def convert_session(task):
             raise ValueError(f"No finite LiDAR returns in {path}")
         if len(frames) % 32 == 0 and shutil.disk_usage(target).free < reserve:
             raise OSError(f"Free-space reserve reached in {target}")
-        write_atomic(lidar_bin, encode_rows(clean.tobytes()))
+        write_atomic(lidar_bin, encode_aeva_reference(path))
         write_atomic(radar_bin, encode_rows(radar.tobytes()))
         # A common compatibility frame at the Aeva origin. The VoD reader
         # recovers this measured transform and uses it for the radar FOV crop.
@@ -365,6 +392,9 @@ def main():
              for index, (name, split) in enumerate(sessions.items(), start=1)
              if name not in excluded]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        recovered = sum(tqdm(pool.map(reference_existing_lidar, tasks), total=len(tasks),
+                             desc="Reference original Aeva scans", unit="recording"))
+        print(f"Aeva references reclaimed {recovered / 2**30:.2f} GiB", flush=True)
         compact_existing_pairs(output, pool)
         reports = list(tqdm(pool.map(convert_session, tasks), total=len(tasks), unit="recording",
                             desc="HeRCULES 20-sweep pairs"))

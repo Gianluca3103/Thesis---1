@@ -11,6 +11,7 @@ from typing import Sequence
 import numpy as np
 
 from .lossless_rows import MAGIC, decode_rows
+from .aeva_reference import AEVA_MAGIC, read_aeva_reference
 
 
 VOD_LIDAR_FIELDS = ("x", "y", "z", "reflectivity")
@@ -62,6 +63,8 @@ def _read_float32_rows(
     path = Path(path)
     with path.open("rb") as stream:
         prefix = stream.read(len(MAGIC))
+        if prefix == AEVA_MAGIC and columns == 4:
+            return read_aeva_reference(stream.read())
         if prefix == MAGIC:
             raw = decode_rows(prefix + stream.read())
             values = np.frombuffer(raw, dtype="<f4")

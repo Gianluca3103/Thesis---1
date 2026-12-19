@@ -14,6 +14,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
 from .vod_dataset.vod_io import VODFrame, _named_transform
+from .vod_dataset.aeva_reference import load_aeva_points
 from .vod_dataset.radar_accumulation import (
     RadarTemporalFilterConfig, filter_accumulated_radar_points,
 )
@@ -33,11 +34,7 @@ CONTINENTAL_DTYPE = np.dtype({
 })
 
 def load_hercules_lidar(path):
-    raw = np.fromfile(path, dtype=np.uint8)
-    if raw.size % 29:
-        raise ValueError(f'Malformed 29-byte Aeva records: {path}')
-    points = raw.reshape(-1, 29)[:, :16].copy().view('<f4').reshape(-1, 4)
-    return points[np.isfinite(points).all(axis=1)]
+    return load_aeva_points(path)
 
 @lru_cache(maxsize=128)
 def load_continental(path):
