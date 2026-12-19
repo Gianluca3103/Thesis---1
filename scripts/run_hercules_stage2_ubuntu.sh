@@ -23,8 +23,8 @@ case "$MODE" in
     AE_EPOCHS=1
     STAGE2_EPOCHS=1
     ;;
-  run) ;;
-  *) printf 'Usage: %s [plan|smoke|run]\n' "$0" >&2; exit 2 ;;
+  cache|run) ;;
+  *) printf 'Usage: %s [plan|smoke|cache|run]\n' "$0" >&2; exit 2 ;;
 esac
 if [[ -n "${HERCULES_EXCLUDE_TRAINING:-}" ]]; then
   options+=(--exclude-training-recording "$HERCULES_EXCLUDE_TRAINING")
@@ -79,6 +79,10 @@ done
   --output-root "$REGIONS" --split all
 "$STAGE2_PY" -u "$HERE/cache_stage2_active_reconstruction.py" \
   --vod-root "$VOD" --cache-root "$CACHE" --workers "$DATA_WORKERS" --split all --parent-stride 1
+if [[ "$MODE" == cache ]]; then
+  printf '\nHeRCULES caches ready: %s\n' "$CACHE"
+  exit 0
+fi
 
 printf '\n[3/5] Train the clean LiDAR autoencoder and both VoxelNet conditioners\n'
 export BASE CACHE VOD WORKERS
