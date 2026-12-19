@@ -210,8 +210,12 @@
       printf 'Set RADAR_ABLATION or RADAR_GROUND_CONFIG before preparing targets\n' >&2
       exit 2
     fi
+    target_storage=()
+    if [[ "${RADAR_GROUND_MASK_ONLY:-0}" == 1 ]]; then
+      target_storage=(--mask-only)
+    fi
     "$STAGE2_PY" -u -m scripts.prepare_stage2_radar_ground "${geometry_args[@]}" \
-      --latent-scale "$LATENT_SCALE" "${ground_options[@]}"
+      --latent-scale "$LATENT_SCALE" "${ground_options[@]}" "${target_storage[@]}"
     exit
   fi
   if [[ "$WORKERS" != 0 ]]; then

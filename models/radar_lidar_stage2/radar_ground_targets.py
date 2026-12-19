@@ -150,6 +150,24 @@ class RadarGroundCache:
             tmp.unlink(missing_ok=True)
 
 
+def pack_ground_target(data: dict) -> dict:
+    """Keep supervision labels and omit latents reproducible by the frozen encoder."""
+    data = {key: value for key, value in data.items() if key != "latent"}
+    mask = data.get("ground_mask")
+    if mask is not None:
+        data["ground_mask_bits"] = torch.from_numpy(np.packbits(mask.numpy()))
+        data["ground_mask_size"] = mask.numel()
+        del data["ground_mask"]
+    return data
+
+
+def ground_target_mask(data: dict) -> torch.Tensor | None:
+    if "ground_mask_bits" in data:
+        mask = np.unpackbits(data["ground_mask_bits"].numpy(), count=data["ground_mask_size"])
+        return torch.from_numpy(mask.astype(np.bool_))
+    return data["ground_mask"]
+
+
 class RadarGroundRows:
     def __init__(self, rows, cache: RadarGroundCache, limit: int | None):
         self.rows = rows
@@ -172,14 +190,15 @@ class RadarGroundRows:
     def __getitem__(self, index):
         row = self.rows[self.indices[index]]
         cached = self.cache.load(row["frame_id"])
-        mask = cached["ground_mask"]
+        mask = ground_target_mask(cached)
         xyz = row["full_clean_xyz"]
         if mask.shape != (len(xyz),):
             raise ValueError(f"Clean LiDAR shape changed for {row['frame_id']}. Rebuild radar targets.")
         row["clean_ground_mask"] = mask
         row["non_ground_xyz"] = xyz[~mask]
         row["radar_target_xyz"] = row["non_ground_xyz"] if self.cache.identity["remove_ground_from_target"] else xyz
-        row["radar_target_latent"] = cached["latent"]
+        if "latent" in cached:
+            row["radar_target_latent"] = cached["latent"]
         row["radar_ground_regions"] = cached["regions"]
         row["missing_non_ground"] = cached["missing_non_ground"]
         row["missing_ground_only"] = cached["missing_ground_only"]

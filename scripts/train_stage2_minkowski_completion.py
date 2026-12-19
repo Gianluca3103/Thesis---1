@@ -210,7 +210,7 @@ def _target_name(rows):
 
 
 def _clean_target_codes(rows, autoencoder, clean, parents):
-    if "radar_target_latent" not in rows[0]:
+    if not all("radar_target_latent" in row for row in rows):
         latent = autoencoder.encode(clean)
         return gather_codes(latent.C, latent.F, parents)
     cells, codes = [], []

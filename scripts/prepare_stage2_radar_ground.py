@@ -23,7 +23,9 @@ from models.radar_lidar_stage2.radar_ground_targets import (
     RadarGroundCache,
     RadarReconstruction,
     atomic_json,
+    ground_target_mask,
     label_ground_and_regions,
+    pack_ground_target,
 )
 from models.radar_lidar_stage2.sparse_batch import voxelize_means_batched
 from models.radar_lidar_stage2.sparse_geometry import GRID
@@ -111,7 +113,8 @@ class FrozenAutoencoderAudit:
         }
 
 
-def prepare_frame(row, frame, region, autoencoder, config, device, audit, threshold):
+def prepare_frame(row, frame, region, autoencoder, config, device, audit, threshold,
+                  *, save_latent=True):
     clean = row["full_clean_xyz"]
     gate = gate_bxyz(row, device)
     centers, _ = voxel_centers_and_scale(gate.cpu())
@@ -133,19 +136,34 @@ def prepare_frame(row, frame, region, autoencoder, config, device, audit, thresh
         in_fault = fault_sector(missing_centers.numpy(), region, voxel_margin=True)
         missing = missing[torch.as_tensor(in_fault, device=device)]
     missing_non_ground = int(torch.isin(_keys(missing), _keys(non_ground_cells)).sum())
-    if config.remove_ground_from_target or audit is not None:
+    if audit is not None or (save_latent and config.remove_ground_from_target):
         non_ground_latent = autoencoder.encode(non_ground_cells)
-    if not config.remove_ground_from_target or audit is not None:
+    if audit is not None or (save_latent and not config.remove_ground_from_target):
         full_latent = autoencoder.encode(full_cells)
     if audit is not None:
         audit.add(autoencoder, non_ground_xyz, full_cells, non_ground_latent, full_latent, threshold=threshold)
-    latent = non_ground_latent if config.remove_ground_from_target else full_latent
-    sites = torch.isin(_keys(latent.C), _keys(gate))
-    return {"ground_mask": mask,
+    data = {"ground_mask": mask,
             "regions": None if regions is None else torch.from_numpy(regions),
             "missing_non_ground": missing_non_ground,
-            "missing_ground_only": len(missing) - missing_non_ground,
-            "latent": (latent.C[sites, 1:].cpu(), latent.F[sites].cpu())}
+            "missing_ground_only": len(missing) - missing_non_ground}
+    if save_latent:
+        latent = non_ground_latent if config.remove_ground_from_target else full_latent
+        sites = torch.isin(_keys(latent.C), _keys(gate))
+        data["latent"] = (latent.C[sites, 1:].cpu(), latent.F[sites].cpu())
+    return data
+
+
+def compact_ground_targets(cache: RadarGroundCache, split: str) -> None:
+    saved_bytes = 0
+    files = sorted(cache.path.glob("*.pt"))
+    for path in tqdm(files, desc=f"Compact radar targets {split}", unit="frame"):
+        saved = cache.load(path.stem)
+        if "latent" in saved or saved.get("ground_mask") is not None:
+            before = path.stat().st_size
+            cache.save(path.stem, pack_ground_target(saved))
+            saved_bytes += before - path.stat().st_size
+    if files:
+        print(f"{split} target cache reclaimed {saved_bytes / 2**30:.2f} GiB", flush=True)
 
 
 def prepare_split(args, split, config, autoencoder, device):
@@ -175,9 +193,12 @@ def prepare_split(args, split, config, autoencoder, device):
         else:
             row = rows[i]
             saved = prepare_frame(row, frame, rows.fault_regions.get(frame_id), autoencoder,
-                                  config, device, audit, args.occupancy_threshold)
+                                  config, device, audit, args.occupancy_threshold,
+                                  save_latent=not args.mask_only)
+            if args.mask_only:
+                saved = pack_ground_target(saved)
             cache.save(frame_id, saved)
-        if saved["ground_mask"] is not None:
+        if ground_target_mask(saved) is not None:
             labelled.append(frame_id)
             annotated += saved["regions"] is not None
     if not labelled:
@@ -206,6 +227,8 @@ def main():
     parser.add_argument("--min-distinct-radar-voxels", type=int, default=6)
     parser.add_argument("--latent-scale", type=float, default=1.0)
     parser.add_argument("--occupancy-threshold", type=float, default=0.5)
+    parser.add_argument("--mask-only", action="store_true",
+                        help="Pack ground masks and compute frozen target latents during training")
     args = parser.parse_args()
     args.radar_encoder = "voxel"
     if not math.isfinite(args.latent_scale) or args.latent_scale <= 0 or not 0 < args.occupancy_threshold < 1:
@@ -223,6 +246,9 @@ def main():
     autoencoder.load_state_dict(saved["model_state"])
     autoencoder.eval().requires_grad_(False)
     with torch.inference_mode():
+        if args.mask_only:
+            for split in ("val", "train", "test"):
+                compact_ground_targets(RadarGroundCache(args, split, config), split)
         for split in ("val", "train", "test"):
             prepare_split(args, split, config, autoencoder, device)
 
