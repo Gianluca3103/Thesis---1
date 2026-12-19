@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -9,8 +10,40 @@ from pathlib import Path
 
 import torch
 
+from Fault_Localization_Model.vod_dataset.vod_io import (
+    load_vod_lidar, load_vod_radar_to_lidar,
+)
+from models.radar_lidar_stage1.radar_fov import crop_lidar_to_radar_fov
 
 VERSION = 1
+REFERENCE_STORAGE = "aligned_pair_reference_v1"
+LEGACY_SOURCE_HASH = "72f8d7d2d8c49f9ba88d7864e0f8f73f815329cf3f3773a9fd0880ef9a4e752d"
+
+
+@dataclass(frozen=True)
+class CleanPair:
+    points: Path
+    lidar_calibration: Path
+    radar_calibration: Path
+    half_fov_deg: float | None
+    max_range_m: float | None
+
+
+def load_fixed_clean(source: Path | CleanPair, frame_id: str) -> torch.Tensor:
+    if isinstance(source, CleanPair):
+        points = load_vod_lidar(source.points)
+        if source.half_fov_deg is not None:
+            transform = load_vod_radar_to_lidar(source.lidar_calibration, source.radar_calibration)
+            points = crop_lidar_to_radar_fov(
+                points, transform, half_fov_deg=source.half_fov_deg,
+                max_range_m=source.max_range_m)
+        return torch.from_numpy(points.copy())
+    saved = torch.load(source, map_location="cpu", weights_only=True)
+    points = saved.get("points")
+    if (saved.get("version") != VERSION or saved.get("frame_id") != frame_id
+            or not isinstance(points, torch.Tensor) or points.ndim != 2 or points.shape[1] != 4):
+        raise ValueError(f"Corrupt fixed clean LiDAR cache: {frame_id}")
+    return points
 
 
 def _source_hash() -> str:
@@ -18,6 +51,7 @@ def _source_hash() -> str:
     files = (repo / "models/radar_lidar_stage1/data.py",
              repo / "models/radar_lidar_stage1/radar_fov.py",
              repo / "Fault_Localization_Model/vod_dataset/vod_io.py",
+             repo / "Fault_Localization_Model/vod_dataset/lossless_rows.py",
              Path(__file__))
     digest = hashlib.sha256()
     for path in files:
@@ -27,12 +61,13 @@ def _source_hash() -> str:
 
 class FixedFrameCache:
     def __init__(self, root: Path, dataset, *, create: bool = False,
-                 include_clean: bool = True):
+                 include_clean: bool = True, reference_pairs: bool = False):
         if dataset.augmentation_config.enabled:
             raise ValueError("Fixed frame cache requires geometric augmentation to be disabled")
         self.root = Path(root)
         self.dataset = dataset
         self.frames = dataset.frames
+        self.frames_by_id = {frame.frame_id: frame for frame in self.frames}
         self.include_clean = include_clean
         expected = {
             "version": VERSION,
@@ -46,14 +81,29 @@ class FixedFrameCache:
             "augmentation_enabled": False,
         }
         manifest = self.root / "manifest.json"
+        existing = json.loads(manifest.read_text(encoding="utf-8")) if manifest.is_file() else None
+        self.reference_pairs = reference_pairs or (
+            existing is not None and existing.get("storage") == REFERENCE_STORAGE)
+        if self.reference_pairs:
+            expected["storage"] = REFERENCE_STORAGE
+        elif existing is not None and existing.get("source_hash") == LEGACY_SOURCE_HASH:
+            expected["source_hash"] = LEGACY_SOURCE_HASH
         if create:
             self.root.mkdir(parents=True, exist_ok=True)
             if not manifest.exists():
                 temporary = manifest.with_suffix(".json.tmp")
                 temporary.write_text(json.dumps(expected), encoding="utf-8")
                 temporary.replace(manifest)
-        if not manifest.is_file() or json.loads(manifest.read_text(encoding="utf-8")) != expected:
+                existing = expected
+        if existing != expected:
             raise ValueError("Fixed frame cache manifest differs from VoD data or source code")
+
+    def clean_source(self, frame_id: str) -> Path | CleanPair:
+        if not self.reference_pairs:
+            return self.path(frame_id, "clean_lidar")
+        frame = self.frames_by_id[frame_id]
+        return CleanPair(frame.lidar_path, frame.lidar_calibration_path, frame.radar_calibration_path,
+                         self.dataset.lidar_radar_fov_deg, self.dataset.lidar_radar_max_range_m)
 
     def path(self, frame_id: str, modality: str) -> Path:
         if not frame_id.isdigit() or modality not in ("radar", "clean_lidar"):
@@ -61,6 +111,8 @@ class FixedFrameCache:
         return self.root / modality / f"{frame_id}.pt"
 
     def write(self, row: dict) -> int:
+        if self.reference_pairs:
+            raise ValueError("Pair references must not write duplicate point arrays")
         total = 0
         for modality in ("radar", "clean_lidar"):
             path = self.path(row["frame_id"], modality)
@@ -80,6 +132,11 @@ class FixedFrameCache:
 
     def check_complete(self) -> None:
         for frame in self.frames:
+            if self.reference_pairs:
+                if not all(path.is_file() for path in (frame.lidar_path, frame.radar_path,
+                           frame.lidar_calibration_path, frame.radar_calibration_path)):
+                    raise FileNotFoundError(f"Missing aligned source pair: {frame.frame_id}")
+                continue
             for modality in (("radar", "clean_lidar") if self.include_clean else ("radar",)):
                 if not self.path(frame.frame_id, modality).is_file():
                     raise FileNotFoundError(f"Missing fixed frame cache: {frame.frame_id} {modality}")
@@ -91,6 +148,11 @@ class FixedFrameCache:
         self.dataset.set_epoch(epoch)
 
     def __getitem__(self, index: int) -> dict:
+        if self.reference_pairs:
+            row = self.dataset[index]
+            if not self.include_clean:
+                row.pop("clean_lidar", None)
+            return row
         frame = self.frames[index]
         result = {"frame_id": frame.frame_id, "split": frame.split}
         for modality in (("radar", "clean_lidar") if self.include_clean else ("radar",)):

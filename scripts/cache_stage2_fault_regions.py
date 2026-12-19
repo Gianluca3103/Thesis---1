@@ -7,9 +7,9 @@ import json
 from pathlib import Path
 
 import numpy as np
-import torch
 from tqdm import tqdm
 
+from models.radar_lidar_crossmodal_v1.fixed_frame_cache import load_fixed_clean
 from models.radar_lidar_crossmodal_v1.pipeline_data import paired_dataset
 from models.radar_lidar_stage2.fault_data import load_faulty
 from models.radar_lidar_stage2.fault_region import (
@@ -64,11 +64,7 @@ def main() -> None:
                 # Fog was applied to the full raw scan before cropping.
                 region = {"kind": "full_scan"}
             elif fault in ("partial_loss_30", "partial_loss_40", "partial_loss_50"):
-                saved = torch.load(dataset.path(frame_id, "clean_lidar"),
-                                   map_location="cpu", weights_only=True)
-                if saved.get("frame_id") != frame_id:
-                    raise ValueError(f"Fixed clean frame mismatch: {frame_id}")
-                clean = saved["points"][:, :3].numpy()
+                clean = load_fixed_clean(dataset.clean_source(frame_id), frame_id)[:, :3].numpy()
                 fraction = int(fault.rsplit("_", 1)[1]) / 100
                 seed = frame_seed(int(mild["seed"]), split, frame_id)
                 reconstructed_faulty = partial_azimuth_loss(clean, fraction, seed)

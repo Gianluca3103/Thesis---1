@@ -9,6 +9,7 @@
   EPOCHS="${EPOCHS:-100}"
   PATIENCE="${EARLY_STOP_PATIENCE:-15}"
   WORKERS="${WORKERS:-4}"
+  LIDAR_AE_RADAR_VARIANT="${LIDAR_AE_RADAR_VARIANT:-radar}"
   MODE="${1:-all}"
   case "$MODE" in
     all|conditioning) ;;
@@ -61,6 +62,7 @@
     fi
     "$PY" -u -m scripts.train_lidar_minkowski_ae \
       --phase train --vod-root "$VOD" --cache-root "$VOXELS" --output-root "$CLEAN_OUT" \
+      --radar-variant "$LIDAR_AE_RADAR_VARIANT" \
       --width "$CLEAN_WIDTH" --levels "$CLEAN_LEVELS" --batch-size 1 --num-workers "$WORKERS" \
       --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" "${resume[@]}" \
       2>&1 | tee -a "$CLEAN_OUT/train.log"
@@ -88,6 +90,7 @@
   printf '\n[2/3] Faulty LiDAR VoxelNet with frozen clean LiDAR decoder\n'
   "$PY" -u -m scripts.train_lidar_encoder_ablation \
     --phase train --variant voxelnet --vod-root "$VOD" --cache-root "$VOXELS" \
+    --radar-variant "$LIDAR_AE_RADAR_VARIANT" \
     --source-fault-root "$FAULTS" --decoder-checkpoint "$DECODER" \
     --output-root "$FAULT_OUT" --width "$FAULT_WIDTH" --workers "$WORKERS" \
     --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" \

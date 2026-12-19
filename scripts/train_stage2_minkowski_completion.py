@@ -29,7 +29,7 @@ from scripts.validation_early_stop import advance, halve_lr_on_plateau, message,
 
 from models.lidar_minkowski_ae import build_lidar_autoencoder, _keys
 from models.radar_lidar_crossmodal_v1.pipeline_data import paired_dataset
-from models.radar_lidar_crossmodal_v1.fixed_frame_cache import VERSION as FIXED_CACHE_VERSION
+from models.radar_lidar_crossmodal_v1.fixed_frame_cache import load_fixed_clean
 from models.radar_lidar_crossmodal_v1.radar_pruner_cache import RadarSupportCache, identity as support_identity
 from models.radar_lidar_stage2.clean_selected_metrics import (
     add_frame, add_occupancy_frame, completion_summary, empty_accumulator, full_frame_voxels,
@@ -75,14 +75,7 @@ class _CleanOnlyFixedFrames:
 
     def __getitem__(self, index):
         frame_id = self.frames[index].frame_id
-        saved = torch.load(self.base.path(frame_id, "clean_lidar"),
-                           map_location="cpu", weights_only=True)
-        points = saved.get("points")
-        if (saved.get("version") != FIXED_CACHE_VERSION or
-                saved.get("frame_id") != frame_id or
-                not isinstance(points, torch.Tensor) or
-                points.ndim != 2 or points.shape[1] != 4):
-            raise ValueError(f"Corrupt fixed clean LiDAR cache: {frame_id}")
+        points = load_fixed_clean(self.base.clean_source(frame_id), frame_id)
         return {"frame_id": frame_id, "clean_lidar": points}
 
 

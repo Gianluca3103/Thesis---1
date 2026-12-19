@@ -227,6 +227,7 @@ def main() -> None:
     parser.add_argument("--variant", choices=("pointnetpp", "voxelnet"), required=True)
     parser.add_argument("--vod-root", type=Path, required=True)
     parser.add_argument("--cache-root", type=Path, required=True)
+    parser.add_argument("--radar-variant", default="radar")
     parser.add_argument("--source-fault-root", type=Path,
                         help="Train the structural encoder on frozen faulty-to-faulty frames")
     parser.add_argument("--decoder-checkpoint", type=Path, required=True)
@@ -244,9 +245,11 @@ def main() -> None:
     def dataset(split, limit=None):
         if args.source_fault_root is not None:
             return FaultyVoxelFrames(args.vod_root, split,
-                                     fault_root=args.source_fault_root, limit=limit)
+                                     fault_root=args.source_fault_root, limit=limit,
+                                     radar_variant=args.radar_variant)
         return CleanVoxelFrames(args.vod_root, split,
-                                cache_root=args.cache_root, limit=limit)
+                                cache_root=args.cache_root, limit=limit,
+                                radar_variant=args.radar_variant)
     if (args.epochs < 1 or args.width < 16 or args.width % 2 or args.workers < 0
             or args.lr <= 0 or args.distill_weight < 0):
         parser.error("Invalid training settings")

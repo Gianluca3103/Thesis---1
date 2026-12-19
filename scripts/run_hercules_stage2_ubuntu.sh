@@ -64,7 +64,7 @@ printf '\n[2/5] Build the VoD-format fixed frames, radar support, faults and gat
 for split in train val test; do
   "$STAGE2_PY" -u -m scripts.cache_crossmodal_fixed_frames \
     --vod-root "$VOD" --cache-root "$FIXED" --radar-variant "$VARIANT" \
-    --split "$split" --num-workers "$DATA_WORKERS"
+    --split "$split" --num-workers "$DATA_WORKERS" --reference-pairs
   "$STAGE2_PY" -u -m scripts.cache_radar_pruner_stage1 \
     --vod-root "$VOD" --data-cache-root "$FIXED" --output-root "$SUPPORT" --split "$split" \
     --radar-variant "$VARIANT" --radius-m 1.6 --min-distinct-radar-voxels 6 --num-workers "$DATA_WORKERS"
@@ -87,7 +87,7 @@ fi
 printf '\n[3/5] Train the clean LiDAR autoencoder and both VoxelNet conditioners\n'
 export BASE CACHE VOD WORKERS
 export STAGE2_CODE="$CODE"
-OUT="$OUT/autoencoders" FINE_GRID=1 EPOCHS="$AE_EPOCHS" \
+OUT="$OUT/autoencoders" FINE_GRID=1 EPOCHS="$AE_EPOCHS" LIDAR_AE_RADAR_VARIANT="$VARIANT" \
   bash "$CODE/scripts/train_stage2_voxel_autoencoders_ubuntu.sh"
 
 export OUT BATCH_SIZE STAGE2_EPOCHS

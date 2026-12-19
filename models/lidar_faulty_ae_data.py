@@ -19,8 +19,8 @@ from models.radar_lidar_stage2.sparse_geometry import GRID
 
 class FaultyVoxelFrames(Dataset):
     def __init__(self, vod_root: Path, split: str, *, fault_root: Path,
-                 limit: int | None = None):
-        frames = discover_vod_frames(vod_root, split, radar_variant="radar")
+                 limit: int | None = None, radar_variant: str = "radar"):
+        frames = discover_vod_frames(vod_root, split, radar_variant=radar_variant)
         self.frames = frames[:limit]
         self.split = split
         self.fault_root = Path(fault_root)

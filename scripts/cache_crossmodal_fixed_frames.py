@@ -21,6 +21,8 @@ def main() -> None:
     parser.add_argument("--radar-variant", default="radar_20frames_verified_doppler_radial")
     parser.add_argument("--full-lidar", action="store_true",
                         help="Preserve uncropped clean LiDAR for full-grid evaluation")
+    parser.add_argument("--reference-pairs", action="store_true",
+                        help="Write a manifest that reads the source pairs instead of copying tensors")
     parser.add_argument("--split", choices=("train", "val", "test"), required=True)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--num-workers", type=int, default=4)
@@ -30,7 +32,13 @@ def main() -> None:
         args.vod_root, args.split, radar_variant=args.radar_variant,
         lidar_radar_fov_deg=(None if args.full_lidar else RADAR_HALF_FOV_DEG),
         lidar_radar_max_range_m=(None if args.full_lidar else RADAR_MAX_RANGE_M))
-    cache = FixedFrameCache(args.cache_root / args.split, dataset, create=True)
+    cache = FixedFrameCache(args.cache_root / args.split, dataset, create=True,
+                            reference_pairs=args.reference_pairs)
+    if cache.reference_pairs:
+        cache.check_complete()
+        print(f"Fixed {args.split} frames ready: {len(dataset)} pair references, no point copies",
+              flush=True)
+        return
     frames = dataset.frames[:args.limit] if args.limit is not None else dataset.frames
     missing = [i for i, frame in enumerate(frames)
                if not all(cache.path(frame.frame_id, modality).is_file()

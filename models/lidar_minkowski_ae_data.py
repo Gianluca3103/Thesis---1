@@ -58,8 +58,8 @@ class CleanVoxelFrames(Dataset):
     """Official VoD split; radar calibration is used only for the fixed FOV crop."""
 
     def __init__(self, vod_root: str | Path, split: str, *, cache_root: str | Path,
-                 limit: int | None = None):
-        all_frames = discover_vod_frames(vod_root, split, radar_variant="radar")
+                 limit: int | None = None, radar_variant: str = "radar"):
+        all_frames = discover_vod_frames(vod_root, split, radar_variant=radar_variant)
         self.frames = all_frames
         if limit is not None:
             if limit < 1:
@@ -72,6 +72,8 @@ class CleanVoxelFrames(Dataset):
                     "maximum_xyz": GRID.maximum_xyz, "voxel_xyz": GRID.voxel_xyz},
                     "crop": "calibrated_radar_fov_70deg_80m", "split": split,
                     "frame_ids": [frame.frame_id for frame in all_frames]}
+        if radar_variant != "radar":
+            expected["radar_variant"] = radar_variant
         if manifest.exists():
             if json.loads(manifest.read_text(encoding="utf-8")) != json.loads(json.dumps(expected)):
                 raise ValueError(f"Incompatible voxel cache manifest: {manifest}")

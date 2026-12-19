@@ -14,6 +14,7 @@ import torch
 from tqdm import tqdm
 
 from models.radar_lidar_crossmodal_v1.pipeline_data import paired_dataset
+from models.radar_lidar_crossmodal_v1.fixed_frame_cache import load_fixed_clean
 from models.radar_lidar_stage2.mild_fault_data import (
     MILD_FAULT_ENCODING, PARTIAL_ONLY_TYPES, PARTIAL_ONLY_VERSION,
     balanced_fault_assignment, decode_mild_xyz, encode_mild_xyz, frame_seed,
@@ -37,11 +38,8 @@ def _build_frame(job: tuple) -> tuple[str, str, bool, int]:
             decode_mild_xyz(archive["points_bytes"], int(metadata["retained_points"]))
         return frame_id, fault, True, destination.stat().st_size
 
-    saved = torch.load(clean_path, map_location="cpu", weights_only=True)
-    points = saved.get("points")
-    if (saved.get("frame_id") != frame_id or not isinstance(points, torch.Tensor)
-            or points.ndim != 2 or points.shape[1] != 4 or
-            not torch.isfinite(points).all()):
+    points = load_fixed_clean(clean_path, frame_id)
+    if not torch.isfinite(points).all():
         raise ValueError(f"Invalid fixed clean LiDAR frame: {clean_path}")
     clean = points[:, :3].numpy()
     fraction = int(fault.rsplit("_", 1)[1]) / 100
@@ -127,7 +125,7 @@ def main() -> None:
             temporary.replace(manifest_path)
         selected = ids[:args.limit] if args.limit is not None else ids
         jobs = iter((frame_id, split, assignment[frame_id], args.seed,
-                     dataset.path(frame_id, "clean_lidar"),
+                     dataset.clean_source(frame_id),
                      folder / f"{frame_id}.npz", source_hash)
                     for frame_id in selected)
         counts = {fault: 0 for fault in PARTIAL_ONLY_TYPES}

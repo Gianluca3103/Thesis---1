@@ -98,9 +98,9 @@ class CPUStage2RowsTest(unittest.TestCase):
                 frame_id = "00001"
             class Base:
                 frames = [Frame()]
-                def path(self, frame_id, modality):
-                    if modality != "clean_lidar":
-                        raise AssertionError("Stage II must not load raw radar")
+                def clean_source(self, frame_id):
+                    if frame_id != "00001":
+                        raise AssertionError("Stage II requested the wrong frame")
                     return Path(root) / "clean_lidar.pt"
             expected = torch.tensor([[1.0, 2.0, 0.0, 0.5]])
             torch.save({"version": 1, "frame_id": "00001", "points": expected},

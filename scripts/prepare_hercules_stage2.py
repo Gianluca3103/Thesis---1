@@ -24,6 +24,7 @@ from Fault_Localization_Model.hercules_dataset import (
     unique_file,
 )
 from Fault_Localization_Model.hercules_tracking import compensate_doppler
+from Fault_Localization_Model.vod_dataset.lossless_rows import MAGIC, decode_rows, encode_rows
 
 
 HOLDOUT = {
@@ -45,6 +46,7 @@ COMPATIBLE_ADAPTER_HASHES = {
     # IDs, sensor transforms, stack generation and output format.
     "59558780315e055c0bd72447952ad3c92a114ce001d162df37df7fa9c795f449",
     "8b3aa3d83e7a41afb75aad19319ad598b976679cce95a4a32085c20ef110ac81",
+    "5d04ed995a7141a6d5f45c68d33df208c205bfa8990b19f6ffce1c99178ad08b",
 }
 
 
@@ -142,6 +144,31 @@ def write_json(path, value):
     write_atomic(path, (json.dumps(value, indent=2) + "\n").encode())
 
 
+def compact_existing_file(path):
+    with path.open("rb") as stream:
+        prefix = stream.read(len(MAGIC))
+        if prefix == MAGIC:
+            return 0
+        raw = prefix + stream.read()
+    encoded = encode_rows(raw)
+    if encoded is raw:
+        return 0
+    if decode_rows(encoded) != raw:
+        raise ValueError(f"Lossless compression round trip failed for {path}")
+    write_atomic(path, encoded)
+    return len(raw) - len(encoded)
+
+
+def compact_existing_pairs(target, pool):
+    paths = sorted(path for sensor in ("lidar", VARIANT)
+                   for path in (target / sensor / "training" / "velodyne").glob("*.bin"))
+    if not paths:
+        return
+    saved = sum(tqdm(pool.map(compact_existing_file, paths, chunksize=16), total=len(paths),
+                     desc="Compress existing pairs", unit="file"))
+    print(f"Existing pair compression reclaimed {saved / 2**30:.2f} GiB", flush=True)
+
+
 def calibration(transform):
     terms = " ".join(f"{value:.16g}" for value in transform[:3].flat)
     return f"Tr_velo_to_cam: {terms}\n".encode()
@@ -220,6 +247,13 @@ def convert_session(task):
             break
         timestamp = int(path.stem)
         frame_id = f"{ordinal * 1_000_000 + index:09d}"
+        lidar_bin = lidar_root / "velodyne" / f"{frame_id}.bin"
+        radar_bin = radar_root / "velodyne" / f"{frame_id}.bin"
+        lidar_calib = lidar_root / "calib" / f"{frame_id}.txt"
+        radar_calib = radar_root / "calib" / f"{frame_id}.txt"
+        if all(output.is_file() for output in (lidar_bin, radar_bin, lidar_calib, radar_calib)):
+            frames.append([frame_id, timestamp])
+            continue
         try:
             radar = stacked_radar(timestamp, *radar_input, sign)
         except HerculesSynchronizationError as error:
@@ -230,12 +264,12 @@ def convert_session(task):
             raise ValueError(f"No finite LiDAR returns in {path}")
         if len(frames) % 32 == 0 and shutil.disk_usage(target).free < reserve:
             raise OSError(f"Free-space reserve reached in {target}")
-        write_atomic(lidar_root / "velodyne" / f"{frame_id}.bin", clean.tobytes())
-        write_atomic(radar_root / "velodyne" / f"{frame_id}.bin", radar.tobytes())
+        write_atomic(lidar_bin, encode_rows(clean.tobytes()))
+        write_atomic(radar_bin, encode_rows(radar.tobytes()))
         # A common compatibility frame at the Aeva origin. The VoD reader
         # recovers this measured transform and uses it for the radar FOV crop.
-        write_atomic(lidar_root / "calib" / f"{frame_id}.txt", calibration(np.eye(4)))
-        write_atomic(radar_root / "calib" / f"{frame_id}.txt", calibration(radar_input[-1]))
+        write_atomic(lidar_calib, calibration(np.eye(4)))
+        write_atomic(radar_calib, calibration(radar_input[-1]))
         frames.append([frame_id, timestamp])
         if len(frames) == 1 or len(frames) % 250 == 0:
             print(f"{session.name}: {len(frames)} converted, {len(skipped)} skipped", flush=True)
@@ -297,6 +331,7 @@ def main():
              for index, (name, split) in enumerate(sessions.items(), start=1)
              if name not in excluded]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        compact_existing_pairs(output, pool)
         reports = list(tqdm(pool.map(convert_session, tasks), total=len(tasks), unit="recording",
                             desc="HeRCULES 20-sweep pairs"))
     ids = {split: [frame for report in reports if report["split"] == split

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import os
 from pathlib import Path
 from typing import Sequence
 
 import numpy as np
+
+from .lossless_rows import MAGIC, decode_rows
 
 
 VOD_LIDAR_FIELDS = ("x", "y", "z", "reflectivity")
@@ -57,14 +60,19 @@ def _read_float32_rows(
     require_finite: bool = True,
 ) -> np.ndarray:
     path = Path(path)
-    byte_count = path.stat().st_size
-    row_bytes = columns * np.dtype(np.float32).itemsize
-    if byte_count % row_bytes:
-        raise ValueError(
-            f"Malformed VoD {label} file {path}: {byte_count} bytes is not "
-            f"divisible by the {row_bytes}-byte row size"
-        )
-    points = np.fromfile(path, dtype=np.float32).reshape(-1, columns)
+    with path.open("rb") as stream:
+        prefix = stream.read(len(MAGIC))
+        if prefix == MAGIC:
+            raw = decode_rows(prefix + stream.read())
+            values = np.frombuffer(raw, dtype="<f4")
+        else:
+            stream.seek(0)
+            values = np.fromfile(stream, dtype="<f4")
+            if os.fstat(stream.fileno()).st_size != values.nbytes:
+                raise ValueError(f"Malformed VoD {label} file {path}: incomplete float32 value")
+    if values.size % columns:
+        raise ValueError(f"Malformed VoD {label} file {path}: expected {columns} columns")
+    points = values.reshape(-1, columns)
     if require_finite and not np.isfinite(points).all():
         raise ValueError(f"VoD {label} file contains NaN or Inf: {path}")
     return points

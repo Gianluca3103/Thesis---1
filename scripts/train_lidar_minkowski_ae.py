@@ -109,6 +109,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vod-root", type=Path, required=True)
     parser.add_argument("--cache-root", type=Path, required=True)
+    parser.add_argument("--radar-variant", default="radar")
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--phase", choices=("cache", "train", "evaluate"), default="train")
     parser.add_argument("--split", choices=("train", "val", "test"), default="val")
@@ -135,7 +136,8 @@ def main() -> None:
     torch.manual_seed(args.seed)
     if args.phase == "cache":
         for split in ("train", "val", "test"):
-            data = CleanVoxelFrames(args.vod_root, split, cache_root=args.cache_root)
+            data = CleanVoxelFrames(args.vod_root, split, cache_root=args.cache_root,
+                                    radar_variant=args.radar_variant)
             for index in tqdm(range(len(data)), desc=f"VoD clean voxels {split}", unit="frame"):
                 data[index]
             print(f"Cached {split}: {len(data)} frames", flush=True)
@@ -152,7 +154,8 @@ def main() -> None:
             raise ValueError("Checkpoint has a different LiDAR voxel grid")
         model = build_lidar_autoencoder(**saved["model"]).to(device)
         model.load_state_dict(saved["model_state"])
-        data = CleanVoxelFrames(args.vod_root, args.split, cache_root=args.cache_root)
+        data = CleanVoxelFrames(args.vod_root, args.split, cache_root=args.cache_root,
+                                radar_variant=args.radar_variant)
         loader = DataLoader(data, batch_size=args.batch_size, num_workers=args.num_workers,
                             collate_fn=_collate, shuffle=False, pin_memory=True)
         report = {"epoch": saved["epoch"], "split": args.split,
@@ -165,9 +168,9 @@ def main() -> None:
         print(f"Report: {path}", flush=True)
         return
     train = CleanVoxelFrames(args.vod_root, "train", cache_root=args.cache_root,
-                             limit=args.train_limit)
+                             limit=args.train_limit, radar_variant=args.radar_variant)
     val = CleanVoxelFrames(args.vod_root, "val", cache_root=args.cache_root,
-                           limit=args.val_limit)
+                           limit=args.val_limit, radar_variant=args.radar_variant)
     train_loader = DataLoader(train, batch_size=args.batch_size, shuffle=True,
                               num_workers=args.num_workers, collate_fn=_collate,
                               pin_memory=True)
