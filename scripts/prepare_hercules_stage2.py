@@ -1,0 +1,252 @@
+"""Export session-disjoint HeRCULES pairs for the existing Stage II readers."""
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+
+import numpy as np
+from tqdm import tqdm
+
+from Fault_Localization_Model.hercules_dataset import (
+    HerculesSynchronizationError,
+    _sensor_extrinsics,
+    _source_pose,
+    load_continental,
+    load_hercules_lidar,
+    poses,
+    radar_paths,
+    unique_file,
+)
+from Fault_Localization_Model.hercules_tracking import compensate_doppler
+
+
+HOLDOUT = {
+    "Library02_Night": "val",
+    "Mountain03_Day": "val",
+    "ParkingLot03_Night": "test",
+    "SportsComplex03_Day": "test",
+}
+SPLITS = ("train", "val", "test")
+VARIANT = "radar_20frames_verified_doppler_radial"
+SESSION_PATTERN = re.compile(r"(?P<scenario>[A-Za-z]+)\d+_[A-Za-z]+")
+SWEEPS = 20
+MAX_NEWEST_AGE_NS = 75_000_000
+MAX_SWEEP_GAP_NS = 125_000_000
+MAX_HISTORY_NS = 1_200_000_000
+MAX_POSE_GAP_S = 0.2
+
+
+def discover_sessions(raw):
+    sessions = {
+        path.name: SESSION_PATTERN.fullmatch(path.name)["scenario"]
+        for path in sorted(raw.iterdir())
+        if path.is_dir() and SESSION_PATTERN.fullmatch(path.name)
+    }
+    if HOLDOUT.keys() - sessions.keys():
+        raise ValueError(f"Missing held-out recordings: {sorted(HOLDOUT.keys() - sessions.keys())}")
+    training_scenarios = {scenario for name, scenario in sessions.items() if name not in HOLDOUT}
+    for name in HOLDOUT:
+        if sessions[name] not in training_scenarios:
+            raise ValueError(f"No training recording for {name} ({sessions[name]})")
+    return {name: HOLDOUT.get(name, "train") for name in sessions}
+
+
+def session_inputs(session):
+    lidar_dir = session / "LiDAR" / "Aeva"
+    if not lidar_dir.is_dir():
+        lidar_dir = next(
+            (p for p in session.rglob("Aeva") if p.is_dir() and p.parent.name.lower() == "lidar"),
+            lidar_dir,
+        )
+    lidar = sorted(lidar_dir.glob("*.bin"), key=lambda path: int(path.stem))
+    if not lidar:
+        raise FileNotFoundError(f"No Aeva point clouds in {session}")
+    radar_times, radar = radar_paths(str(session))
+    if len(radar) < SWEEPS:
+        raise ValueError(f"Fewer than {SWEEPS} Continental sweeps in {session}")
+    lidar_gt = unique_file(session, "Aeva_gt.txt")
+    radar_gt = unique_file(session, "Continental_gt.txt")
+    for path in (lidar_gt, radar_gt):
+        poses(str(path))
+    imu_extrinsic = unique_file(session, "IMU_LiDAR.txt")
+    radar_extrinsic = unique_file(session, "Continental_LiDAR.txt")
+    imu_from_lidar, lidar_from_radar = _sensor_extrinsics(str(imu_extrinsic), str(radar_extrinsic))
+    return (lidar, radar, np.asarray(radar_times), lidar_gt, radar_gt, imu_from_lidar, lidar_from_radar)
+
+
+def write_atomic(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(f".{os.getpid()}.tmp")
+    try:
+        temporary.write_bytes(data)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_json(path, value):
+    write_atomic(path, (json.dumps(value, indent=2) + "\n").encode())
+
+
+def calibration(transform):
+    terms = " ".join(f"{value:.16g}" for value in transform[:3].flat)
+    return f"Tr_velo_to_cam: {terms}\n".encode()
+
+
+def window(times, timestamp):
+    end = int(np.searchsorted(times, timestamp, side="right"))
+    if end < SWEEPS:
+        raise HerculesSynchronizationError("Fewer than 20 causal sweeps")
+    selected = times[end - SWEEPS:end]
+    if timestamp - selected[-1] > MAX_NEWEST_AGE_NS:
+        raise HerculesSynchronizationError("Newest radar sweep is older than 75 ms")
+    if timestamp - selected[0] > MAX_HISTORY_NS or np.diff(selected).max() > MAX_SWEEP_GAP_NS:
+        raise HerculesSynchronizationError("Radar history spans a gap or exceeds 1.2 s")
+    return range(end - SWEEPS, end)
+
+
+@lru_cache(maxsize=256)
+def source_scan(path, gt, sensor_rotation, sign):
+    pose, velocity = _source_pose(str(gt), int(path.stem), MAX_POSE_GAP_S)
+    world_from_radar = pose.copy()
+    world_from_radar[:3, :3] = pose[:3, :3] @ np.asarray(sensor_rotation).reshape(3, 3)
+    native = load_continental(path)
+    native = native[np.isfinite(native).all(axis=1) & (native[:, 4] > 0)]
+    compensated, resolved_sign, _ = compensate_doppler(
+        native, world_from_radar[:3, :3].T @ velocity, sign)
+    return native, compensated, resolved_sign, world_from_radar
+
+
+def stacked_radar(timestamp, radar, times, lidar_gt, radar_gt, imu_from_lidar, lidar_from_radar, sign):
+    selected = window(times, timestamp)
+    lidar_pose, _ = _source_pose(str(lidar_gt), timestamp, MAX_POSE_GAP_S)
+    world_from_lidar = lidar_pose.copy()
+    world_from_lidar[:3, :3] = lidar_pose[:3, :3] @ imu_from_lidar[:3, :3]
+    current_radar_from_world = np.linalg.inv(world_from_lidar @ lidar_from_radar)
+    sensor_rotation = tuple((imu_from_lidar @ lidar_from_radar)[:3, :3].flat)
+    scans = []
+    for relative_index, index in enumerate(selected, start=1 - SWEEPS):
+        native, compensated, resolved_sign, world_from_radar = source_scan(
+            radar[index], radar_gt, sensor_rotation, sign)
+        xyz = native[:, :3].astype(np.float64)
+        if relative_index < 0:
+            xy = xyz[:, :2]
+            planar_range = np.linalg.norm(xy, axis=1)
+            unit = np.divide(xy, planar_range[:, None], out=np.zeros_like(xy),
+                             where=planar_range[:, None] > 1e-6)
+            elapsed = (timestamp - int(times[index])) / 1e9
+            xy += unit * (compensated * elapsed)[:, None]
+        transform = current_radar_from_world @ world_from_radar
+        xyz = xyz @ transform[:3, :3].T + transform[:3, 3]
+        scans.append(np.column_stack((xyz, native[:, 5], native[:, 3] * resolved_sign,
+                                      compensated, np.full(len(native), relative_index))))
+    stack = np.concatenate(scans).astype("<f4")
+    if not len(stack):
+        raise HerculesSynchronizationError("Radar history contains no finite returns")
+    return stack
+
+
+def convert_session(task):
+    session, split, ordinal, target, limit, sign, reserve = task
+    inputs = session_inputs(session)
+    lidar, *radar_input = inputs
+    if len(lidar) >= 1_000_000:
+        raise ValueError(f"Recording too long for numeric frame IDs: {session}")
+    receipt = target / "recordings" / f"{session.name}.json"
+    lidar_root = target / "lidar" / "training"
+    radar_root = target / VARIANT / "training"
+    if receipt.is_file():
+        report = json.loads(receipt.read_text())
+        if all((root / modality / f"{frame}{extension}").is_file()
+               for frame, _stamp in report["frames"] for root in (lidar_root, radar_root)
+               for modality, extension in (("velodyne", ".bin"), ("calib", ".txt"))):
+            return report
+    frames, skipped = [], []
+    for index, path in enumerate(lidar):
+        if limit is not None and len(frames) >= limit:
+            break
+        timestamp = int(path.stem)
+        frame_id = f"{ordinal * 1_000_000 + index:09d}"
+        try:
+            radar = stacked_radar(timestamp, *radar_input, sign)
+        except HerculesSynchronizationError as error:
+            skipped.append([timestamp, str(error)])
+            continue
+        clean = load_hercules_lidar(path).astype("<f4", copy=False)
+        if not len(clean):
+            raise ValueError(f"No finite LiDAR returns in {path}")
+        if len(frames) % 32 == 0 and shutil.disk_usage(target).free < reserve:
+            raise OSError(f"Free-space reserve reached in {target}")
+        write_atomic(lidar_root / "velodyne" / f"{frame_id}.bin", clean.tobytes())
+        write_atomic(radar_root / "velodyne" / f"{frame_id}.bin", radar.tobytes())
+        # A common compatibility frame at the Aeva origin. The VoD reader
+        # recovers this measured transform and uses it for the radar FOV crop.
+        write_atomic(lidar_root / "calib" / f"{frame_id}.txt", calibration(np.eye(4)))
+        write_atomic(radar_root / "calib" / f"{frame_id}.txt", calibration(radar_input[-1]))
+        frames.append([frame_id, timestamp])
+        if len(frames) == 1 or len(frames) % 250 == 0:
+            print(f"{session.name}: {len(frames)} converted, {len(skipped)} skipped", flush=True)
+    if not frames:
+        raise ValueError(f"No usable pairs in {session}. First rejections: {skipped[:5]}")
+    report = {"recording": session.name, "split": split, "frames": frames, "skipped": skipped}
+    write_json(receipt, report)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--raw", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--limit-per-recording", type=int)
+    parser.add_argument("--doppler-sign", choices=("auto", "1", "-1"), default="auto")
+    parser.add_argument("--minimum-free-gib", type=float, default=15)
+    parser.add_argument("--plan-only", action="store_true")
+    args = parser.parse_args()
+    if args.workers < 1 or (args.limit_per_recording is not None and args.limit_per_recording < 1):
+        parser.error("Workers and the optional per-recording sample limit must be positive")
+    raw, output = args.raw.resolve(), args.output.resolve()
+    if output == raw or raw in output.parents:
+        parser.error("Output must be outside the raw dataset")
+    sessions = discover_sessions(raw)
+    if args.plan_only:
+        for name, split in sessions.items():
+            lidar, radar, *_ = session_inputs(raw / name)
+            print(f"{split:5} {name:26} LiDAR {len(lidar):7,}  radar {len(radar):7,}")
+        return
+    output.mkdir(parents=True, exist_ok=True)
+    plan = {"dataset": str(raw), "sessions": sessions, "sweeps": SWEEPS,
+            "limit_per_recording": args.limit_per_recording, "doppler_sign": args.doppler_sign,
+            "adapter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    plan_path = output / "dataset_plan.json"
+    if plan_path.is_file() and json.loads(plan_path.read_text()) != plan:
+        raise ValueError(f"Dataset plan changed. Use a fresh output directory instead of {output}")
+    write_json(plan_path, plan)
+    tasks = [(raw / name, split, index, output, args.limit_per_recording, args.doppler_sign,
+              args.minimum_free_gib * 2**30)
+             for index, (name, split) in enumerate(sessions.items(), start=1)]
+    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+        reports = list(tqdm(pool.map(convert_session, tasks), total=len(tasks), unit="recording",
+                            desc="HeRCULES 20-sweep pairs"))
+    ids = {split: [frame for report in reports if report["split"] == split
+                   for frame, _stamp in report["frames"]] for split in SPLITS}
+    ids["train_val"] = ids["train"] + ids["val"]
+    ids["full"] = ids["train_val"] + ids["test"]
+    for split, frames in ids.items():
+        write_atomic(output / "lidar" / "ImageSets" / f"{split}.txt",
+                     ("\n".join(frames) + "\n").encode())
+    for split in SPLITS:
+        recordings = [report for report in reports if report["split"] == split]
+        skipped = sum(len(report["skipped"]) for report in recordings)
+        print(f"{split}: {len(ids[split]):,} pairs, {skipped:,} skipped, "
+              f"{len(recordings)} recordings")
+
+
+if __name__ == "__main__":
+    main()

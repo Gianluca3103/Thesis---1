@@ -31,13 +31,13 @@ VARIANT = "radar_20frames_verified_doppler_radial"
 SUPPORT = "radar_support6vox_1p6m"
 
 
-def gate_cells(support: np.ndarray, footprint: dict, faulty: torch.Tensor):
+def gate_cells(support: np.ndarray, footprint: dict, faulty: torch.Tensor, *, parent_stride: int = 2):
     fine = fault_only_coordinates(support, footprint)
     bzyx = torch.nn.functional.pad(fine, (1, 0))
     observed_bxyz = voxelize_bxyz(faulty, torch.zeros(len(faulty), dtype=torch.long))
     observed = encode_keys(observed_bxyz[:, [0, 3, 2, 1]].long(), GRID.shape_zyx)
     addition = fine[~torch.isin(encode_keys(bzyx, GRID.shape_zyx), observed)]
-    _, parents = radar_parent_sites([fine], torch.device("cpu"))
+    _, parents = radar_parent_sites([fine], torch.device("cpu"), stride=parent_stride)
     return fine.numpy(), addition.numpy(), parents[:, 1:].numpy()
 
 
@@ -79,12 +79,13 @@ def split_inputs(public: Path, root: Path, split: str):
 
 
 def export_frame(job):
-    public, root, split, frame_id = job
+    public, root, split, frame_id, parent_stride = job
     gate_dst = root / "active_reconstruction_6vox_1p6m" / split / f"{frame_id}.npz"
     if not gate_dst.is_file():
         _, support, regions = split_inputs(public, root, split)
         faulty = load_faulty(root / "partial_loss_faults", split, frame_id)
-        fine, addition, parents = gate_cells(support.load(frame_id), regions.get(frame_id), faulty)
+        fine, addition, parents = gate_cells(
+            support.load(frame_id), regions.get(frame_id), faulty, parent_stride=parent_stride)
         write_npz(gate_dst, fine_zyx=fine, addition_zyx=addition, parents_xyz=parents)
 
 
@@ -93,6 +94,7 @@ def main():
     parser.add_argument("--vod-root", required=True, type=Path)
     parser.add_argument("--cache-root", required=True, type=Path)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--parent-stride", type=int, choices=(1, 2), default=2)
     parser.add_argument("--split", choices=("train", "val", "test", "all"), default="all")
     args = parser.parse_args()
     if args.workers < 1:
@@ -108,8 +110,8 @@ def main():
             **common, version="stage2_active_region_export_v1", policy=POLICY,
             radar_support_sha256=hashlib.sha256((root / SUPPORT / split / "manifest.json").read_bytes()).hexdigest(),
             fault_regions_sha256=hashlib.sha256(regions.regions_path.read_bytes()).hexdigest(),
-            addition_policy="subtract observed faulty LiDAR voxels", parent_grid_stride=2))
-        tasks = ((public, root, split, frame_id) for frame_id in ids)
+            addition_policy="subtract observed faulty LiDAR voxels", parent_grid_stride=args.parent_stride))
+        tasks = ((public, root, split, frame_id, args.parent_stride) for frame_id in ids)
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             for _ in tqdm(pool.map(export_frame, tasks, chunksize=4), total=len(ids),
                           desc=f"Active gates | {split}", unit="frame"):

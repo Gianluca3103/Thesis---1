@@ -236,6 +236,11 @@ PY
     printf 'Stage II worker sockets in %s\n' "$WORKER_TMP"
   fi
   RADAR="$CACHE/radar_filtered_cache6vox_1p6m"
+  selection=(--select-in-gate-iou-checkpoint)
+  if [[ -n "${RADAR_FIXED_IN_GATE_THRESHOLD:-}" ]]; then
+    selection=(--fixed-in-gate-threshold "$RADAR_FIXED_IN_GATE_THRESHOLD")
+    DENOISER_NAME="${DENOISER_NAME}_fixed_iou${RADAR_FIXED_IN_GATE_THRESHOLD}"
+  fi
   DENOISER="$OUT/$DENOISER_NAME"
   resume=()
   benchmark=()
@@ -260,7 +265,7 @@ PY
     --point-offset-weight "$OFFSET_WEIGHT" \
     --latent-scale "$LATENT_SCALE" --x0-clip "$X0_CLIP" \
     --rollout-steps "$STEPS" --gradient-steps "$GRADIENT_STEPS" --validation-steps "$STEPS" \
-    --select-in-gate-iou-checkpoint --epochs "$STAGE2_EPOCHS" \
+    "${selection[@]}" --epochs "$STAGE2_EPOCHS" \
     --batch-size "$BATCH_SIZE" --train-microbatch-size "$MICROBATCH_SIZE" \
     --workers "$WORKERS" --output-root "$DENOISER" \
     "${activation[@]}" "${limits[@]}" "${resume[@]}" "${ground_options[@]}" "${benchmark[@]}" \

@@ -1072,6 +1072,8 @@ def main() -> None:
                         help="Every epoch, select separate full-scene and in-gate exact-IoU checkpoints")
     parser.add_argument("--select-in-gate-iou-checkpoint", action="store_true",
                         help="Every epoch, tune the threshold and select the checkpoint by exact in-gate IoU")
+    parser.add_argument("--fixed-in-gate-threshold", type=float,
+                        help="Use one occupancy threshold for in-gate checkpoint selection and final evaluation")
     parser.add_argument("--validation-bce-every-epoch", action="store_true",
                         help="Measure full-rollout validation BCE on epochs between reconstruction metrics")
     parser.add_argument("--metrics-only-validation", action="store_true",
@@ -1095,6 +1097,10 @@ def main() -> None:
         parser.error("Choose either dual-objective or in-gate-only checkpoint selection")
     select_tuned = args.select_tuned_iou_checkpoints or args.select_in_gate_iou_checkpoint
     objectives = ("in_gate",) if args.select_in_gate_iou_checkpoint else tuple(TUNED_CHECKPOINTS)
+    fixed_in_gate = args.fixed_in_gate_threshold is not None
+    if fixed_in_gate and (select_tuned or not 0 < args.fixed_in_gate_threshold < 1):
+        parser.error("Use a fixed threshold between 0 and 1 without tuned checkpoint selection")
+    validation_threshold = args.fixed_in_gate_threshold if fixed_in_gate else 0.5
     if select_tuned and args.phase != "train":
         parser.error("Tuned checkpoint selection requires training mode")
     if args.metrics_only_validation and (args.phase != "train" or args.validation_bce_every_epoch):
@@ -1253,6 +1259,8 @@ def main() -> None:
         identity["latent_channels"] = args.diffusion_channels or FINE_CHANNELS
     if args.diffusion_channels is not None:
         identity["diffusion_channels"] = args.diffusion_channels
+    if fixed_in_gate:
+        identity["training"]["fixed_in_gate_threshold"] = validation_threshold
     # Preserve compatibility with already-running fixed-LR checkpoints.
     if args.lr_halving_patience:
         identity["training"]["lr_halving_patience"] = args.lr_halving_patience
@@ -1319,6 +1327,11 @@ def main() -> None:
             model.load_state_dict(saved["model"])
         if args.select_in_gate_iou_checkpoint:
             best = best_tuned.get("in_gate", {}).get("iou", -1.0)
+        if fixed_in_gate:
+            previous = _restore_tuned_checkpoints(args.output_root, identity, ("in_gate",))
+            best = previous.get("in_gate", {}).get("iou", -1.0)
+            print(f"Selecting by exact in-gate IoU at fixed threshold {validation_threshold:g}.",
+                  flush=True)
         train_loader, n_train = _build_loader(args, "train", limit=args.train_limit,
                                               batch_size=args.batch_size)
         latent_layout = (f"stride-1 latent, {model.diffusion_channels} channels; " if fine_grid else "")
@@ -1351,7 +1364,7 @@ def main() -> None:
                            conditioner=conditioner)
             val = {}
             lr_halved = False
-            metrics_due = select_tuned or epoch % args.reconstruction_val_every == 0
+            metrics_due = select_tuned or fixed_in_gate or epoch % args.reconstruction_val_every == 0
             if not args.metrics_only_validation:
                 val = _epoch(val_loader, autoencoder, model, None,
                              alpha_bars, device, args, epoch, label="val",
@@ -1363,7 +1376,7 @@ def main() -> None:
             full = None
             if metrics_due or args.validation_bce_every_epoch:
                 occupancy = _evaluate(val_loader, autoencoder, model, alpha_bars,
-                                      device, args, threshold=0.5, split="val",
+                                      device, args, threshold=validation_threshold, split="val",
                                       conditioner=conditioner, loss_only=not metrics_due,
                                       include_bce=not args.metrics_only_validation,
                                       tune_iou=select_tuned)
@@ -1379,6 +1392,8 @@ def main() -> None:
             if full is not None:
                 if args.select_in_gate_iou_checkpoint:
                     current = full["tuned"]["in_gate"]["missing_cell_additions"]["iou"]
+                elif fixed_in_gate:
+                    current = full["missing_cell_additions"]["iou"]
                 else:
                     current = (full["missing_cell_additions"]["iou_0p2m"]
                                if args.configuration_id is not None else
@@ -1397,6 +1412,9 @@ def main() -> None:
                       "peak_cuda_gib": (torch.cuda.max_memory_allocated(device) /
                                         1024 ** 3),
                       "trainable_parameters": sum(p.numel() for p in model.parameters())}
+            if fixed_in_gate:
+                del record["best_full_exact_iou"]
+                record["best_fixed_in_gate_iou"] = best
             if args.train_microbatch_size is not None:
                 record["train_microbatch_size"] = args.train_microbatch_size
             payload = {"identity": identity, "epoch": epoch,
@@ -1407,7 +1425,15 @@ def main() -> None:
                 record["best_tuned_iou"] = best_tuned
             with (args.output_root / "history.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record) + "\n")
-            if improved and not args.select_in_gate_iou_checkpoint:
+            if improved and fixed_in_gate:
+                selection = {"objective": "in_gate", "epoch": epoch,
+                             "threshold": validation_threshold, "iou": best, "gain": best,
+                             "threshold_policy": "fixed"}
+                _atomic_save(args.output_root / TUNED_CHECKPOINTS["in_gate"],
+                             dict(payload, iou_selection=selection))
+                print(f"  New best in-gate checkpoint, epoch {epoch} | "
+                      f"IoU={best:.2%} @{validation_threshold:g}", flush=True)
+            elif improved and not args.select_in_gate_iou_checkpoint:
                 _atomic_save(args.output_root / "best_iou.ckpt", payload)
             _atomic_save(args.output_root / "last.ckpt", payload)
             text = (f"Epoch {epoch:03d} | train loss={train['total_loss']:.5f} "
@@ -1466,7 +1492,7 @@ def main() -> None:
                 scene = full["full_scene"]
                 missing = full["missing_cell_additions"]
                 false_additions = missing["predicted"] - missing["exact_tp"]
-                print(f"  Radar in-gate @0.5 | exact IoU={missing['iou']:.2%} "
+                print(f"  Radar in-gate @{full['threshold']:g} | exact IoU={missing['iou']:.2%} "
                       f"IoU@0.2m={missing['iou_0p2m']:.2%} "
                       f"P/R={missing['precision']:.2%}/{missing['recall']:.2%} "
                       f"P/R@0.2m={missing['precision_0p2m']:.2%}/{missing['recall_0p2m']:.2%} "
@@ -1492,7 +1518,10 @@ def main() -> None:
             path = args.output_root / TUNED_CHECKPOINTS[objective]
             print(f"Best {objective.replace('_', ' ')}: {path} (epoch {selection['epoch']}, "
                   f"threshold {selection['threshold']:.9g})", flush=True)
-        checkpoint = args.output_root / (TUNED_CHECKPOINTS[objectives[0]] if best_tuned else "best_iou.ckpt")
+        if fixed_in_gate:
+            checkpoint = args.output_root / TUNED_CHECKPOINTS["in_gate"]
+        else:
+            checkpoint = args.output_root / (TUNED_CHECKPOINTS[objectives[0]] if best_tuned else "best_iou.ckpt")
         if args.metrics_only_validation:
             if not best_tuned and checkpoint.is_file():
                 print(f"Best checkpoint: {checkpoint}", flush=True)
@@ -1506,7 +1535,11 @@ def main() -> None:
         if args.skip_final_evaluation:
             print("Smoke training and fixed validation completed.", flush=True)
             return
-    if evaluation_selection is not None:
+    if fixed_in_gate:
+        selected = validation_threshold
+        selection_metric = "validation_in_gate_exact_iou_at_fixed_threshold"
+        print(f"Evaluating at fixed threshold {selected:g}.", flush=True)
+    elif evaluation_selection is not None:
         selected = evaluation_selection["threshold"]
         objective = evaluation_selection["objective"]
         selection_metric = ("validation_in_gate_exact_iou" if objective == "in_gate"
@@ -1521,16 +1554,20 @@ def main() -> None:
         selected = 0.5 if args.configuration_id is not None else sweep["threshold"]
         selection_metric = ("validation_missing_cell_iou_0p2m_at_0p5"
                             if args.configuration_id is not None else "validation_full_exact_iou_at_0p5")
-    (args.output_root / "threshold_sweep.json").write_text(
-        json.dumps(sweep, indent=2) + "\n", encoding="utf-8")
+    if not fixed_in_gate:
+        (args.output_root / "threshold_sweep.json").write_text(
+            json.dumps(sweep, indent=2) + "\n", encoding="utf-8")
     reports = {"checkpoint": str(checkpoint),
                "checkpoint_epoch": int(torch.load(
                    checkpoint, map_location="cpu", weights_only=False)["epoch"]),
                "checkpoint_sha256": sha256(checkpoint),
                "prediction_type": args.prediction_type,
                "primary_threshold": selected,
-               "checkpoint_selection_metric": selection_metric,
-               "threshold_sweep": sweep}
+               "checkpoint_selection_metric": selection_metric}
+    if fixed_in_gate:
+        reports["threshold_policy"] = "fixed"
+    else:
+        reports["threshold_sweep"] = sweep
     for split in ("val", "test"):
         loader = val_loader if split == "val" else _build_loader(
             args, "test", limit=None, batch_size=args.batch_size)[0]
