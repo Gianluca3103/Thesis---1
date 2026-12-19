@@ -44,6 +44,7 @@ COMPATIBLE_ADAPTER_HASHES = {
     # The first exporter used a stricter directory lookup, with the same frame
     # IDs, sensor transforms, stack generation and output format.
     "59558780315e055c0bd72447952ad3c92a114ce001d162df37df7fa9c795f449",
+    "8b3aa3d83e7a41afb75aad19319ad598b976679cce95a4a32085c20ef110ac81",
 }
 
 
@@ -60,6 +61,18 @@ def discover_sessions(raw):
         if sessions[name] not in training_scenarios:
             raise ValueError(f"No training recording for {name} ({sessions[name]})")
     return {name: HOLDOUT.get(name, "train") for name in sessions}
+
+
+def check_exclusions(sessions, excluded):
+    invalid = sorted(name for name in excluded if sessions.get(name) != "train")
+    if invalid:
+        raise ValueError(f"Only known training recordings can be excluded: {invalid}")
+    training_scenarios = {SESSION_PATTERN.fullmatch(name)["scenario"]
+                          for name, split in sessions.items()
+                          if split == "train" and name not in excluded}
+    for name in HOLDOUT:
+        if SESSION_PATTERN.fullmatch(name)["scenario"] not in training_scenarios:
+            raise ValueError(f"Exclusions removed all training recordings for {name}")
 
 
 def timestamp_binaries(paths):
@@ -241,6 +254,8 @@ def main():
     parser.add_argument("--limit-per-recording", type=int)
     parser.add_argument("--doppler-sign", choices=("auto", "1", "-1"), default="auto")
     parser.add_argument("--minimum-free-gib", type=float, default=15)
+    parser.add_argument("--exclude-training-recording", action="append", default=[],
+                        help="Omit a named training recording with unavailable inputs; holdouts are protected")
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args()
     if args.workers < 1 or (args.limit_per_recording is not None and args.limit_per_recording < 1):
@@ -249,8 +264,14 @@ def main():
     if output == raw or raw in output.parents:
         parser.error("Output must be outside the raw dataset")
     sessions = discover_sessions(raw)
+    excluded = set(args.exclude_training_recording)
+    check_exclusions(sessions, excluded)
+    for name in sorted(excluded):
+        print(f"Excluding training recording: {name}", flush=True)
     if args.plan_only:
         for name, split in sessions.items():
+            if name in excluded:
+                continue
             lidar, radar, *_ = session_inputs(raw / name)
             print(f"{split:5} {name:26} LiDAR {len(lidar):7,}  radar {len(radar):7,}")
         return
@@ -258,17 +279,23 @@ def main():
     plan = {"dataset": str(raw), "sessions": sessions, "sweeps": SWEEPS,
             "limit_per_recording": args.limit_per_recording, "doppler_sign": args.doppler_sign,
             "adapter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    if excluded:
+        plan["excluded_training_recordings"] = sorted(excluded)
     plan_path = output / "dataset_plan.json"
     if plan_path.is_file():
         existing = json.loads(plan_path.read_text())
         if existing.get("adapter_sha256") in COMPATIBLE_ADAPTER_HASHES:
             existing["adapter_sha256"] = plan["adapter_sha256"]
+        if (excluded and "excluded_training_recordings" not in existing
+                and not (output / "lidar" / "ImageSets" / "train.txt").exists()):
+            existing["excluded_training_recordings"] = plan["excluded_training_recordings"]
         if existing != plan:
             raise ValueError(f"Dataset plan changed. Use a fresh output directory instead of {output}")
     write_json(plan_path, plan)
     tasks = [(raw / name, split, index, output, args.limit_per_recording, args.doppler_sign,
               args.minimum_free_gib * 2**30)
-             for index, (name, split) in enumerate(sessions.items(), start=1)]
+             for index, (name, split) in enumerate(sessions.items(), start=1)
+             if name not in excluded]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         reports = list(tqdm(pool.map(convert_session, tasks), total=len(tasks), unit="recording",
                             desc="HeRCULES 20-sweep pairs"))

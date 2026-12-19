@@ -26,6 +26,9 @@ case "$MODE" in
   run) ;;
   *) printf 'Usage: %s [plan|smoke|run]\n' "$0" >&2; exit 2 ;;
 esac
+if [[ -n "${HERCULES_EXCLUDE_TRAINING:-}" ]]; then
+  options+=(--exclude-training-recording "$HERCULES_EXCLUDE_TRAINING")
+fi
 
 source "$BASE/stage2-clean/env.sh"
 cd "$CODE"
