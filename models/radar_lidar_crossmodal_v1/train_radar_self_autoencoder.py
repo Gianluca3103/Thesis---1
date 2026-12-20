@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from itertools import islice
 import json
+import math
 import os
 from pathlib import Path
+import time
 
 import torch
 from torch.utils.data import DataLoader
@@ -41,7 +44,8 @@ def _save(path: Path, payload: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _epoch(model, loader, optimizer, device, *, threshold: float, name: str):
+def _epoch(model, loader, optimizer, device, *, threshold: float, name: str,
+           check_finite: bool = False, total: int | None = None):
     training = optimizer is not None
     model.train(training)
     sums = {name: 0.0 for name in ("total_loss", "bce", "offset", "attributes")}
@@ -52,7 +56,7 @@ def _epoch(model, loader, optimizer, device, *, threshold: float, name: str):
         "chamfer_frames", "attribute_matches", "rcs_abs_sum",
         "radial_abs_sum", "compensated_radial_abs_sum", "scan_age_abs_sum")}
     chamfer_sum = 0.0
-    for batch in tqdm(loader, desc=name, unit="batch", dynamic_ncols=True):
+    for batch in tqdm(loader, desc=name, unit="batch", dynamic_ncols=True, total=total):
         radar = batch["radar"].to(device, non_blocking=True)
         valid = batch["valid"].to(device, non_blocking=True)
         with torch.set_grad_enabled(training):
@@ -63,7 +67,8 @@ def _epoch(model, loader, optimizer, device, *, threshold: float, name: str):
                 optimizer.zero_grad(set_to_none=True)
                 if loss.requires_grad:
                     loss.backward()
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0,
+                                                   error_if_nonfinite=check_finite)
                     optimizer.step()
         frames = len(batch["frame_id"])
         counts["frames"] += frames
@@ -71,7 +76,10 @@ def _epoch(model, loader, optimizer, device, *, threshold: float, name: str):
         counts["represented_points"] += targets["represented_points"]
         counts["observed_voxels"] += len(targets["observed_coords"])
         counts["represented_voxels"] += targets["represented_voxels"]
-        sums["total_loss"] += float(loss.detach()) * frames
+        loss_value = float(loss.detach())
+        if check_finite and not math.isfinite(loss_value):
+            raise FloatingPointError(f"Non-finite radar AE loss at {batch['frame_id']}")
+        sums["total_loss"] += loss_value * frames
         for key, value in terms.items():
             sums[key] += float(value) * frames
         if not training:
@@ -110,6 +118,29 @@ def _epoch(model, loader, optimizer, device, *, threshold: float, name: str):
     return report
 
 
+def _benchmark(model, loader, optimizer, args) -> dict:
+    warmup = math.ceil(192 / args.batch_size)
+    measured = args.benchmark_frames // args.batch_size
+    if len(loader) < warmup + measured:
+        raise ValueError("Radar AE benchmark requires enough complete training batches")
+    batches = iter(loader)
+    device = args.device
+    torch.cuda.synchronize(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    free, _ = torch.cuda.mem_get_info(device)
+    available = free + torch.cuda.memory_reserved(device)
+    _epoch(model, islice(batches, warmup), optimizer, device, threshold=args.threshold,
+           name="Radar AE warmup", check_finite=True, total=warmup)
+    torch.cuda.synchronize(device)
+    start = time.perf_counter()
+    report = _epoch(model, islice(batches, measured), optimizer, device, threshold=args.threshold,
+                    name="Radar AE benchmark", check_finite=True, total=measured)
+    torch.cuda.synchronize(device)
+    elapsed = time.perf_counter() - start
+    return {"frames": report["frames"], "frames_per_second": report["frames"] / elapsed,
+            "available_bytes": available, "peak_reserved_bytes": torch.cuda.max_memory_reserved(device)}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--raw-root", type=Path, required=True)
@@ -134,6 +165,11 @@ def main() -> None:
     parser.add_argument("--train-limit", type=int)
     parser.add_argument("--val-limit", type=int)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--allow-batch-size-change", action="store_true",
+                        help="Keep the saved optimizer and resume with a different batch size")
+    parser.add_argument("--benchmark-frames", type=int, default=0,
+                        help="Measure this many training frames, without saving a checkpoint")
+    parser.add_argument("--benchmark-report", type=Path)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
@@ -146,6 +182,10 @@ def main() -> None:
     if (args.epochs < 1 or args.batch_size < 1 or args.num_workers < 0
             or args.slots < 1 or not 0 < args.threshold < 1):
         parser.error("Invalid training, slot, or threshold setting")
+    if (args.benchmark_frames < 0 or bool(args.benchmark_frames) != bool(args.benchmark_report)
+            or args.benchmark_frames and (not args.device.startswith("cuda") or
+                                          args.benchmark_frames % args.batch_size)):
+        parser.error("Radar AE benchmarking needs CUDA, a report path and complete measured batches")
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("CUDA is required for the MinkowskiEngine generative decoder")
     if args.encoder_checkpoint is not None and not args.encoder_checkpoint.is_file():
@@ -185,14 +225,12 @@ def main() -> None:
         train.frame_ids = train.frame_ids[:args.train_limit]
     if args.val_limit is not None:
         val.frame_ids = val.frame_ids[:args.val_limit]
-    loaders = {
-        "train": DataLoader(train, batch_size=args.batch_size, shuffle=True,
-                            num_workers=args.num_workers, collate_fn=collate_filtered_radar,
-                            pin_memory=True, persistent_workers=args.num_workers > 0),
-        "val": DataLoader(val, batch_size=args.batch_size, shuffle=False,
-                          num_workers=args.num_workers, collate_fn=collate_filtered_radar,
-                          pin_memory=True, persistent_workers=args.num_workers > 0),
-    }
+    loader_options = dict(batch_size=args.batch_size, num_workers=args.num_workers,
+                          collate_fn=collate_filtered_radar, pin_memory=True,
+                          persistent_workers=args.num_workers > 0)
+    train_loader = DataLoader(train, shuffle=True, drop_last=bool(args.benchmark_frames),
+                              generator=(torch.Generator().manual_seed(args.seed)
+                                         if args.benchmark_frames else None), **loader_options)
     identity = {
         "version": VERSION,
         "encoder_checkpoint_sha256": (_sha256(args.encoder_checkpoint)
@@ -218,36 +256,47 @@ def main() -> None:
         encoder_width=args.encoder_width, fine_grid=args.fine_grid).to(args.device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate,
                                   weight_decay=1e-4)
-    args.output_root.mkdir(parents=True, exist_ok=True)
     history = args.output_root / "history.jsonl"
-    if history.exists() and args.resume is None:
+    if history.exists() and args.resume is None and not args.benchmark_frames:
         parser.error("Existing radar self-reconstruction history requires --resume")
     start, best = 1, -1.0
     saved = None
     if args.resume is not None:
         saved = torch.load(args.resume, map_location="cpu", weights_only=False)
-        if saved.get("identity") != identity:
+        prior = saved.get("identity", {})
+        expected = identity
+        if args.benchmark_frames or args.allow_batch_size_change:
+            expected = {**identity, "batch_size": prior.get("batch_size")}
+        if prior != expected:
             raise ValueError("Radar self-autoencoder resume identity differs")
         model.load_state_dict(saved["model"], strict=True)
         optimizer.load_state_dict(saved["optimizer"])
         start, best = int(saved["epoch"]) + 1, float(saved["best_point_f1_0p2m"])
         print(f"Resuming radar self-autoencoder at epoch {start}", flush=True)
+        if not args.benchmark_frames and prior["batch_size"] != args.batch_size:
+            print(f"Radar AE batch size changed from {prior['batch_size']} to {args.batch_size}", flush=True)
+    if args.benchmark_frames:
+        result = _benchmark(model, train_loader, optimizer, args)
+        args.benchmark_report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        return
+    args.output_root.mkdir(parents=True, exist_ok=True)
+    val_loader = DataLoader(val, shuffle=False, **loader_options)
     early_stop = restore(saved, args.early_stop_patience)
     for epoch in range(start, args.epochs + 1):
         if early_stop["stopped"]:
             print(message(early_stop), flush=True)
             break
-        training = _epoch(model, loaders["train"], optimizer, args.device,
+        training = _epoch(model, train_loader, optimizer, args.device,
                           threshold=args.threshold, name=f"Radar self AE train {epoch:03d}")
         with torch.no_grad():
-            validation = _epoch(model, loaders["val"], None, args.device,
+            validation = _epoch(model, val_loader, None, args.device,
                                 threshold=args.threshold, name=f"Radar self AE val {epoch:03d}")
         early_stop = advance(early_stop, validation["total_loss"], epoch)
         score = validation["point_f1_0p2m"]
         improved = score > best
         if improved:
             best = score
-        record = {"epoch": epoch, "train": training, "val": validation,
+        record = {"epoch": epoch, "batch_size": args.batch_size, "train": training, "val": validation,
                   "best_point_f1_0p2m": best, "early_stop": early_stop}
         with history.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record) + "\n")

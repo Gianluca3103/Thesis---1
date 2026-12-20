@@ -104,11 +104,29 @@
   if [[ -s "$RADAR_OUT/last.ckpt" ]]; then
     resume=(--resume "$RADAR_OUT/last.ckpt")
   fi
+  radar_args=(--raw-root "$FIXED" --cache-root "$RADAR" --stage2-radar-root "$RADAR"
+              --min-distinct-radar-voxels 6 --output-root "$RADAR_OUT" "${radar_model[@]}"
+              --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" "${resume[@]}")
+  radar_batch=4
+  radar_workers="$WORKERS"
+  batch_override=()
+  report="$RADAR_OUT/benchmarks/latest.json"
+  if [[ "${RADAR_AE_BENCHMARK:-0}" == 1 && ! -s "$report" ]]; then
+    "$PY" -u -m scripts.benchmark_stage2_radar_ae --report "$report" -- "${radar_args[@]}"
+  fi
+  if [[ -s "$report" ]]; then
+    settings=$("$PY" -c '
+import json, sys
+with open(sys.argv[1]) as file:
+    best = json.load(file)["selected"]
+print(best["batch_size"], best["workers"])
+' "$report")
+    read -r radar_batch radar_workers <<< "$settings"
+    batch_override=(--allow-batch-size-change)
+  fi
+  printf 'Radar AE training | batch %s | workers %s\n' "$radar_batch" "$radar_workers"
   "$PY" -u -m models.radar_lidar_crossmodal_v1.train_radar_self_autoencoder \
-    --raw-root "$FIXED" --cache-root "$RADAR" --stage2-radar-root "$RADAR" \
-    --min-distinct-radar-voxels 6 --output-root "$RADAR_OUT" \
-    --batch-size 4 --num-workers "$WORKERS" "${radar_model[@]}" \
-    --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" "${resume[@]}" \
+    "${radar_args[@]}" --batch-size "$radar_batch" --num-workers "$radar_workers" "${batch_override[@]}" \
     2>&1 | tee -a "$RADAR_OUT/train.log"
 
   printf '\nTraining outputs: %s\n' "$OUT"
