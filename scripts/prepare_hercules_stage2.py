@@ -58,6 +58,8 @@ COMPATIBLE_ADAPTER_HASHES = {
     "00d84a8be003d1cf5ad07586d27c071382e90b00db5b264682c779b170a6d322",
     "286b092482b0680aacb53caa05aca1b0732739c8b5e8083c225a674cf773f8fa",
     "88f35e177f2aca32e8346b63232171a9160a63eaae6d76feac998b979dd285ae",
+    "693f54e4ba8ba1222898147af1c3c95a728954410d34075fa8322f9a9e9d94a5",
+    "d5609bd1ec64d292f2e47b22a425946b495a361f018e4141b337f89b257a7626",
 }
 
 
@@ -229,16 +231,19 @@ def calibration(transform):
     return f"Tr_velo_to_cam: {terms}\n".encode()
 
 
-def window(times, timestamp):
+def window(times, timestamp, *, sweeps=SWEEPS):
+    if sweeps < 1:
+        raise ValueError("Radar sweep count must be positive")
     end = int(np.searchsorted(times, timestamp, side="right"))
-    if end < SWEEPS:
-        raise HerculesSynchronizationError("Fewer than 20 causal sweeps")
-    selected = times[end - SWEEPS:end]
+    if end < sweeps:
+        raise HerculesSynchronizationError(f"Fewer than {sweeps} causal sweeps")
+    selected = times[end - sweeps:end]
     if timestamp - selected[-1] > MAX_NEWEST_AGE_NS:
         raise HerculesSynchronizationError("Newest radar sweep is older than 75 ms")
-    if timestamp - selected[0] > MAX_HISTORY_NS or np.diff(selected).max() > MAX_SWEEP_GAP_NS:
-        raise HerculesSynchronizationError("Radar history spans a gap or exceeds 1.2 s")
-    return range(end - SWEEPS, end)
+    history_limit = MAX_HISTORY_NS * max(sweeps, SWEEPS) // SWEEPS
+    if timestamp - selected[0] > history_limit or np.any(np.diff(selected) > MAX_SWEEP_GAP_NS):
+        raise HerculesSynchronizationError(f"Radar history spans a gap or exceeds {history_limit / 1e9:g} s")
+    return range(end - sweeps, end)
 
 
 @lru_cache(maxsize=256)
@@ -253,15 +258,16 @@ def source_scan(path, gt, sensor_rotation, sign):
     return native, compensated, resolved_sign, world_from_radar
 
 
-def stacked_radar(timestamp, radar, times, lidar_gt, radar_gt, imu_from_lidar, lidar_from_radar, sign):
-    selected = window(times, timestamp)
+def stacked_radar(timestamp, radar, times, lidar_gt, radar_gt, imu_from_lidar, lidar_from_radar, sign,
+                  *, sweeps=SWEEPS):
+    selected = window(times, timestamp, sweeps=sweeps)
     lidar_pose, _ = _source_pose(str(lidar_gt), timestamp, MAX_POSE_GAP_S)
     world_from_lidar = lidar_pose.copy()
     world_from_lidar[:3, :3] = lidar_pose[:3, :3] @ imu_from_lidar[:3, :3]
     current_radar_from_world = np.linalg.inv(world_from_lidar @ lidar_from_radar)
     sensor_rotation = tuple((imu_from_lidar @ lidar_from_radar)[:3, :3].flat)
     scans = []
-    for relative_index, index in enumerate(selected, start=1 - SWEEPS):
+    for relative_index, index in enumerate(selected, start=1 - sweeps):
         native, compensated, resolved_sign, world_from_radar = source_scan(
             radar[index], radar_gt, sensor_rotation, sign)
         xyz = native[:, :3].astype(np.float64)

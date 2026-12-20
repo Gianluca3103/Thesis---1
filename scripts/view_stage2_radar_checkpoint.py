@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,8 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
+from Fault_Localization_Model.hercules_dataset import HerculesSynchronizationError
+from Fault_Localization_Model.vod_dataset.vod_io import align_radar_to_lidar
 from models.lidar_minkowski_ae import build_lidar_autoencoder
 from models.radar_lidar_stage1.sparse import encode_keys
 from models.radar_lidar_stage2.benchmark_backbones import FINE_GRID_SPCONV, build_backbone
@@ -27,6 +30,7 @@ from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
 from scripts.evaluate_parallel_stage2_completion import _verify_manifest, _voxel_ids, merge_additions, radar_added_xyz
+from scripts.prepare_hercules_stage2 import session_inputs, stacked_radar
 from scripts.train_stage2_minkowski_completion import (
     REVISION, TUNED_CHECKPOINTS, _dataset, _prepare, _sample,
 )
@@ -44,23 +48,23 @@ def validation_summary(selection):
     return f"validation in-gate exact IoU {selection['iou']:.2%}"
 
 
-def order_radar_sweeps(returns):
-    """Sort radar points newest first and count each prefix of the 20-sweep stack."""
+def order_radar_sweeps(returns, sweep_count=20):
+    """Sort radar points newest first and count each prefix of the stack."""
     sweep = returns[:, 6]
     age = -sweep.astype(np.int32)
-    if not np.all((sweep == -age) & (age >= 0) & (age < 20)):
-        raise ValueError("Expected integer radar sweep indices from -19 through 0")
+    if not np.all((sweep == -age) & (age >= 0) & (age < sweep_count)):
+        raise ValueError(f"Expected integer radar sweep indices from {1 - sweep_count} through 0")
     order = np.argsort(age, kind="stable")
-    counts = np.bincount(age, minlength=20).cumsum().tolist()
+    counts = np.bincount(age, minlength=sweep_count).cumsum().tolist()
     return returns[order, :3], sweep[order].astype(np.int8), counts
 
 
-def add_radar_sweep_slider(page):
+def add_radar_sweep_slider(page, sweep_count):
     page = page.replace(
         '  <div id="layers"',
-        '''  <div class="toolbar">
+        f'''  <div class="toolbar">
     <label for="radar-sweeps">Latest radar sweeps</label>
-    <input id="radar-sweeps" type="range" min="1" max="20" value="20" step="1">
+    <input id="radar-sweeps" type="range" min="1" max="{sweep_count}" value="{sweep_count}" step="1">
     <output id="radar-sweep-count" for="radar-sweeps"></output>
   </div>
   <div id="layers"''',
@@ -78,9 +82,9 @@ def add_radar_sweep_slider(page):
     return page.replace(
         "function redraw() {",
         """function showRadarSweepCount() {
-  const sweeps = Number($('radar-sweeps').value);
+  const slider = $('radar-sweeps'), sweeps = Number(slider.value);
   const points = active ? active.radarSweepCounts[sweeps - 1] : 0;
-  $('radar-sweep-count').textContent = sweeps + ' / 20 · ' + points.toLocaleString() + ' radar points';
+  $('radar-sweep-count').textContent = sweeps + ' / ' + slider.max + ' · ' + points.toLocaleString() + ' radar points';
 }
 $('radar-sweeps').addEventListener('input', () => {
   showRadarSweepCount();
@@ -89,6 +93,51 @@ $('radar-sweeps').addEventListener('input', () => {
 
 function redraw() {""",
     )
+
+
+def extended_hercules_history(vod, frames, available, faults, sweep_count, *, allow_substitutions):
+    plan_path = vod / "dataset_plan.json"
+    if not plan_path.is_file():
+        raise ValueError(f"--hercules-sweeps requires the HeRCULES pair plan at {plan_path}")
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    raw = Path(plan["dataset"])
+    timestamps = {}
+    for recording, split in plan["sessions"].items():
+        if split != "val":
+            continue
+        receipt = json.loads((vod / "recordings" / f"{recording}.json").read_text(encoding="utf-8"))
+        timestamps.update({frame: (recording, timestamp) for frame, timestamp in receipt["frames"]})
+
+    @lru_cache(maxsize=4)
+    def inputs(recording):
+        return session_inputs(raw / recording)[1:]
+
+    history, selected = {}, []
+    reserved = set(frames)
+    for frame in frames:
+        candidates = [frame]
+        if allow_substitutions:
+            candidates.extend(other for other in available
+                              if other not in reserved and faults[other] == faults[frame])
+        for candidate in candidates:
+            if candidate in history:
+                continue
+            recording, timestamp = timestamps[candidate]
+            data = inputs(recording)
+            try:
+                stack = stacked_radar(timestamp, *data, plan["doppler_sign"], sweeps=sweep_count)
+            except HerculesSynchronizationError as error:
+                if not allow_substitutions:
+                    raise ValueError(f"Frame {candidate} cannot supply {sweep_count} sweeps: {error}") from error
+                print(f"Skipping preview frame {candidate}: {error}", flush=True)
+                continue
+            aligned = align_radar_to_lidar(stack, data[-1])
+            history[candidate] = aligned[in_roi(aligned[:, :3])]
+            selected.append(candidate)
+            break
+        else:
+            raise ValueError(f"No {sweep_count}-sweep preview available for fault {faults[frame]}")
+    return selected, history
 
 
 def write_preview(output, selection, samples, *, fusion_summary=None, show_ground_head=False):
@@ -111,6 +160,7 @@ def write_preview(output, selection, samples, *, fusion_summary=None, show_groun
     marker = "  ['clean', 'Clean LiDAR', '#cfdae5', false],"
     extra_layers = []
     stack_slider = "radar_sweep_counts" in samples[0]
+    extended_history = samples[0].get("aligned_radar_history", False)
     if "ground_truth" in samples[0]["points"]:
         extra_layers.append("""
   ['ground_truth', 'Clean ground', '#a8de73', false],
@@ -118,7 +168,8 @@ def write_preview(output, selection, samples, *, fusion_summary=None, show_groun
   ['radar_leakage', 'Radar ground leakage', '#ff596e', true],""")
     if "radar_input" in samples[0]["points"]:
         shown = "true" if stack_slider else "false"
-        extra_layers.append(f"\n  ['radar_input', 'Filtered radar input', '#43d8e7', {shown}],")
+        radar_label = "Aligned radar history" if extended_history else "Filtered radar input"
+        extra_layers.append(f"\n  ['radar_input', '{radar_label}', '#43d8e7', {shown}],")
     if "combined" in samples[0]["points"]:
         label = "Combined reconstruction" if show_ground_head or fusion_summary else "Faulty + radar"
         extra_layers.append(f"\n  ['combined', '{label}', '#e8e7a2', false],")
@@ -136,7 +187,13 @@ def write_preview(output, selection, samples, *, fusion_summary=None, show_groun
     page = page[:start] + """    $('status').textContent = sample.summary;
 """ + page[end:]
     if stack_slider:
-        page = add_radar_sweep_slider(page)
+        page = add_radar_sweep_slider(page, len(samples[0]["radar_sweep_counts"]))
+    if extended_history:
+        page = page.replace(
+            '<label for="radar-sweeps">Latest radar sweeps</label>',
+            '<label for="radar-sweeps">Latest radar sweeps</label>'
+            '<span>The reconstruction uses the trained 20-sweep input.</span>',
+        )
     output.write_text(page.replace("__CATALOG__", json.dumps(samples).replace("<", "\\u003c")),
                       encoding="utf-8")
 
@@ -201,6 +258,8 @@ def main():
                         help="Overlay cached clean ground/non-ground, radar input and ground leakage")
     parser.add_argument("--radar-stack-slider", action="store_true",
                         help="Show the latest 1–20 sweeps of the saved radar input")
+    parser.add_argument("--hercules-sweeps", type=int, choices=(20, 40),
+                        help="Build an aligned raw radar history for the selected HeRCULES samples")
     parser.add_argument("--radar-ground-cache-root", type=Path)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--latent-audit", action="store_true",
@@ -218,6 +277,8 @@ def main():
     parser.add_argument("--low-memory", action="store_true",
                         help="Export ground predictions on CPU and score one radar frame at a time")
     args = parser.parse_args()
+    if args.hercules_sweeps is not None:
+        args.radar_stack_slider = True
     if args.threshold is not None and (not 0 <= args.threshold <= 1 or
             args.score_overall or args.ground_predictions or args.fusion_preview or args.latent_audit):
         parser.error("--threshold must be between 0 and 1 and is supported for sample previews")
@@ -310,6 +371,11 @@ def main():
         parser.error("Provide unique frame IDs belonging to the validation split")
     if ground_cache and not full_score and not set(frames).issubset(valid_ground_frames):
         parser.error("Every preview frame needs valid cached ground labels")
+    radar_history = {}
+    if args.hercules_sweeps is not None:
+        frames, radar_history = extended_hercules_history(
+            vod, frames, available, dataset.fault_kinds, args.hercules_sweeps,
+            allow_substitutions=args.frame_ids is None)
     output.mkdir(parents=True, exist_ok=True)
     if args.ground_project:
         ground_root = output / "ground"
@@ -435,9 +501,12 @@ def main():
         extras = ground_preview_layers(ground_cache, row, added, union) if ground_cache else {}
         sweep_meta, sweep_arrays = {}, {}
         if args.radar_stack_slider:
+            displayed = radar_history[frame] if radar_history else np.asarray(row["filtered_radar"])
             extras["radar_input"], scan_index, counts = order_radar_sweeps(
-                np.asarray(row["filtered_radar"]))
+                displayed, args.hercules_sweeps or 20)
             sweep_meta["radar_sweep_counts"] = counts
+            if radar_history:
+                sweep_meta["aligned_radar_history"] = True
             sweep_arrays["radar_sweep_index"] = scan_index
         if ground_root:
             extras.update(shared_xyz=shared, combined=np.concatenate((faulty, union)))
