@@ -1,7 +1,6 @@
 """Occupancy-only IoU on Stage-II eligible cells."""
 
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -50,12 +49,15 @@ class EligibleOccupancyMetricsTest(unittest.TestCase):
         cells = torch.tensor([[0, 8, 80 + y, 10 + x]
                               for y in range(50) for x in range(50)])
         target = torch.cat((cells, torch.tensor([[0, 9, 80, 10]])))
-        with patch.object(metrics, "_stage2_0p2m_matching",
-                          side_effect=AssertionError("Exact subset should skip matching")):
+        original_tree = metrics.cKDTree
+        try:
+            metrics.cKDTree = lambda *_: self.fail("KD-tree should be skipped")
             counts = occupancy_counts(cells, target)
+        finally:
+            metrics.cKDTree = original_tree
         self.assertEqual(counts["tolerant_tp_0p2m"], len(cells))
 
-    def test_grid_matching_equals_distance_reference_on_small_random_sets(self):
+    def test_component_matching_equals_global_reference_on_small_random_sets(self):
         random = np.random.default_rng(3103)
         grid = [(8, y, x) for y in range(78, 83) for x in range(8, 17)]
         for _ in range(30):
@@ -83,12 +85,6 @@ class EligibleOccupancyMetricsTest(unittest.TestCase):
         predicted = torch.tensor([[0, 9, 80, 10]])
         report = summarize_counts(occupancy_counts(predicted, target))
         self.assertEqual(report["tolerant_tp_0p2m"], 0)
-
-    def test_grid_matching_does_not_wrap_rows_or_layers(self):
-        _, ny, nx = GRID.shape_zyx
-        predicted = torch.tensor([[0, 0, 1, nx - 1], [0, 0, ny - 1, 21]])
-        target = torch.tensor([[0, 0, 2, 0], [0, 1, 0, 21]])
-        self.assertEqual(occupancy_counts(predicted, target)["tolerant_tp_0p2m"], 0)
 
     def test_one_metre_max_flow_matches_bipartite_reference(self):
         rng = np.random.default_rng(42)

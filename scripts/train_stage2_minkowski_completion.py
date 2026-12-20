@@ -1048,8 +1048,6 @@ def main() -> None:
     parser.add_argument("--lr-halving-patience", type=int, default=0,
                         help="Halve AdamW LR after this many consecutive epochs without lower validation noise MSE; 0 disables")
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--validation-batch-size", type=int,
-                        help="Batch size for validation and test; defaults to the training batch size")
     parser.add_argument("--train-microbatch-size", type=int,
                         help="Backpropagate smaller chunks before each optimizer step and retry CUDA OOMs")
     parser.add_argument("--benchmark-frames", type=int, default=0,
@@ -1128,8 +1126,7 @@ def main() -> None:
             not math.isfinite(args.point_offset_weight) or args.point_offset_weight < 0 or
             args.mse_weight + args.bce_weight + args.point_offset_weight + ground_weight == 0):
         parser.error("Loss weights must be finite and nonnegative, with at least one positive weight")
-    if (args.batch_size < 1 or (args.validation_batch_size is not None and args.validation_batch_size < 1)
-            or args.workers < 0 or args.prefetch_factor < 1 or args.epochs < 1 or
+    if (args.batch_size < 1 or args.workers < 0 or args.prefetch_factor < 1 or args.epochs < 1 or
             args.lr_halving_patience < 0 or
             args.lr <= 0 or not math.isfinite(args.latent_scale) or args.latent_scale <= 0 or
             not math.isfinite(args.x0_clip) or args.x0_clip <= 0 or
@@ -1333,9 +1330,8 @@ def main() -> None:
         return
     early_stop = restore(saved if args.phase == "train" else None,
                          args.early_stop_patience if args.phase == "train" else 0)
-    validation_batch_size = args.validation_batch_size or args.batch_size
     val_loader, n_val = _build_loader(args, "val", limit=args.val_limit,
-                                      batch_size=validation_batch_size)
+                                      batch_size=args.batch_size)
     if args.validation_threshold_sweep:
         report = _evaluate(val_loader, autoencoder, model, alpha_bars, device, args,
                            threshold=None, split="val", conditioner=conditioner)
@@ -1456,8 +1452,6 @@ def main() -> None:
                 record["best_fixed_in_gate_iou"] = best
             if args.train_microbatch_size is not None:
                 record["train_microbatch_size"] = args.train_microbatch_size
-            if args.validation_batch_size is not None:
-                record["validation_batch_size"] = validation_batch_size
             payload = {"identity": identity, "epoch": epoch,
                        "model": model.state_dict(), "optimizer": optimizer.state_dict(),
                        "best_val_iou": best, "early_stop": early_stop}
@@ -1611,7 +1605,7 @@ def main() -> None:
         reports["threshold_sweep"] = sweep
     for split in ("val", "test"):
         loader = val_loader if split == "val" else _build_loader(
-            args, "test", limit=None, batch_size=validation_batch_size)[0]
+            args, "test", limit=None, batch_size=args.batch_size)[0]
         reports[split] = _evaluate(loader, autoencoder, model, alpha_bars,
                                    device, args, threshold=selected, split=split,
                                    conditioner=conditioner,
