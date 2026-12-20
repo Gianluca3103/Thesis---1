@@ -1,4 +1,4 @@
-"""Aligned 20-sweep radar, filtered and cropped exactly for the Stage-II ROI."""
+"""Aligned radar sweeps, filtered and cropped exactly for the Stage-II ROI."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from models.radar_lidar_crossmodal_v1.radar_voxel_gate import (
 
 VERSION = "pointnetpp_stage2_radar20_gate12_crop_v1"
 RADAR_VARIANT = "radar_20frames_verified_doppler_radial"
+RADAR_VARIANTS = (RADAR_VARIANT, "radar_40frames_verified_doppler_radial")
 COLUMNS = ("x", "y", "z", "rcs", "raw_radial", "compensated_radial", "scan_age")
 # The rule-12 filter is unchanged. The configurable reader changes the source
 # fingerprint, so accept manifests produced by the previous 12-voxel pipeline.
@@ -28,10 +29,17 @@ PREVIOUS_GATE12_SOURCES = {
     "b730dbdf0e8aa1820b1f3763c30b17f0cd73da342be576e5224a23275be50b08",
     "586c8632774a64b571d0cca05bf8ca79680eb21b58fb94dac8c47e96cbf5dc7e",
 }
+COMPATIBLE_RADAR20_SOURCES = {
+    "ab5de425553a963772a1c4009175772b2eaa8006159cb8acaa1194559f3030ca",
+    "d1aaa9ce9d86ea955a0cf996df8fce7e692e15fe8507d5900a63354914141163",
+    "df3ca46697790b9fca15076cd95e85d5cdd6fb922bf506dc1cd99a22117a3d8f",
+    "07f7180d8b29b42e653d0e7c3cdf57a68bae56b46cd0b771fe93bb1afb137968",
+}
 
 
-def _version(min_radar_voxels: int) -> str:
-    return VERSION.replace("gate12", f"gate{min_radar_voxels}")
+def _version(min_radar_voxels: int, radar_variant: str) -> str:
+    version = VERSION if radar_variant == RADAR_VARIANT else VERSION.replace("radar20", "radar40")
+    return version.replace("gate12", f"gate{min_radar_voxels}")
 
 
 def _policy(min_radar_voxels: int) -> str:
@@ -54,13 +62,14 @@ def _source_hash() -> str:
 
 
 def expected_manifest(dataset: VoDStage1Dataset, limit: int | None = None,
-                      *, min_radar_voxels: int = MIN_RADAR_VOXELS) -> dict:
+                      *, min_radar_voxels: int = MIN_RADAR_VOXELS,
+                      radar_variant: str = RADAR_VARIANT) -> dict:
     frames = dataset.frames[:limit]
     return {
-        "version": _version(min_radar_voxels),
+        "version": _version(min_radar_voxels, radar_variant),
         "split": frames[0].split,
         "vod_root": str(Path(frames[0].lidar_path).resolve().parents[3]),
-        "radar_variant": RADAR_VARIANT,
+        "radar_variant": radar_variant,
         "frame_ids": [frame.frame_id for frame in frames],
         "limit": limit,
         "columns": list(COLUMNS),
@@ -91,19 +100,24 @@ def filter_and_crop(aligned_radar: torch.Tensor, *,
 
 def cache_split(vod_root: Path, cache_root: Path, split: str,
                 limit: int | None = None, *,
-                min_radar_voxels: int = MIN_RADAR_VOXELS) -> dict:
+                min_radar_voxels: int = MIN_RADAR_VOXELS,
+                radar_variant: str = RADAR_VARIANT) -> dict:
     if limit is not None and limit < 1:
         raise ValueError("Limit must be positive")
-    dataset = VoDStage1Dataset(vod_root, split, radar_variant=RADAR_VARIANT,
+    if radar_variant not in RADAR_VARIANTS:
+        raise ValueError(f"Unsupported Stage-II radar variant: {radar_variant}")
+    dataset = VoDStage1Dataset(vod_root, split, radar_variant=radar_variant,
                                include_clean=False)
-    expected = expected_manifest(dataset, limit, min_radar_voxels=min_radar_voxels)
+    expected = expected_manifest(dataset, limit, min_radar_voxels=min_radar_voxels,
+                                 radar_variant=radar_variant)
     target = cache_root / split
     target.mkdir(parents=True, exist_ok=True)
     manifest_path = target / "manifest.json"
     if manifest_path.exists():
         actual = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if (min_radar_voxels == MIN_RADAR_VOXELS and
-                actual.get("source_sha256") in PREVIOUS_GATE12_SOURCES):
+        source = actual.get("source_sha256")
+        if radar_variant == RADAR_VARIANT and (source in COMPATIBLE_RADAR20_SOURCES or
+                (min_radar_voxels == MIN_RADAR_VOXELS and source in PREVIOUS_GATE12_SOURCES)):
             expected["source_sha256"] = actual["source_sha256"]
         if actual != expected:
             raise ValueError(f"Incompatible radar cache: {manifest_path}")
@@ -140,13 +154,14 @@ def cache_split(vod_root: Path, cache_root: Path, split: str,
 
 class Stage2RadarFrames:
     def __init__(self, root: Path, split: str, limit: int | None = None, *,
-                 min_radar_voxels: int = MIN_RADAR_VOXELS):
+                 min_radar_voxels: int = MIN_RADAR_VOXELS, radar_variant: str | None = None):
         self.root = Path(root) / split
         self.manifest_path = self.root / "manifest.json"
         self.manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-        self.version = _version(min_radar_voxels)
-        if (self.manifest.get("version") != self.version or
-                self.manifest.get("radar_variant") != RADAR_VARIANT or
+        variant = self.manifest.get("radar_variant")
+        self.version = _version(min_radar_voxels, variant)
+        if (variant not in RADAR_VARIANTS or (radar_variant is not None and variant != radar_variant) or
+                self.manifest.get("version") != self.version or
                 self.manifest.get("stage2_minimum_xyz") != list(STAGE2_GRID.minimum_xyz) or
                 self.manifest.get("stage2_maximum_xyz") != list(STAGE2_GRID.maximum_xyz) or
                 self.manifest.get("filter_policy") != _policy(min_radar_voxels) or
@@ -231,11 +246,13 @@ def main() -> None:
     parser.add_argument("--cache-root", type=Path, required=True)
     parser.add_argument("--split", choices=("train", "val", "test"), required=True)
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--radar-variant", choices=RADAR_VARIANTS, default=RADAR_VARIANT)
     parser.add_argument("--min-distinct-radar-voxels", type=int, choices=(6, 12),
                         default=MIN_RADAR_VOXELS)
     args = parser.parse_args()
     print(json.dumps(cache_split(args.vod_root, args.cache_root, args.split, args.limit,
-                                 min_radar_voxels=args.min_distinct_radar_voxels),
+                                 min_radar_voxels=args.min_distinct_radar_voxels,
+                                 radar_variant=args.radar_variant),
                      indent=2), flush=True)
 
 

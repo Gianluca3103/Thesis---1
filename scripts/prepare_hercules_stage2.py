@@ -36,7 +36,6 @@ HOLDOUT = {
     "SportsComplex03_Day": "test",
 }
 SPLITS = ("train", "val", "test")
-VARIANT = "radar_20frames_verified_doppler_radial"
 SESSION_PATTERN = re.compile(r"(?P<scenario>[A-Za-z]+)\d+_[A-Za-z]+")
 SWEEPS = 20
 MAX_NEWEST_AGE_NS = 75_000_000
@@ -60,6 +59,7 @@ COMPATIBLE_ADAPTER_HASHES = {
     "88f35e177f2aca32e8346b63232171a9160a63eaae6d76feac998b979dd285ae",
     "693f54e4ba8ba1222898147af1c3c95a728954410d34075fa8322f9a9e9d94a5",
     "d5609bd1ec64d292f2e47b22a425946b495a361f018e4141b337f89b257a7626",
+    "506753ce24806e1b160b7eb693fa5b4c167043943ba81ca4bad4cb4e08a42227",
 }
 
 
@@ -135,11 +135,11 @@ def aeva_scans(session):
     return scans
 
 
-def session_inputs(session):
+def session_inputs(session, sweeps=SWEEPS):
     lidar = aeva_scans(session)
     radar_times, radar = radar_paths(str(session))
-    if len(radar) < SWEEPS:
-        raise ValueError(f"Fewer than {SWEEPS} Continental sweeps in {session}")
+    if len(radar) < sweeps:
+        raise ValueError(f"Fewer than {sweeps} Continental sweeps in {session}")
     lidar_gt = unique_file(session, "Aeva_gt.txt")
     radar_gt = unique_file(session, "Continental_gt.txt")
     for path in (lidar_gt, radar_gt):
@@ -193,8 +193,12 @@ def compact_existing_file(path):
     return len(raw) - len(encoded)
 
 
-def compact_existing_pairs(target, pool):
-    paths = sorted((target / VARIANT / "training" / "velodyne").glob("*.bin"))
+def radar_variant(sweeps):
+    return f"radar_{sweeps}frames_verified_doppler_radial"
+
+
+def compact_existing_pairs(target, pool, sweeps):
+    paths = sorted((target / radar_variant(sweeps) / "training" / "velodyne").glob("*.bin"))
     if not paths:
         return
     saved = sum(tqdm(pool.map(compact_existing_file, paths, chunksize=16), total=len(paths),
@@ -289,17 +293,17 @@ def stacked_radar(timestamp, radar, times, lidar_gt, radar_gt, imu_from_lidar, l
 
 
 def convert_session(task):
-    session, split, ordinal, target, limit, sign, reserve = task
+    session, split, ordinal, target, limit, sign, reserve, sweeps = task
     receipt = target / "recordings" / f"{session.name}.json"
     lidar_root = target / "lidar" / "training"
-    radar_root = target / VARIANT / "training"
+    radar_root = target / radar_variant(sweeps) / "training"
     if receipt.is_file():
         report = json.loads(receipt.read_text())
         if all((root / modality / f"{frame}{extension}").is_file()
                for frame, _stamp in report["frames"] for root in (lidar_root, radar_root)
                for modality, extension in (("velodyne", ".bin"), ("calib", ".txt"))):
             return report
-    lidar, *radar_input = session_inputs(session)
+    lidar, *radar_input = session_inputs(session, sweeps)
     if len(lidar) >= 1_000_000:
         raise ValueError(f"Recording too long for numeric frame IDs: {session}")
     frames, skipped = [], []
@@ -316,7 +320,7 @@ def convert_session(task):
             frames.append([frame_id, timestamp])
             continue
         try:
-            radar = stacked_radar(timestamp, *radar_input, sign)
+            radar = stacked_radar(timestamp, *radar_input, sign, sweeps=sweeps)
         except HerculesSynchronizationError as error:
             skipped.append([timestamp, str(error)])
             continue
@@ -346,6 +350,7 @@ def main():
     parser.add_argument("--raw", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--radar-sweeps", type=int, choices=(20, 40), default=SWEEPS)
     parser.add_argument("--limit-per-recording", type=int)
     parser.add_argument("--doppler-sign", choices=("auto", "1", "-1"), default="auto")
     parser.add_argument("--minimum-free-gib", type=float, default=15)
@@ -371,18 +376,18 @@ def main():
         for name, split in sessions.items():
             if name in excluded:
                 continue
-            lidar, radar, *_ = session_inputs(raw / name)
+            lidar, radar, *_ = session_inputs(raw / name, args.radar_sweeps)
             print(f"{split:5} {name:26} LiDAR {len(lidar):7,}  radar {len(radar):7,}")
         return
     output.mkdir(parents=True, exist_ok=True)
-    plan = {"dataset": str(raw), "sessions": sessions, "sweeps": SWEEPS,
+    plan = {"dataset": str(raw), "sessions": sessions, "sweeps": args.radar_sweeps,
             "limit_per_recording": args.limit_per_recording, "doppler_sign": args.doppler_sign,
             "adapter_sha256": hashlib.sha256(
                 Path(__file__).read_bytes().replace(b"\r\n", b"\n")).hexdigest()}
     if excluded:
         plan["excluded_training_recordings"] = sorted(excluded)
     if existing is not None:
-        if existing.get("adapter_sha256") in COMPATIBLE_ADAPTER_HASHES:
+        if existing.get("sweeps") == SWEEPS and existing.get("adapter_sha256") in COMPATIBLE_ADAPTER_HASHES:
             existing["adapter_sha256"] = plan["adapter_sha256"]
         if (old_excluded < excluded
                 and not (output / "lidar" / "ImageSets" / "train.txt").exists()):
@@ -394,16 +399,16 @@ def main():
                              f"Check the saved settings in {plan_path}.")
     write_json(plan_path, plan)
     tasks = [(raw / name, split, index, output, args.limit_per_recording, args.doppler_sign,
-              args.minimum_free_gib * 2**30)
+              args.minimum_free_gib * 2**30, args.radar_sweeps)
              for index, (name, split) in enumerate(sessions.items(), start=1)
              if name not in excluded]
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         recovered = sum(tqdm(pool.map(reference_existing_lidar, tasks), total=len(tasks),
                              desc="Reference original Aeva scans", unit="recording"))
         print(f"Aeva references reclaimed {recovered / 2**30:.2f} GiB", flush=True)
-        compact_existing_pairs(output, pool)
+        compact_existing_pairs(output, pool, args.radar_sweeps)
         reports = list(tqdm(pool.map(convert_session, tasks), total=len(tasks), unit="recording",
-                            desc="HeRCULES 20-sweep pairs"))
+                            desc=f"HeRCULES {args.radar_sweeps}-sweep pairs"))
     ids = {split: [frame for report in reports if report["split"] == split
                    for frame, _stamp in report["frames"]] for split in SPLITS}
     ids["train_val"] = ids["train"] + ids["val"]

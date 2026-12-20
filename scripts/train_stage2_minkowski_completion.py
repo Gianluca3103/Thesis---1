@@ -29,7 +29,7 @@ from scripts.validation_early_stop import advance, halve_lr_on_plateau, message,
 
 from models.lidar_minkowski_ae import build_lidar_autoencoder, _keys
 from models.radar_lidar_crossmodal_v1.pipeline_data import paired_dataset
-from models.radar_lidar_crossmodal_v1.fixed_frame_cache import load_fixed_clean
+from models.radar_lidar_crossmodal_v1.fixed_frame_cache import fixed_radar_variant, load_fixed_clean
 from models.radar_lidar_crossmodal_v1.radar_pruner_cache import RadarSupportCache, identity as support_identity
 from models.radar_lidar_stage2.clean_selected_metrics import (
     add_frame, add_occupancy_frame, completion_summary, empty_accumulator, full_frame_voxels,
@@ -60,7 +60,6 @@ from scripts.train_stage2_clean_denoiser import _CleanRows, _rows
 
 
 REVISION = "stage2_minkowski_decoder_pointnetpp768_partial_only_v1"
-RADAR_VARIANT = "radar_20frames_verified_doppler_radial"
 
 
 class _CleanOnlyFixedFrames:
@@ -144,13 +143,14 @@ def _seed_tuned_checkpoints(output, best, saved, identity, score_model, *, inclu
 
 def _dataset(args, split: str, *, limit: int | None, targets_only: bool = False):
     min_radar_voxels = getattr(args, "min_distinct_radar_voxels", 12)
-    base = paired_dataset(args.vod_root, split, RADAR_VARIANT,
+    radar_variant = fixed_radar_variant(args.data_cache_root, split)
+    base = paired_dataset(args.vod_root, split, radar_variant,
                           include_clean=True, data_cache_root=args.data_cache_root)
     ids = [frame.frame_id for frame in base.frames]
     base = _CleanOnlyFixedFrames(base)
     support = RadarSupportCache(
         args.support_cache_root / split,
-        support_identity(split, ids, RADAR_VARIANT,
+        support_identity(split, ids, radar_variant,
                          data_cache_root=args.data_cache_root,
                          radius_m=1.6, min_radar_voxels=min_radar_voxels))
     support.check_complete()
@@ -171,7 +171,8 @@ def _dataset(args, split: str, *, limit: int | None, targets_only: bool = False)
             raise ValueError(f"{split} radar features are not width-768 aligned frames")
     elif not targets_only:
         filtered_radar = Stage2RadarFrames(args.radar_cache_root, split,
-                                          min_radar_voxels=min_radar_voxels)
+                                          min_radar_voxels=min_radar_voxels,
+                                          radar_variant=radar_variant)
         if filtered_radar.ids != ids:
             raise ValueError(f"{split} filtered radar does not match fixed frames")
     config = getattr(args, "ground_reconstruction", None)

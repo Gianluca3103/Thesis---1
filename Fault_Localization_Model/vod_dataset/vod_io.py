@@ -36,6 +36,7 @@ SUPPORTED_RADAR_VARIANTS = (
     "radar_20frames_verified",
     "radar_20frames_verified_motion_aware",
     "radar_20frames_verified_doppler_radial",
+    "radar_40frames_verified_doppler_radial",
     "radar_20frames_verified_doppler_window",
     "radar_10frames_temporal_filtered",
     "radar_20frames_temporal_filtered",

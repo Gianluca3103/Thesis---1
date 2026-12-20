@@ -5,7 +5,13 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BASE="${BASE:-/mnt/3D10B36523559581/Gianluca}"
 RAW="${RAW:-/mnt/3D10B36523559581/HeRCULES}"
 CODE="${STAGE2_CODE:-$HERE/..}"
-WORK="${WORK:-$BASE/HeRCULES_Stage2}"
+HERCULES_RADAR_SWEEPS="${HERCULES_RADAR_SWEEPS:-20}"
+case "$HERCULES_RADAR_SWEEPS" in
+  20) default_work="$BASE/HeRCULES_Stage2" ;;
+  40) default_work="$BASE/HeRCULES_Stage2_40sweeps" ;;
+  *) printf 'HERCULES_RADAR_SWEEPS must be 20 or 40\n' >&2; exit 2 ;;
+esac
+WORK="${WORK:-$default_work}"
 MODE="${1:-run}"
 WORKERS="${WORKERS:-4}"
 DATA_WORKERS="${DATA_WORKERS:-8}"
@@ -13,6 +19,7 @@ AE_EPOCHS="${AE_EPOCHS:-100}"
 STAGE2_EPOCHS="${STAGE2_EPOCHS:-100}"
 BATCH_SIZE="${BATCH_SIZE:-2}"
 FAULT_CACHE_GIB="${FAULT_CACHE_GIB:-100}"
+BENCHMARK="${BENCHMARK:-0}"
 
 options=()
 case "$MODE" in
@@ -40,7 +47,8 @@ VOD="$WORK/pairs"
 CACHE="$WORK/Cache"
 OUT="$WORK/models"
 adapt=("$STAGE2_PY" -u "$HERE/prepare_hercules_stage2.py" --raw "$RAW" --output "$VOD"
-       --workers "$DATA_WORKERS" --doppler-sign "${DOPPLER_SIGN:-auto}" "${options[@]}")
+       --workers "$DATA_WORKERS" --doppler-sign "${DOPPLER_SIGN:-auto}"
+       --radar-sweeps "$HERCULES_RADAR_SWEEPS" "${options[@]}")
 if [[ "$MODE" == plan ]]; then
   exec "${adapt[@]}"
 fi
@@ -49,7 +57,7 @@ mkdir -p "$WORK" "$CACHE"
 exec 9>"$WORK/run.lock"
 flock -n 9 || { printf 'A run is already using %s\n' "$WORK" >&2; exit 1; }
 exec > >(tee -a "$WORK/pipeline.log") 2>&1
-VARIANT=radar_20frames_verified_doppler_radial
+VARIANT="radar_${HERCULES_RADAR_SWEEPS}frames_verified_doppler_radial"
 FIXED="$CACHE/fixed_frames"
 SUPPORT="$CACHE/radar_support6vox_1p6m"
 FAULTS="$CACHE/partial_loss_faults"
@@ -57,7 +65,7 @@ REGIONS="$CACHE/fault_regions"
 RADAR="$CACHE/radar_filtered_cache6vox_1p6m"
 df -hP "$RAW" "$WORK"
 
-printf '\n[1/5] Align Continental sweeps and export single-scan Aeva pairs\n'
+printf '\n[1/5] Align %s Continental sweeps per single-scan Aeva frame\n' "$HERCULES_RADAR_SWEEPS"
 "${adapt[@]}"
 
 printf '\n[2/5] Build the VoD-format fixed frames, radar support, faults and gates\n'
@@ -69,14 +77,16 @@ for split in train val test; do
     --vod-root "$VOD" --data-cache-root "$FIXED" --output-root "$SUPPORT" --split "$split" \
     --radar-variant "$VARIANT" --radius-m 1.6 --min-distinct-radar-voxels 6 --num-workers "$DATA_WORKERS"
   "$STAGE2_PY" -u -m scripts.pointnetpp_stage2_radar_data \
-    --vod-root "$VOD" --cache-root "$RADAR" --split "$split" --min-distinct-radar-voxels 6
+    --vod-root "$VOD" --cache-root "$RADAR" --split "$split" --radar-variant "$VARIANT" \
+    --min-distinct-radar-voxels 6
 done
 "$STAGE2_PY" -u -m scripts.cache_stage2_partial_loss \
   --vod-root "$VOD" --data-cache-root "$FIXED" --output-root "$FAULTS" \
-  --split all --seed 3103 --num-workers "$DATA_WORKERS" --max-cache-gib "$FAULT_CACHE_GIB"
+  --split all --radar-variant "$VARIANT" --seed 3103 --num-workers "$DATA_WORKERS" \
+  --max-cache-gib "$FAULT_CACHE_GIB"
 "$STAGE2_PY" -u -m scripts.cache_stage2_fault_regions \
   --vod-root "$VOD" --data-cache-root "$FIXED" --faulty-root "$FAULTS" \
-  --output-root "$REGIONS" --split all
+  --output-root "$REGIONS" --split all --radar-variant "$VARIANT"
 "$STAGE2_PY" -u "$HERE/cache_stage2_active_reconstruction.py" \
   --vod-root "$VOD" --cache-root "$CACHE" --workers "$DATA_WORKERS" --split all --parent-stride 1
 if [[ "$MODE" == cache ]]; then
@@ -87,19 +97,39 @@ fi
 printf '\n[3/5] Train the clean LiDAR autoencoder and both VoxelNet conditioners\n'
 export BASE CACHE VOD WORKERS
 export STAGE2_CODE="$CODE"
-OUT="$OUT/autoencoders" FINE_GRID=1 EPOCHS="$AE_EPOCHS" LIDAR_AE_RADAR_VARIANT="$VARIANT" \
-  bash "$CODE/scripts/train_stage2_voxel_autoencoders_ubuntu.sh"
+if [[ ! -f "$OUT/autoencoders/.complete" ]]; then
+  OUT="$OUT/autoencoders" FINE_GRID=1 EPOCHS="$AE_EPOCHS" LIDAR_AE_RADAR_VARIANT="$VARIANT" \
+    bash "$CODE/scripts/train_stage2_voxel_autoencoders_ubuntu.sh"
+  touch "$OUT/autoencoders/.complete"
+fi
 
 export OUT BATCH_SIZE STAGE2_EPOCHS
-export SPCONV_LEVELS=3 SPCONV_WIDE=1 SPCONV_INITIAL_WIDTH=64 SPCONV_ONE_DOWNSAMPLE=0
+export SPCONV_LEVELS=3 SPCONV_WIDE=0 SPCONV_ONE_DOWNSAMPLE=0
 export LIDAR_FEATURE_ADAPTER=1 RADAR_ONLY_FEATURES=0
 export DIFFUSION_CHANNELS=128 STEPS=1 GRADIENT_STEPS=1 POINT_OFFSETS=0 RADAR_ABLATION=B
-export RADAR_FIXED_IN_GATE_THRESHOLD=0.5
-unset RADAR_GROUND_CONFIG RADAR_BENCHMARK_DIR
+export RADAR_FIXED_IN_GATE_THRESHOLD=0.5 RADAR_GROUND_CACHE="$CACHE/radar_ground_targets"
+unset SPCONV_INITIAL_WIDTH RADAR_GROUND_CONFIG RADAR_BENCHMARK_DIR RADAR_SWEEP_EPOCH
 
 printf '\n[4/5] Prepare ground-free radar targets for each split\n'
-PREPARE_RADAR_TARGETS=1 bash "$CODE/scripts/run_stage2_fine_grid_ubuntu.sh" spconv-divisor1-offset
+RADAR_GROUND_MASK_ONLY=1 PREPARE_RADAR_TARGETS=1 \
+  bash "$CODE/scripts/run_stage2_fine_grid_ubuntu.sh" spconv-divisor1-offset
 
 printf '\n[5/5] Train the one-step radar model and evaluate the selected checkpoint\n'
+if [[ "$MODE" == run && "$BENCHMARK" == 1 ]]; then
+  report="$OUT/benchmark-latest.json"
+  if [[ ! -s "$report" ]]; then
+    PREPARE_RADAR_TARGETS=0 "$STAGE2_PY" -u -m scripts.benchmark_stage2_fine_grid \
+      --base "$BASE" --spconv-levels 3 --launcher-mode spconv-divisor1-offset \
+      --batch-sizes 1 2 4 8 12 16 24 --frames 384 --report "$report"
+  fi
+  settings=$("$STAGE2_PY" -c '
+import json, sys
+with open(sys.argv[1]) as file:
+    best = json.load(file)["selected"]
+print(best["batch_size"], best["workers"], "on" if best["activation_checkpoint"] else "off")
+' "$report")
+  read -r BATCH_SIZE WORKERS RADAR_ACTIVATION_CHECKPOINT <<< "$settings"
+  export BATCH_SIZE WORKERS RADAR_ACTIVATION_CHECKPOINT
+fi
 PREPARE_RADAR_TARGETS=0 bash "$CODE/scripts/run_stage2_fine_grid_ubuntu.sh" spconv-divisor1-offset
 printf '\nHeRCULES results: %s\n' "$OUT"

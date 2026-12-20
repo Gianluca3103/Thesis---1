@@ -23,11 +23,20 @@ COMPATIBLE_TENSOR_SOURCES = {
     "72f8d7d2d8c49f9ba88d7864e0f8f73f815329cf3f3773a9fd0880ef9a4e752d",
 }
 COMPATIBLE_REFERENCE_SOURCES = {
+    "5defac93680e3a851659dde6173b84c79bc7d4c1f7179f6e6777638475f698c5",
+    "f0895111ab30139ba0b6916035b8d933af9de2fe6d713066797fd67ec53ce0fc",
+    "f8b82a7f627037c396af8e9ec5997f8f8b2a485f8f18c7064516aacbd28ce039",
+    "55bd2fe10073d6128f5a7cc8313d43ccb0e67bc631a50a96d3aaf37cb3007c73",
     "12c191268252a0fb75c507c927896692ef91a694bff168e8a66ddb15889f3b32",
     "250592f8f4c55cc91d7664c0a9631989cdea7dfe7310e4aca00a759b2ad7c55d",
     "82cb26f90116bdc5736cd76a4a504ae304ff95f630f41b5781f5532e1aa629ce",
     "eefd4970fc29db9af5dba0012a1984cbb806dfc53060335d386e549cb8395752",
 }
+
+
+def fixed_radar_variant(root: Path, split: str) -> str:
+    manifest = Path(root) / split / "manifest.json"
+    return json.loads(manifest.read_text(encoding="utf-8"))["radar_variant"]
 
 
 @dataclass(frozen=True)

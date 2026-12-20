@@ -18,6 +18,7 @@ from tqdm import tqdm
 from Fault_Localization_Model.vod_dataset.vod_io import (
     load_vod_split_ids, resolve_vod_public_root,
 )
+from models.radar_lidar_crossmodal_v1.fixed_frame_cache import fixed_radar_variant
 from models.radar_lidar_crossmodal_v1.radar_pruner_cache import RadarSupportCache, identity
 from models.radar_lidar_stage1.sparse import encode_keys
 from models.radar_lidar_stage2.fault_data import load_faulty
@@ -27,7 +28,6 @@ from models.radar_lidar_stage2.minkowski_completion import radar_parent_sites, v
 from models.radar_lidar_stage2.sparse_geometry import GRID
 
 
-VARIANT = "radar_20frames_verified_doppler_radial"
 SUPPORT = "radar_support6vox_1p6m"
 
 
@@ -69,7 +69,8 @@ def split_inputs(public: Path, root: Path, split: str):
     fixed = root / "fixed_frames"
     partial = root / "partial_loss_faults"
     support = RadarSupportCache(root / SUPPORT / split, identity(
-        split, ids, VARIANT, data_cache_root=fixed, radius_m=1.6, min_radar_voxels=6))
+        split, ids, fixed_radar_variant(fixed, split), data_cache_root=fixed,
+        radius_m=1.6, min_radar_voxels=6))
     support.check_complete()
     regions = FaultRegionCache(root / "fault_regions" / split, cache_identity(
         split, ids, partial / split / "manifest.json", fixed / split / "manifest.json"))
