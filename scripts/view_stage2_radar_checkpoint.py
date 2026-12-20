@@ -20,7 +20,9 @@ from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
 from models.radar_lidar_stage2.clean_selected_metrics import full_frame_voxels
 from models.radar_lidar_stage2.fine_grid_latent import FINE_WIDTHS
 from models.radar_lidar_stage2.ground_range_geometry import in_roi, voxel_keys
-from models.radar_lidar_stage2.radar_ground_targets import RadarGroundCache, RadarReconstruction
+from models.radar_lidar_stage2.radar_ground_targets import (
+    RadarGroundCache, RadarReconstruction, ground_target_mask,
+)
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
@@ -33,6 +35,8 @@ from scripts.visualize_stage2_five_backbones_legacy import select_frames
 
 
 def validation_summary(selection):
+    if selection.get("preview_threshold_override"):
+        return "validation samples"
     if selection["objective"] == "full_scene":
         baseline = selection["iou"] - selection["gain"]
         return (f"validation full-scene exact IoU {baseline:.2%} → {selection['iou']:.2%}"
@@ -93,7 +97,7 @@ def exact_iou(cells, reference):
 
 def ground_preview_layers(cache, row, radar, union):
     clean, faulty = np.asarray(row["full_clean_xyz"]), np.asarray(row["faulty_xyz"])
-    ground = np.asarray(cache.load(row["frame_id"])["ground_mask"])
+    ground = ground_target_mask(cache.load(row["frame_id"])).numpy()
     inside = in_roi(clean)
     ground_truth = clean[inside & ground]
     non_ground = clean[inside & ~ground]
@@ -134,6 +138,8 @@ def main():
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--vod-root", type=Path)
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--expected-checkpoint-epoch", type=int)
+    parser.add_argument("--threshold", type=float, help="Override the saved threshold for the preview")
     parser.add_argument("--objective", choices=tuple(TUNED_CHECKPOINTS))
     parser.add_argument("--autoencoders", type=Path)
     parser.add_argument("--output", type=Path)
@@ -158,6 +164,9 @@ def main():
     parser.add_argument("--low-memory", action="store_true",
                         help="Export ground predictions on CPU and score one radar frame at a time")
     args = parser.parse_args()
+    if args.threshold is not None and (not 0 <= args.threshold <= 1 or
+            args.score_overall or args.ground_predictions or args.fusion_preview or args.latent_audit):
+        parser.error("--threshold must be between 0 and 1 and is supported for sample previews")
     if args.score_overall and (not args.ground_project or args.frame_ids):
         parser.error("--score-overall requires --ground-project and uses the entire validation split")
     full_score = bool(args.ground_predictions) or args.score_overall
@@ -185,11 +194,16 @@ def main():
     if not checkpoint.is_file():
         parser.error(f"Checkpoint missing at {checkpoint}. Supply its saved path with --checkpoint.")
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    if args.expected_checkpoint_epoch is not None and saved["epoch"] != args.expected_checkpoint_epoch:
+        parser.error(f"Expected epoch {args.expected_checkpoint_epoch}, "
+                     f"found epoch {saved['epoch']} in {checkpoint}")
     identity, selection = saved["identity"], saved.get("iou_selection", {})
     if (identity["revision"] != REVISION or identity["grid"] != asdict(GRID)
             or identity["architecture"] != FINE_GRID_SPCONV or identity.get("spconv_levels") != 3
             or selection.get("objective") != args.objective):
         parser.error(f"Provide the three-level fine-grid {checkpoint_name}")
+    if args.threshold is not None and args.threshold != selection["threshold"]:
+        selection = {**selection, "threshold": args.threshold, "preview_threshold_override": True}
     training = identity["training"]
     paths = SimpleNamespace(
         vod_root=vod, data_cache_root=cache / "fixed_frames",
