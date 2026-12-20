@@ -88,6 +88,31 @@ def _wide_tolerance_matching(predicted: np.ndarray, target: np.ndarray, radius: 
     return int(maximum_flow(graph, source, sink, method="dinic").flow_value)
 
 
+def _stage2_0p2m_matching(predicted: np.ndarray, target: np.ndarray) -> int:
+    """Match 0.2 m neighbors on the 0.2 x 0.2 x 0.25 m Stage-II grid."""
+    nz, ny, nx = GRID.shape_zyx
+    # An eligible edge stays in the same Z layer and moves by at most one
+    # cell along X or Y. Indexing the grid avoids a per-frame KD-tree search.
+    target_index = np.full(nz * ny * nx, -1, dtype=np.int32)
+    target_index[target] = np.arange(len(target), dtype=np.int32)
+    x = predicted % nx
+    y = (predicted // nx) % ny
+    neighbors = np.full((len(predicted), 5), -1, dtype=np.int32)
+    neighbors[:, 0] = target_index[predicted]
+    for column, (offset, inside) in enumerate(((-1, x > 0), (1, x < nx - 1),
+                                                (-nx, y > 0), (nx, y < ny - 1)), start=1):
+        neighbors[inside, column] = target_index[predicted[inside] + offset]
+    valid = neighbors >= 0
+    indices = neighbors[valid]
+    indptr = np.empty(len(predicted) + 1, dtype=np.int32)
+    indptr[0] = 0
+    np.cumsum(valid.sum(axis=1), out=indptr[1:])
+    graph = csr_matrix((np.ones(len(indices), dtype=np.int8), indices, indptr),
+                       shape=(len(predicted), len(target)))
+    # The matcher may reassign exact hits when that increases the one-to-one count.
+    return int(np.count_nonzero(maximum_bipartite_matching(graph, perm_type="row") >= 0))
+
+
 def occupancy_counts(predicted: torch.Tensor, eligible_target: torch.Tensor,
                      *, tolerance_m: float = 0.2,
                      grid: Stage2Grid = GRID) -> dict[str, int]:
@@ -116,28 +141,35 @@ def occupancy_counts(predicted: torch.Tensor, eligible_target: torch.Tensor,
     tolerant = exact
     if (len(predicted) and len(eligible_target) and
             exact < min(len(predicted), len(eligible_target))):
-        prediction_xyz = _centers(predicted, grid)
-        target_xyz = _centers(eligible_target, grid)
-        radius = tolerance_m + 1e-9
-        if tolerance_m > max(grid.voxel_xyz):
-            tolerant = _wide_tolerance_matching(prediction_xyz, target_xyz, radius)
+        if grid == GRID and tolerance_m == 0.2:
+            tolerant = _stage2_0p2m_matching(predicted_keys, target_keys)
         else:
-            neighbors = cKDTree(target_xyz).query_ball_point(prediction_xyz, r=radius, workers=1)
-            lengths = np.fromiter((len(row) for row in neighbors), dtype=np.int64,
-                                  count=len(neighbors))
-            if int(lengths.sum()):
-                indptr = np.empty(len(predicted) + 1, dtype=np.int64)
-                indptr[0] = 0
-                np.cumsum(lengths, out=indptr[1:])
-                indices = np.fromiter((index for row in neighbors for index in row),
-                                      dtype=np.int32, count=int(indptr[-1]))
-                graph = csr_matrix((np.ones(len(indices), dtype=np.int8), indices,
-                                    indptr), shape=(len(predicted), len(eligible_target)))
-                tolerant = _component_matching(graph)
+            tolerant = _distance_matching(predicted, eligible_target, grid, tolerance_m)
     if not exact <= tolerant <= min(len(predicted), len(eligible_target)):
         raise RuntimeError("Distance-tolerant matching violated occupancy bounds")
     return {"predicted": len(predicted), "eligible_target": len(eligible_target),
             "exact_tp": exact, "tolerant_tp_0p2m": tolerant}
+
+
+def _distance_matching(predicted: torch.Tensor, eligible_target: torch.Tensor,
+                       grid: Stage2Grid, tolerance_m: float) -> int:
+    prediction_xyz = _centers(predicted, grid)
+    target_xyz = _centers(eligible_target, grid)
+    radius = tolerance_m + 1e-9
+    if tolerance_m > max(grid.voxel_xyz):
+        return _wide_tolerance_matching(prediction_xyz, target_xyz, radius)
+    neighbors = cKDTree(target_xyz).query_ball_point(prediction_xyz, r=radius, workers=1)
+    lengths = np.fromiter((len(row) for row in neighbors), dtype=np.int64, count=len(neighbors))
+    if not lengths.any():
+        return 0
+    indptr = np.empty(len(predicted) + 1, dtype=np.int64)
+    indptr[0] = 0
+    np.cumsum(lengths, out=indptr[1:])
+    indices = np.fromiter((index for row in neighbors for index in row),
+                          dtype=np.int32, count=int(indptr[-1]))
+    graph = csr_matrix((np.ones(len(indices), dtype=np.int8), indices, indptr),
+                       shape=(len(predicted), len(eligible_target)))
+    return _component_matching(graph)
 
 
 def summarize_counts(counts: dict[str, int]) -> dict[str, int | float]:

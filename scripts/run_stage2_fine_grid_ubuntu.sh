@@ -283,6 +283,7 @@ PY
     --rollout-steps "$STEPS" --gradient-steps "$GRADIENT_STEPS" --validation-steps "$STEPS" \
     "${selection[@]}" --epochs "$STAGE2_EPOCHS" \
     --batch-size "$BATCH_SIZE" --train-microbatch-size "$MICROBATCH_SIZE" \
+    --validation-batch-size "${VAL_BATCH_SIZE:-$BATCH_SIZE}" \
     --workers "$WORKERS" --output-root "$DENOISER" \
     "${activation[@]}" "${limits[@]}" "${resume[@]}" "${ground_options[@]}" "${benchmark[@]}" "${evaluation[@]}" \
     2>&1 | tee -a "$DENOISER/train.log"
