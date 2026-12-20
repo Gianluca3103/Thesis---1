@@ -31,8 +31,8 @@ case "$MODE" in
     AE_EPOCHS=1
     STAGE2_EPOCHS=1
     ;;
-  cache|run) ;;
-  *) printf 'Usage: %s [plan|smoke|cache|run]\n' "$0" >&2; exit 2 ;;
+  cache|run|train) ;;
+  *) printf 'Usage: %s [plan|smoke|cache|run|train]\n' "$0" >&2; exit 2 ;;
 esac
 if [[ -n "${HERCULES_EXCLUDE_TRAINING:-}" ]]; then
   options+=(--exclude-training-recording "$HERCULES_EXCLUDE_TRAINING")
@@ -66,43 +66,79 @@ REGIONS="$CACHE/fault_regions"
 RADAR="$CACHE/radar_filtered_cache6vox_1p6m"
 df -hP "$RAW" "$WORK"
 
-printf '\n[1/5] Align %s Continental sweeps per single-scan Aeva frame\n' "$HERCULES_RADAR_SWEEPS"
-"${adapt[@]}"
+if [[ "$MODE" != train ]]; then
+  printf '\n[1/5] Align %s Continental sweeps per single-scan Aeva frame\n' "$HERCULES_RADAR_SWEEPS"
+  "${adapt[@]}"
 
-printf '\n[2/5] Build the VoD-format fixed frames, radar support, faults and gates\n'
-for split in train val test; do
-  "$STAGE2_PY" -u -m scripts.cache_crossmodal_fixed_frames \
-    --vod-root "$VOD" --cache-root "$FIXED" --radar-variant "$VARIANT" \
-    --split "$split" --num-workers "$DATA_WORKERS" --reference-pairs
-  "$STAGE2_PY" -u -m scripts.cache_radar_pruner_stage1 \
-    --vod-root "$VOD" --data-cache-root "$FIXED" --output-root "$SUPPORT" --split "$split" \
-    --radar-variant "$VARIANT" --radius-m 1.6 --min-distinct-radar-voxels 6 \
-    --num-workers "$RADAR_SUPPORT_WORKERS"
-  "$STAGE2_PY" -u -m scripts.pointnetpp_stage2_radar_data \
-    --vod-root "$VOD" --cache-root "$RADAR" --split "$split" --radar-variant "$VARIANT" \
-    --min-distinct-radar-voxels 6
-done
-"$STAGE2_PY" -u -m scripts.cache_stage2_partial_loss \
-  --vod-root "$VOD" --data-cache-root "$FIXED" --output-root "$FAULTS" \
-  --split all --radar-variant "$VARIANT" --seed 3103 --num-workers "$DATA_WORKERS" \
-  --max-cache-gib "$FAULT_CACHE_GIB"
-"$STAGE2_PY" -u -m scripts.cache_stage2_fault_regions \
-  --vod-root "$VOD" --data-cache-root "$FIXED" --faulty-root "$FAULTS" \
-  --output-root "$REGIONS" --split all --radar-variant "$VARIANT"
-"$STAGE2_PY" -u "$HERE/cache_stage2_active_reconstruction.py" \
-  --vod-root "$VOD" --cache-root "$CACHE" --workers "$DATA_WORKERS" --split all --parent-stride 1
-if [[ "$MODE" == cache ]]; then
-  printf '\nHeRCULES caches ready: %s\n' "$CACHE"
-  exit 0
+  printf '\n[2/5] Build the VoD-format fixed frames, radar support, faults and gates\n'
+  for split in train val test; do
+    "$STAGE2_PY" -u -m scripts.cache_crossmodal_fixed_frames \
+      --vod-root "$VOD" --cache-root "$FIXED" --radar-variant "$VARIANT" \
+      --split "$split" --num-workers "$DATA_WORKERS" --reference-pairs
+    "$STAGE2_PY" -u -m scripts.cache_radar_pruner_stage1 \
+      --vod-root "$VOD" --data-cache-root "$FIXED" --output-root "$SUPPORT" --split "$split" \
+      --radar-variant "$VARIANT" --radius-m 1.6 --min-distinct-radar-voxels 6 \
+      --num-workers "$RADAR_SUPPORT_WORKERS"
+    "$STAGE2_PY" -u -m scripts.pointnetpp_stage2_radar_data \
+      --vod-root "$VOD" --cache-root "$RADAR" --split "$split" --radar-variant "$VARIANT" \
+      --min-distinct-radar-voxels 6
+  done
+  "$STAGE2_PY" -u -m scripts.cache_stage2_partial_loss \
+    --vod-root "$VOD" --data-cache-root "$FIXED" --output-root "$FAULTS" \
+    --split all --radar-variant "$VARIANT" --seed 3103 --num-workers "$DATA_WORKERS" \
+    --max-cache-gib "$FAULT_CACHE_GIB"
+  "$STAGE2_PY" -u -m scripts.cache_stage2_fault_regions \
+    --vod-root "$VOD" --data-cache-root "$FIXED" --faulty-root "$FAULTS" \
+    --output-root "$REGIONS" --split all --radar-variant "$VARIANT"
+  "$STAGE2_PY" -u "$HERE/cache_stage2_active_reconstruction.py" \
+    --vod-root "$VOD" --cache-root "$CACHE" --workers "$DATA_WORKERS" --split all --parent-stride 1
+  if [[ "$MODE" == cache ]]; then
+    printf '\nHeRCULES caches ready: %s\n' "$CACHE"
+    exit 0
+  fi
+else
+  "$STAGE2_PY" -c '
+import json, sys
+from pathlib import Path
+plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if plan["sweeps"] != int(sys.argv[2]):
+    raise SystemExit("Existing pairs use {} radar sweeps".format(plan["sweeps"]))
+' "$VOD/dataset_plan.json" "$HERCULES_RADAR_SWEEPS"
+  for split in train val test; do
+    for root in "$FIXED" "$SUPPORT" "$FAULTS" "$REGIONS" "$RADAR"; do
+      if [[ ! -s "$root/$split/manifest.json" ]]; then
+        printf 'Missing cache manifest at %s\n' "$root/$split/manifest.json" >&2
+        exit 1
+      fi
+    done
+    if [[ ! -s "$REGIONS/$split/regions.json" ]]; then
+      printf 'Missing cached injector footprints for %s\n' "$split" >&2
+      exit 1
+    fi
+  done
 fi
 
-printf '\n[3/5] Train the clean LiDAR autoencoder and both VoxelNet conditioners\n'
 export BASE CACHE VOD WORKERS
 export STAGE2_CODE="$CODE"
-if [[ ! -f "$OUT/autoencoders/.complete" ]]; then
-  OUT="$OUT/autoencoders" FINE_GRID=1 EPOCHS="$AE_EPOCHS" LIDAR_AE_RADAR_VARIANT="$VARIANT" \
-    bash "$CODE/scripts/train_stage2_voxel_autoencoders_ubuntu.sh"
-  touch "$OUT/autoencoders/.complete"
+ae_mode=all
+ae_root="$OUT/autoencoders"
+unset REUSE_PRETRAINED_LIDAR
+if [[ -n "${HERCULES_REUSE_LIDAR_FROM:-}" || -f "$ae_root/lidar_transfer.json" ]]; then
+  source_pair=()
+  if [[ -n "${HERCULES_REUSE_LIDAR_FROM:-}" ]]; then
+    source_pair=(--source "$HERCULES_REUSE_LIDAR_FROM")
+  fi
+  "$STAGE2_PY" -m scripts.reuse_stage2_lidar_checkpoints --target "$ae_root" "${source_pair[@]}"
+  ae_mode=radar
+  export REUSE_PRETRAINED_LIDAR=1
+  printf '\n[3/5] Reuse frozen LiDAR checkpoints and train the radar VoxelNet\n'
+else
+  printf '\n[3/5] Train the clean LiDAR autoencoder and both VoxelNet conditioners\n'
+fi
+if [[ ! -f "$ae_root/.complete" ]]; then
+  OUT="$ae_root" FINE_GRID=1 EPOCHS="$AE_EPOCHS" LIDAR_AE_RADAR_VARIANT="$VARIANT" \
+    bash "$CODE/scripts/train_stage2_voxel_autoencoders_ubuntu.sh" "$ae_mode"
+  touch "$ae_root/.complete"
 fi
 
 export OUT BATCH_SIZE STAGE2_EPOCHS
@@ -117,7 +153,7 @@ RADAR_GROUND_MASK_ONLY=1 PREPARE_RADAR_TARGETS=1 \
   bash "$CODE/scripts/run_stage2_fine_grid_ubuntu.sh" spconv-divisor1-offset
 
 printf '\n[5/5] Train the one-step radar model and evaluate the selected checkpoint\n'
-if [[ "$MODE" == run && "$BENCHMARK" == 1 ]]; then
+if [[ ( "$MODE" == run || "$MODE" == train ) && "$BENCHMARK" == 1 ]]; then
   report="$OUT/benchmark-latest.json"
   if [[ ! -s "$report" ]]; then
     PREPARE_RADAR_TARGETS=0 "$STAGE2_PY" -u -m scripts.benchmark_stage2_fine_grid \

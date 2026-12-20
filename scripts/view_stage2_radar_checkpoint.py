@@ -407,14 +407,15 @@ def main():
                            point_offsets=training.get("point_offset_weight", 0) > 0).to(device)
     model.load_state_dict(saved["model"])
     model.eval().requires_grad_(False)
+    fault_manifests = (None if identity.get("pretrained_faulty_lidar") else {
+        split: sha256(paths.faulty_root / split / "manifest.json") for split in ("train", "val")})
     conditioner = FrozenConditioning(
         radar_variant=paths.radar_encoder, lidar_variant=identity["faulty_lidar_encoder"],
         radar_checkpoint=paths.radar_checkpoint, lidar_checkpoint=paths.faulty_lidar_checkpoint,
         device=device, shared_grid=True, fine_grid=True,
         lidar_presence_only=identity.get("radar_only_features", False),
         expected_decoder_sha256=identity["lidar_checkpoint_sha256"],
-        expected_fault_manifests={split: sha256(paths.faulty_root / split / "manifest.json")
-                                  for split in ("train", "val")},
+        expected_fault_manifests=fault_manifests,
     )
     schedule = cosine_alpha_bars(device=device)
     if args.latent_audit:

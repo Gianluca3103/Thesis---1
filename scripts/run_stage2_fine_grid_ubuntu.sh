@@ -35,6 +35,9 @@
     *) printf 'SPCONV_LEVELS must be 3 or 4\n' >&2; exit 2 ;;
   esac
   spconv_options=()
+  if [[ "${REUSE_PRETRAINED_LIDAR:-0}" == 1 ]]; then
+    spconv_options+=(--reuse-pretrained-lidar)
+  fi
   case "$SPCONV_ONE_DOWNSAMPLE" in
     0) ;;
     1)
@@ -43,7 +46,7 @@
         exit 2
       fi
       DENOISER_NAME="${DENOISER_NAME}_1down"
-      spconv_options=(--spconv-one-downsample)
+      spconv_options+=(--spconv-one-downsample)
       ;;
     *) printf 'SPCONV_ONE_DOWNSAMPLE must be 0 or 1\n' >&2; exit 2 ;;
   esac

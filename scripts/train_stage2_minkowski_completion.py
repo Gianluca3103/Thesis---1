@@ -1008,6 +1008,8 @@ def main() -> None:
     parser.add_argument("--radar-checkpoint", type=Path, required=True)
     parser.add_argument("--lidar-checkpoint", type=Path, required=True)
     parser.add_argument("--faulty-lidar-checkpoint", type=Path)
+    parser.add_argument("--reuse-pretrained-lidar", action="store_true",
+                        help="Reuse a frozen LiDAR pair trained on other fault manifests")
     parser.add_argument("--architecture", choices=(*ARCHITECTURES, SHARED_GRID_SPCONV, FINE_GRID_SPCONV),
                         default="minkowski_unet")
     parser.add_argument("--spconv-levels", type=int, choices=(3, 4), default=4,
@@ -1151,6 +1153,8 @@ def main() -> None:
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
     fine_grid = args.architecture == FINE_GRID_SPCONV
+    if args.reuse_pretrained_lidar and (not fine_grid or args.faulty_lidar_encoder != "voxel"):
+        parser.error("--reuse-pretrained-lidar requires the fine-grid LiDAR VoxelNet pair")
     if args.diffusion_channels is not None and (not fine_grid or args.prediction_type != "x0"):
         parser.error("--diffusion-channels requires direct x0 fine-grid SpConv")
     if args.spconv_wide and (not fine_grid or args.spconv_levels != 3):
@@ -1205,6 +1209,8 @@ def main() -> None:
                            point_offsets=args.point_offset_weight > 0).to(device)
     conditioner = None
     if args.faulty_lidar_encoder != "minkowski":
+        fault_manifests = (None if args.reuse_pretrained_lidar else {
+            split: sha256(args.faulty_root / split / "manifest.json") for split in ("train", "val")})
         conditioner = FrozenConditioning(
             radar_variant=args.radar_encoder,
             lidar_variant=args.faulty_lidar_encoder,
@@ -1213,9 +1219,7 @@ def main() -> None:
             device=device, shared_grid=shared_grid, fine_grid=fine_grid,
             lidar_presence_only=args.radar_only_features,
             expected_decoder_sha256=sha256(args.lidar_checkpoint),
-            expected_fault_manifests={
-                split: sha256(args.faulty_root / split / "manifest.json")
-                for split in ("train", "val")})
+            expected_fault_manifests=fault_manifests)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
                                   weight_decay=0.01)
     alpha_bars = cosine_alpha_bars(device=device)
@@ -1247,6 +1251,8 @@ def main() -> None:
                                            if args.radar_encoder == "pointnet2" else
                                            ("filtered_radar", args.radar_cache_root)))}
                               for split in ("train", "val", "test")}}
+    if args.reuse_pretrained_lidar:
+        identity["pretrained_faulty_lidar"] = True
     if args.min_distinct_radar_voxels != 12:
         identity["min_distinct_radar_voxels"] = args.min_distinct_radar_voxels
         identity["radar_width"] = conditioner.radar_model.encoder_width

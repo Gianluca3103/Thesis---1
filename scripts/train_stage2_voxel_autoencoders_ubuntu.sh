@@ -12,8 +12,8 @@
   LIDAR_AE_RADAR_VARIANT="${LIDAR_AE_RADAR_VARIANT:-radar}"
   MODE="${1:-all}"
   case "$MODE" in
-    all|conditioning) ;;
-    *) printf 'Usage: %s [all|conditioning]\n' "$0" >&2; exit 2 ;;
+    all|conditioning|radar) ;;
+    *) printf 'Usage: %s [all|conditioning|radar]\n' "$0" >&2; exit 2 ;;
   esac
 
   source "$BASE/stage2-clean/env.sh"
@@ -51,50 +51,53 @@
       fi
     done
   done
-  mkdir -p "$CLEAN_OUT" "$FAULT_OUT" "$RADAR_OUT"
+  mkdir -p "$RADAR_OUT"
 
-  DECODER="$CLEAN_OUT/best.ckpt"
-  if [[ "$MODE" == all ]]; then
-    printf '\n[1/3] Clean LiDAR voxel autoencoder\n'
-    resume=()
-    if [[ -s "$CLEAN_OUT/last.ckpt" ]]; then
-      resume=(--resume "$CLEAN_OUT/last.ckpt")
+  if [[ "$MODE" != radar ]]; then
+    mkdir -p "$CLEAN_OUT" "$FAULT_OUT"
+    DECODER="$CLEAN_OUT/best.ckpt"
+    if [[ "$MODE" == all ]]; then
+      printf '\n[1/3] Clean LiDAR voxel autoencoder\n'
+      resume=()
+      if [[ -s "$CLEAN_OUT/last.ckpt" ]]; then
+        resume=(--resume "$CLEAN_OUT/last.ckpt")
+      fi
+      "$PY" -u -m scripts.train_lidar_minkowski_ae \
+        --phase train --vod-root "$VOD" --cache-root "$VOXELS" --output-root "$CLEAN_OUT" \
+        --radar-variant "$LIDAR_AE_RADAR_VARIANT" \
+        --width "$CLEAN_WIDTH" --levels "$CLEAN_LEVELS" --batch-size 1 --num-workers "$WORKERS" \
+        --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" "${resume[@]}" \
+        2>&1 | tee -a "$CLEAN_OUT/train.log"
     fi
-    "$PY" -u -m scripts.train_lidar_minkowski_ae \
-      --phase train --vod-root "$VOD" --cache-root "$VOXELS" --output-root "$CLEAN_OUT" \
-      --radar-variant "$LIDAR_AE_RADAR_VARIANT" \
-      --width "$CLEAN_WIDTH" --levels "$CLEAN_LEVELS" --batch-size 1 --num-workers "$WORKERS" \
-      --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" "${resume[@]}" \
-      2>&1 | tee -a "$CLEAN_OUT/train.log"
-  fi
-  if [[ ! -s "$DECODER" ]]; then
-    printf 'Missing clean LiDAR checkpoint at %s\n' "$DECODER" >&2
-    exit 1
-  fi
-  if [[ "$MODE" == conditioning ]]; then
-    BACKUP="$CLEAN_OUT/best_frozen.ckpt"
-    if [[ ! -e "$BACKUP" ]]; then
-      temporary="$(mktemp "$CLEAN_OUT/.best_frozen.XXXXXX")"
-      trap 'rm -f -- "$temporary"' EXIT
-      cp -- "$DECODER" "$temporary"
-      mv -nT -- "$temporary" "$BACKUP"
-    fi
-    if ! cmp -s -- "$DECODER" "$BACKUP"; then
-      printf 'Frozen copy %s differs from %s\n' "$BACKUP" "$DECODER" >&2
+    if [[ ! -s "$DECODER" ]]; then
+      printf 'Missing clean LiDAR checkpoint at %s\n' "$DECODER" >&2
       exit 1
     fi
-    DECODER="$BACKUP"
-    printf '\nSaved clean LiDAR checkpoint at %s\n' "$DECODER"
-  fi
+    if [[ "$MODE" == conditioning ]]; then
+      BACKUP="$CLEAN_OUT/best_frozen.ckpt"
+      if [[ ! -e "$BACKUP" ]]; then
+        temporary="$(mktemp "$CLEAN_OUT/.best_frozen.XXXXXX")"
+        trap 'rm -f -- "$temporary"' EXIT
+        cp -- "$DECODER" "$temporary"
+        mv -nT -- "$temporary" "$BACKUP"
+      fi
+      if ! cmp -s -- "$DECODER" "$BACKUP"; then
+        printf 'Frozen copy %s differs from %s\n' "$BACKUP" "$DECODER" >&2
+        exit 1
+      fi
+      DECODER="$BACKUP"
+      printf '\nSaved clean LiDAR checkpoint at %s\n' "$DECODER"
+    fi
 
-  printf '\n[2/3] Faulty LiDAR VoxelNet with frozen clean LiDAR decoder\n'
-  "$PY" -u -m scripts.train_lidar_encoder_ablation \
-    --phase train --variant voxelnet --vod-root "$VOD" --cache-root "$VOXELS" \
-    --radar-variant "$LIDAR_AE_RADAR_VARIANT" \
-    --source-fault-root "$FAULTS" --decoder-checkpoint "$DECODER" \
-    --output-root "$FAULT_OUT" --width "$FAULT_WIDTH" --workers "$WORKERS" \
-    --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" \
-    2>&1 | tee -a "$FAULT_OUT/train.log"
+    printf '\n[2/3] Faulty LiDAR VoxelNet with frozen clean LiDAR decoder\n'
+    "$PY" -u -m scripts.train_lidar_encoder_ablation \
+      --phase train --variant voxelnet --vod-root "$VOD" --cache-root "$VOXELS" \
+      --radar-variant "$LIDAR_AE_RADAR_VARIANT" \
+      --source-fault-root "$FAULTS" --decoder-checkpoint "$DECODER" \
+      --output-root "$FAULT_OUT" --width "$FAULT_WIDTH" --workers "$WORKERS" \
+      --epochs "$EPOCHS" --early-stop-patience "$PATIENCE" "${limits[@]}" \
+      2>&1 | tee -a "$FAULT_OUT/train.log"
+  fi
 
   printf '\n[3/3] Radar voxel self-autoencoder\n'
   resume=()

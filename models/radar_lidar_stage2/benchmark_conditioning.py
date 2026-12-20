@@ -30,11 +30,11 @@ def _read_model(path: Path) -> dict:
 
 
 def require_lidar_lineage(saved: dict, decoder_sha256: str,
-                          fault_manifests: dict[str, str]) -> None:
+                          fault_manifests: dict[str, str] | None) -> None:
     """Prevent frozen conditioning features from using another latent teacher."""
     if saved.get("decoder_sha256") != decoder_sha256:
         raise ValueError("Faulty-LiDAR encoder was trained against another LiDAR decoder")
-    if saved.get("source_fault_manifest_sha256") != fault_manifests:
+    if fault_manifests is not None and saved.get("source_fault_manifest_sha256") != fault_manifests:
         raise ValueError("Faulty-LiDAR encoder used different partial-loss frames")
 
 
@@ -106,7 +106,7 @@ class FrozenConditioning(nn.Module):
         else:
             self.radar_model = None
         saved = _read_model(lidar_checkpoint)
-        if expected_decoder_sha256 is not None and expected_fault_manifests is not None:
+        if expected_decoder_sha256 is not None:
             require_lidar_lineage(saved, expected_decoder_sha256,
                                   expected_fault_manifests)
         expected = "voxelnet" if lidar_variant == "voxel" else "pointnetpp"
