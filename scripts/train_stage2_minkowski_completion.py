@@ -52,7 +52,7 @@ from models.radar_lidar_stage2.sparse_batch import voxelize_means_batched
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
-from models.radar_lidar_stage2.validation_thresholds import TunedOccupancyValidation
+from models.radar_lidar_stage2.validation_thresholds import ExactValidationThresholdSweep, TunedOccupancyValidation
 from scripts.cache_pointnetpp_stage2_features import (
     RadarFeatureCache, feature_ids_cover_limit)
 from scripts.pointnetpp_stage2_radar_data import Stage2RadarFrames
@@ -661,6 +661,9 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
     if tune_iou and (threshold is None or loss_only or compute_chamfer):
         raise ValueError("Tuned IoU requires a validation reference threshold and occupancy metrics")
     validation = TunedOccupancyValidation() if tune_iou else None
+    exact_sweep = (ExactValidationThresholdSweep()
+                   if threshold is None and getattr(args, "validation_threshold_sweep", False)
+                   else None)
     score_bce = threshold is not None and include_bce
     offset_head = getattr(model, "point_offset_head", None) if threshold is not None else None
     ground_config = getattr(args, "ground_reconstruction", None)
@@ -803,6 +806,12 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                                                   ground_config and ground_config.remove_ground_from_target else None),
                                    radar_ground=radar_ground)
                     continue
+                if exact_sweep is not None:
+                    clean, observed, _ = full_frame_voxels(
+                        row["full_clean_xyz"], row["faulty_xyz"], _to_bzyx(local[:0]))
+                    exact_sweep.add(local_prob.cpu(), local_truth.cpu(),
+                                    full_at_gate[selected].cpu(), clean, observed)
+                    continue
                 if threshold is None:
                     group = ("calibration" if bins["calibration"]["frames"] <
                              args.calibration_frames else "heldout")
@@ -888,6 +897,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                 "seconds_per_diffusion_step": sample_seconds /
                     max(missing["frames"] * args.validation_steps, 1)}
         return result
+    if exact_sweep is not None:
+        return exact_sweep.metrics()
     return _select_threshold(bins)
 
 
@@ -1025,6 +1036,9 @@ def main() -> None:
     parser.add_argument("--skip-final-evaluation", action="store_true",
                         help="Only for the isolated CUDA smoke test")
     parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--validation-threshold-sweep", action="store_true",
+                        help="Evaluate exact IoUs at 1,001 thresholds in one validation pass")
+    parser.add_argument("--expected-checkpoint-epoch", type=int)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--epochs", type=int, default=75)
     parser.add_argument("--early-stop-patience", type=int, default=0)
@@ -1076,6 +1090,8 @@ def main() -> None:
     parser.add_argument("--val-limit", type=int)
     parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
+    if args.validation_threshold_sweep and args.phase != "evaluate":
+        parser.error("--validation-threshold-sweep requires --phase evaluate")
     try:
         args.ground_reconstruction = (
             RadarReconstruction.read(args.radar_reconstruction_config) if args.radar_reconstruction_config else
@@ -1278,6 +1294,9 @@ def main() -> None:
     saved = None
     if checkpoint is not None:
         saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        if args.expected_checkpoint_epoch is not None and saved["epoch"] != args.expected_checkpoint_epoch:
+            parser.error(f"Expected epoch {args.expected_checkpoint_epoch}, "
+                         f"found epoch {saved['epoch']} in {checkpoint}")
         expected = identity
         if args.benchmark_frames:
             batch_size = saved.get("identity", {}).get("training", {}).get("batch_size")
@@ -1306,6 +1325,22 @@ def main() -> None:
                          args.early_stop_patience if args.phase == "train" else 0)
     val_loader, n_val = _build_loader(args, "val", limit=args.val_limit,
                                       batch_size=args.batch_size)
+    if args.validation_threshold_sweep:
+        report = _evaluate(val_loader, autoencoder, model, alpha_bars, device, args,
+                           threshold=None, split="val", conditioner=conditioner)
+        report.update(checkpoint=str(checkpoint), checkpoint_epoch=int(saved["epoch"]))
+        report_path = args.output_root / "validation_threshold_sweep.json"
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"Epoch {saved['epoch']} | {report['frames']:,} validation frames | "
+              f"faulty exact IoU={report['faulty_exact_iou']:.2%}", flush=True)
+        for label in ("at_0p5", "best_in_gate", "best_full_scene"):
+            result = report[label]
+            print(f"{label} @{result['threshold']:.3f} | in-gate={result['in_gate_exact_iou']:.2%} "
+                  f"| full-scene={result['full_scene_exact_iou']:.2%} "
+                  f"({result['gain_pp']:+.2f} pp) | "
+                  f"P/R={result['in_gate_precision']:.2%}/{result['in_gate_recall']:.2%}", flush=True)
+        print(f"Report: {report_path}", flush=True)
+        return
     if args.phase == "train":
         best_tuned = (_restore_tuned_checkpoints(args.output_root, identity, objectives)
                       if select_tuned else {})

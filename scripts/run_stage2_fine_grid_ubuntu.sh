@@ -248,7 +248,16 @@ PY
   DENOISER="$OUT/$DENOISER_NAME"
   resume=()
   benchmark=()
-  if [[ -n "${RADAR_BENCHMARK_DIR:-}" ]]; then
+  evaluation=()
+  if [[ -n "${RADAR_SWEEP_EPOCH:-}" ]]; then
+    if [[ ! "$RADAR_SWEEP_EPOCH" =~ ^[1-9][0-9]*$ || -n "${RADAR_BENCHMARK_DIR:-}" ]]; then
+      printf 'Set RADAR_SWEEP_EPOCH to a positive epoch without benchmarking\n' >&2
+      exit 2
+    fi
+    evaluation=(--phase evaluate --checkpoint "$DENOISER/best_in_gate_iou.ckpt"
+                --validation-threshold-sweep --expected-checkpoint-epoch "$RADAR_SWEEP_EPOCH")
+    DENOISER="$DENOISER/threshold-sweep-epoch-$RADAR_SWEEP_EPOCH"
+  elif [[ -n "${RADAR_BENCHMARK_DIR:-}" ]]; then
     DENOISER="$RADAR_BENCHMARK_DIR"
     benchmark=(--benchmark-frames "${RADAR_BENCHMARK_FRAMES:-96}" --benchmark-timing)
   elif [[ -s "$DENOISER/last.ckpt" ]]; then
@@ -272,6 +281,6 @@ PY
     "${selection[@]}" --epochs "$STAGE2_EPOCHS" \
     --batch-size "$BATCH_SIZE" --train-microbatch-size "$MICROBATCH_SIZE" \
     --workers "$WORKERS" --output-root "$DENOISER" \
-    "${activation[@]}" "${limits[@]}" "${resume[@]}" "${ground_options[@]}" "${benchmark[@]}" \
+    "${activation[@]}" "${limits[@]}" "${resume[@]}" "${ground_options[@]}" "${benchmark[@]}" "${evaluation[@]}" \
     2>&1 | tee -a "$DENOISER/train.log"
 )
