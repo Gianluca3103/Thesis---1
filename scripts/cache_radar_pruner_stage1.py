@@ -1,11 +1,11 @@
-"""Precompute the exact 3-distinct-radar-voxel/3 m Stage-I domain."""
+"""Precompute exact radar support masks for the fixed frames."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader, Dataset, Subset
 from tqdm import tqdm
 
 from models.radar_lidar_crossmodal_v1.pipeline_data import paired_dataset
@@ -14,8 +14,26 @@ from models.radar_lidar_crossmodal_v1.radar_pruner_cache import (
     RadarSupportCache, identity)
 
 
-def _one(rows: list[dict]) -> dict:
-    return rows[0]
+class SupportFrames(Dataset):
+    def __init__(self, dataset, cache: RadarSupportCache, radius_m: float, min_radar_voxels: int):
+        self.dataset = dataset
+        self.cache = cache
+        self.radius_m = radius_m
+        self.min_radar_voxels = min_radar_voxels
+
+    def __len__(self) -> int:
+        return len(self.dataset)
+
+    def __getitem__(self, index: int) -> tuple[bool, int]:
+        frame_id = self.dataset.frames[index].frame_id
+        reused = self.cache.path(frame_id).is_file()
+        if reused:
+            mask = self.cache.load(frame_id)
+        else:
+            row = self.dataset[index]
+            mask = radar_support_mask(row["radar"], self.radius_m, self.min_radar_voxels)
+            self.cache.write(frame_id, mask)
+        return reused, int(mask.sum())
 
 
 def main() -> None:
@@ -39,7 +57,7 @@ def main() -> None:
         parser.error("Workers and optional limit must be nonnegative/positive")
     for split in (("train", "val") if args.split == "both" else (args.split,)):
         dataset = paired_dataset(args.vod_root, split, args.radar_variant,
-                                 include_clean=True,
+                                 include_clean=False,
                                  data_cache_root=args.data_cache_root,
                                  limit=args.limit)
         ids = [frame.frame_id for frame in dataset.frames]
@@ -49,23 +67,15 @@ def main() -> None:
                                            radius_m=args.radius_m,
                                            min_radar_voxels=args.min_distinct_radar_voxels),
                                   create=True)
-        selected = (Subset(dataset, range(min(args.build_limit, len(dataset))))
-                    if args.build_limit is not None else dataset)
-        loader = DataLoader(selected, batch_size=1, shuffle=False,
-                            collate_fn=_one,
-                            num_workers=args.num_workers)
+        rows = SupportFrames(dataset, cache, args.radius_m, args.min_distinct_radar_voxels)
+        selected = (Subset(rows, range(min(args.build_limit, len(rows))))
+                    if args.build_limit is not None else rows)
+        loader = DataLoader(selected, batch_size=None, shuffle=False, num_workers=args.num_workers)
         reused = written = supported = 0
-        for row in tqdm(loader, desc=f"Radar support {split}", unit="frame"):
-            frame_id = row["frame_id"]
-            if cache.path(frame_id).is_file():
-                mask = cache.load(frame_id)
-                reused += 1
-            else:
-                mask = radar_support_mask(row["radar"], args.radius_m,
-                                          args.min_distinct_radar_voxels)
-                cache.write(frame_id, mask)
-                written += 1
-            supported += int(mask.sum())
+        for cached, count in tqdm(loader, desc=f"Radar support {split}", unit="frame"):
+            reused += int(cached)
+            written += int(not cached)
+            supported += count
         if args.build_limit is None:
             cache.check_complete()
         print(f"{split}: {len(selected)}/{len(ids)} frames, {written} written, {reused} reused, "

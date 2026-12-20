@@ -15,6 +15,7 @@ WORK="${WORK:-$default_work}"
 MODE="${1:-run}"
 WORKERS="${WORKERS:-4}"
 DATA_WORKERS="${DATA_WORKERS:-8}"
+RADAR_SUPPORT_WORKERS="${RADAR_SUPPORT_WORKERS:-$DATA_WORKERS}"
 AE_EPOCHS="${AE_EPOCHS:-100}"
 STAGE2_EPOCHS="${STAGE2_EPOCHS:-100}"
 BATCH_SIZE="${BATCH_SIZE:-2}"
@@ -75,7 +76,8 @@ for split in train val test; do
     --split "$split" --num-workers "$DATA_WORKERS" --reference-pairs
   "$STAGE2_PY" -u -m scripts.cache_radar_pruner_stage1 \
     --vod-root "$VOD" --data-cache-root "$FIXED" --output-root "$SUPPORT" --split "$split" \
-    --radar-variant "$VARIANT" --radius-m 1.6 --min-distinct-radar-voxels 6 --num-workers "$DATA_WORKERS"
+    --radar-variant "$VARIANT" --radius-m 1.6 --min-distinct-radar-voxels 6 \
+    --num-workers "$RADAR_SUPPORT_WORKERS"
   "$STAGE2_PY" -u -m scripts.pointnetpp_stage2_radar_data \
     --vod-root "$VOD" --cache-root "$RADAR" --split "$split" --radar-variant "$VARIANT" \
     --min-distinct-radar-voxels 6
