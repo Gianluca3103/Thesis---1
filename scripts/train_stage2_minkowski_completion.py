@@ -1135,9 +1135,9 @@ def main() -> None:
     if min(args.rollout_steps, args.validation_steps) == 1 and args.prediction_type != "x0":
         parser.error("A single denoising step requires direct x0 prediction")
     if args.benchmark_frames and (args.phase != "train" or
-                                  args.configuration_id is not None or 64 % args.batch_size or
+                                  args.configuration_id is not None or
                                   args.benchmark_frames % args.batch_size):
-        parser.error("Benchmarking requires non-matrix training and complete warmup and timed batches")
+        parser.error("Benchmarking requires non-matrix training and complete timed batches")
     if not torch.cuda.is_available():
         parser.error("CUDA and MinkowskiEngine are required")
     if args.radar_encoder == "voxel" and args.radar_cache_root is None:

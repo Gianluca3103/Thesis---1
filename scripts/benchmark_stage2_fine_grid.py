@@ -22,6 +22,8 @@ def main() -> None:
     parser.add_argument("--launcher-mode", choices=("spconv", "spconv-divisor1", "spconv-divisor1-offset"),
                         help="Benchmark the selected launcher configuration and its environment settings")
     parser.add_argument("--report", type=Path, help="Also write the benchmark report at this path")
+    parser.add_argument("--resume-throughput", type=Path,
+                        help="Reuse completed trials from this directory with the same model and data")
     args = parser.parse_args()
     batch_sizes = sorted(set(args.batch_sizes))
     if args.frames < 8 or any(batch < 1 or args.frames % batch for batch in batch_sizes):
@@ -74,7 +76,11 @@ def main() -> None:
 
     benchmark_root = run / "benchmarks"
     benchmark_root.mkdir(parents=True, exist_ok=True)
-    output = Path(tempfile.mkdtemp(prefix="throughput-", dir=benchmark_root))
+    output = (args.resume_throughput.resolve() if args.resume_throughput is not None
+              else Path(tempfile.mkdtemp(prefix="throughput-", dir=benchmark_root)))
+    if args.resume_throughput is not None and (
+            not output.is_dir() or output.parent != benchmark_root.resolve()):
+        parser.error("The resume directory must be an existing throughput directory under this run's benchmarks")
     trials = []
     print(f"Reports: {output}", flush=True)
     if resume:
@@ -88,8 +94,9 @@ def main() -> None:
         mode = "on" if checkpoint else "off"
         name = f"batch{batch_size}-checkpoint-{mode}-workers{workers}"
         trial_dir = output / name
-        trial_dir.mkdir()
+        trial_dir.mkdir(exist_ok=args.resume_throughput is not None)
         log_path = trial_dir / "trial.log"
+        result_path = trial_dir / "benchmark.json"
         trial_command = [
             *command, "--output-root", str(trial_dir), "--batch-size", str(batch_size),
             "--workers", str(workers),
@@ -104,10 +111,20 @@ def main() -> None:
                        RADAR_BENCHMARK_FRAMES=str(args.frames))
         elif checkpoint:
             trial_command.append("--activation-checkpoint")
-        print(f"Running {name}", flush=True)
-        with log_path.open("w", encoding="utf-8") as log:
-            completed = subprocess.run(trial_command, stdout=log, stderr=subprocess.STDOUT, env=env)
-        if completed.returncode:
+        completed = None
+        if args.resume_throughput is not None and result_path.is_file():
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+            if (result.get("batch_size"), result.get("activation_checkpoint"),
+                    result.get("measured_frames")) != (batch_size, checkpoint, args.frames):
+                raise ValueError(f"Existing benchmark settings differ: {result_path}")
+            print(f"Reusing {name}", flush=True)
+        else:
+            print(f"Running {name}", flush=True)
+            if log_path.is_file():
+                log_path = trial_dir / "trial-resume.log"
+            with log_path.open("w", encoding="utf-8") as log:
+                completed = subprocess.run(trial_command, stdout=log, stderr=subprocess.STDOUT, env=env)
+        if completed is not None and completed.returncode:
             log_text = log_path.read_text(encoding="utf-8", errors="replace")
             failure = log_text.lower()
             if "out of memory" in failure:
@@ -120,7 +137,8 @@ def main() -> None:
             result = {"fit": False, "status": status}
             print(f"  {status}", flush=True)
         else:
-            result = json.loads((trial_dir / "benchmark.json").read_text())
+            if completed is not None:
+                result = json.loads(result_path.read_text(encoding="utf-8"))
             result["fit"] = result["peak_reserved_bytes"] <= 0.9 * result["available_bytes"]
             timing = result["timing"]
             waiting = timing["steady_data_wait_seconds_per_batch"]
