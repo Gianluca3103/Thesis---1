@@ -44,6 +44,53 @@ def validation_summary(selection):
     return f"validation in-gate exact IoU {selection['iou']:.2%}"
 
 
+def order_radar_sweeps(returns):
+    """Sort radar points newest first and count each prefix of the 20-sweep stack."""
+    sweep = returns[:, 6]
+    age = -sweep.astype(np.int32)
+    if not np.all((sweep == -age) & (age >= 0) & (age < 20)):
+        raise ValueError("Expected integer radar sweep indices from -19 through 0")
+    order = np.argsort(age, kind="stable")
+    counts = np.bincount(age, minlength=20).cumsum().tolist()
+    return returns[order, :3], sweep[order].astype(np.int8), counts
+
+
+def add_radar_sweep_slider(page):
+    page = page.replace(
+        '  <div id="layers"',
+        '''  <div class="toolbar">
+    <label for="radar-sweeps">Latest radar sweeps</label>
+    <input id="radar-sweeps" type="range" min="1" max="20" value="20" step="1">
+    <output id="radar-sweep-count" for="radar-sweeps"></output>
+  </div>
+  <div id="layers"''',
+    )
+    page = page.replace(
+        "radarUnique: data.radar_unique};",
+        """radarUnique: data.radar_unique, radarSweepCounts: sample.radar_sweep_counts};
+    showRadarSweepCount();""",
+    )
+    page = page.replace(
+        """    const end = id === 'radar' && checks.ground.checked ? 3 * active.radarUnique : points.length;""",
+        """    let end = id === 'radar' && checks.ground.checked ? 3 * active.radarUnique : points.length;
+    if (id === 'radar_input') end = 3 * active.radarSweepCounts[Number($('radar-sweeps').value) - 1];""",
+    )
+    return page.replace(
+        "function redraw() {",
+        """function showRadarSweepCount() {
+  const sweeps = Number($('radar-sweeps').value);
+  const points = active ? active.radarSweepCounts[sweeps - 1] : 0;
+  $('radar-sweep-count').textContent = sweeps + ' / 20 · ' + points.toLocaleString() + ' radar points';
+}
+$('radar-sweeps').addEventListener('input', () => {
+  showRadarSweepCount();
+  redraw();
+});
+
+function redraw() {""",
+    )
+
+
 def write_preview(output, selection, samples, *, fusion_summary=None, show_ground_head=False):
     title = ("Radar-conditioned LiDAR completion" if fusion_summary is None and not show_ground_head else
              "Combined LiDAR ground and radar reconstruction")
@@ -63,12 +110,15 @@ def write_preview(output, selection, samples, *, fusion_summary=None, show_groun
         page = page.replace("'Ground diffusion'", "'LiDAR ground additions'")
     marker = "  ['clean', 'Clean LiDAR', '#cfdae5', false],"
     extra_layers = []
+    stack_slider = "radar_sweep_counts" in samples[0]
     if "ground_truth" in samples[0]["points"]:
         extra_layers.append("""
   ['ground_truth', 'Clean ground', '#a8de73', false],
   ['non_ground_truth', 'Clean non-ground', '#a598ff', false],
-  ['radar_input', 'Radar input', '#43d8e7', false],
   ['radar_leakage', 'Radar ground leakage', '#ff596e', true],""")
+    if "radar_input" in samples[0]["points"]:
+        shown = "true" if stack_slider else "false"
+        extra_layers.append(f"\n  ['radar_input', 'Filtered radar input', '#43d8e7', {shown}],")
     if "combined" in samples[0]["points"]:
         label = "Combined reconstruction" if show_ground_head or fusion_summary else "Faulty + radar"
         extra_layers.append(f"\n  ['combined', '{label}', '#e8e7a2', false],")
@@ -85,6 +135,8 @@ def write_preview(output, selection, samples, *, fusion_summary=None, show_groun
     end = page.index("    $('download').href", start)
     page = page[:start] + """    $('status').textContent = sample.summary;
 """ + page[end:]
+    if stack_slider:
+        page = add_radar_sweep_slider(page)
     output.write_text(page.replace("__CATALOG__", json.dumps(samples).replace("<", "\\u003c")),
                       encoding="utf-8")
 
@@ -147,6 +199,8 @@ def main():
     parser.add_argument("--frame-ids", nargs="+")
     parser.add_argument("--ground-layers", action="store_true",
                         help="Overlay cached clean ground/non-ground, radar input and ground leakage")
+    parser.add_argument("--radar-stack-slider", action="store_true",
+                        help="Show the latest 1–20 sweeps of the saved radar input")
     parser.add_argument("--radar-ground-cache-root", type=Path)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--latent-audit", action="store_true",
@@ -170,6 +224,8 @@ def main():
     if args.score_overall and (not args.ground_project or args.frame_ids):
         parser.error("--score-overall requires --ground-project and uses the entire validation split")
     full_score = bool(args.ground_predictions) or args.score_overall
+    if args.radar_stack_slider and (args.fusion_preview or args.latent_audit or full_score):
+        parser.error("--radar-stack-slider requires a sample preview")
     base = args.base
     run = base / "sensor_fusion_outputs/stage2_fine_grid_256"
     recorded_checkpoint = None
@@ -202,6 +258,8 @@ def main():
             or identity["architecture"] != FINE_GRID_SPCONV or identity.get("spconv_levels") != 3
             or selection.get("objective") != args.objective):
         parser.error(f"Provide the three-level fine-grid {checkpoint_name}")
+    if args.radar_stack_slider and identity["radar_encoder"] != "voxel":
+        parser.error("--radar-stack-slider requires the per-sweep VoxelNet radar cache")
     if args.threshold is not None and args.threshold != selection["threshold"]:
         selection = {**selection, "threshold": args.threshold, "preview_threshold_override": True}
     training = identity["training"]
@@ -375,13 +433,21 @@ def main():
         clean, faulty = clean[in_roi(clean)], faulty[in_roi(faulty)]
         filename = f"{frame}.npz"
         extras = ground_preview_layers(ground_cache, row, added, union) if ground_cache else {}
+        sweep_meta, sweep_arrays = {}, {}
+        if args.radar_stack_slider:
+            extras["radar_input"], scan_index, counts = order_radar_sweeps(
+                np.asarray(row["filtered_radar"]))
+            sweep_meta["radar_sweep_counts"] = counts
+            sweep_arrays["radar_sweep_index"] = scan_index
         if ground_root:
             extras.update(shared_xyz=shared, combined=np.concatenate((faulty, union)))
         radar_view = np.concatenate((added[unique], added[~unique]))
         np.savez_compressed(output / filename, clean_xyz=clean, faulty_xyz=faulty,
-                            radar_added_xyz=added, ground_added_xyz=ground, combined_added_xyz=union, **extras)
+                            radar_added_xyz=added, ground_added_xyz=ground,
+                            combined_added_xyz=union, **extras, **sweep_arrays)
         fault = row["fault_kind"].rsplit("_", 1)[-1] + "% partial loss"
         samples.append(dict(frame=frame, fault=fault, npz=filename, summary=summary,
+                            **sweep_meta,
                             points=dict(clean=_encoded(clean), faulty=_encoded(faulty),
                                         radar=_encoded(radar_view), ground=_encoded(ground),
                                         radar_unique=int(unique.sum()),
