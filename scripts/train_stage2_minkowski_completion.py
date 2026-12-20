@@ -661,6 +661,9 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
         raise ValueError("Loss-only validation requires BCE, a fixed threshold, and no Chamfer scoring")
     if tune_iou and (threshold is None or loss_only or compute_chamfer):
         raise ValueError("Tuned IoU requires a validation reference threshold and occupancy metrics")
+    exact_in_gate_only = getattr(args, "exact_in_gate_only", False)
+    if exact_in_gate_only and (threshold is None or compute_chamfer or tune_iou):
+        raise ValueError("Exact in-gate validation requires a fixed occupancy threshold")
     validation = TunedOccupancyValidation() if tune_iou else None
     exact_sweep = (ExactValidationThresholdSweep()
                    if threshold is None and getattr(args, "validation_threshold_sweep", False)
@@ -668,12 +671,16 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
     score_bce = threshold is not None and include_bce
     offset_head = getattr(model, "point_offset_head", None) if threshold is not None else None
     ground_config = getattr(args, "ground_reconstruction", None)
-    score_ground = ground_config is not None and threshold is not None
+    score_ground = (ground_config is not None and threshold is not None and
+                    (not exact_in_gate_only or score_bce))
     ground_loss_sum = 0.0
     ground_loss_sites = 0
     radar_ground_counts = Counter()
     offset_loss = centroid_error = center_error = 0.0
     offset_sites = 0
+    if exact_in_gate_only:
+        exact_counts = torch.zeros(3, dtype=torch.long, device=device)
+        exact_frames = 0
     model.eval()
     if threshold is not None:
         missing = empty_accumulator()
@@ -690,7 +697,12 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                        "baseline_tp": 0, "baseline_predicted": 0,
                        "target": 0, "frames": 0}
                 for name in ("calibration", "heldout")}
-    phase = "occupancy BCE" if loss_only else ("sweep" if threshold is None else "metrics")
+    if loss_only:
+        phase = "occupancy BCE"
+    elif exact_in_gate_only:
+        phase = "exact in-gate IoU"
+    else:
+        phase = "sweep" if threshold is None else "metrics"
     with torch.no_grad():
         for rows in tqdm(loader, desc=f"Stage II {args.architecture} {split}"
                          f" {phase}",
@@ -737,7 +749,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                 clean = _clouds(rows, _target_name(rows), device)
                 clean_at_gate = torch.isin(_keys(fine), _keys(clean))
                 full_at_gate = clean_at_gate
-                if ground_config and ground_config.remove_ground_from_target:
+                if (ground_config and ground_config.remove_ground_from_target and
+                        (score_ground or not exact_in_gate_only)):
                     full_at_gate = _occupied_at_gate(rows, fine, device, "full_clean_xyz")
                 if score_ground:
                     if ground_config.remove_ground_from_target:
@@ -783,6 +796,13 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                     occupied_sites += occupied_count
                     empty_sites += len(targets) - occupied_count
             if loss_only:
+                continue
+            if exact_in_gate_only:
+                eligible = ~observed_at_gate
+                predicted = (probability >= threshold) & eligible
+                target = clean_at_gate & eligible
+                exact_counts += torch.stack((predicted.sum(), target.sum(), (predicted & target).sum()))
+                exact_frames += len(rows)
                 continue
             for batch, row in enumerate(rows):
                 local_frame = fine[:, 0] == batch
@@ -850,7 +870,7 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                     add_frame(group["completed"], completed, clean)
     if threshold is not None:
         result = {"split": split, "threshold": threshold}
-        if ground_config:
+        if score_ground:
             result.update(validation_ground_suppression_loss=ground_loss_sum / max(ground_loss_sites, 1),
                           validation_ground_loss_voxels=ground_loss_sites)
             if radar_ground_counts:
@@ -873,6 +893,14 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                 "validation_frames": validation_frames,
             })
         if loss_only:
+            return result
+        if exact_in_gate_only:
+            predicted, target, tp = exact_counts.tolist()
+            union = predicted + target - tp
+            result["missing_cell_additions"] = {
+                "frames": exact_frames, "predicted": predicted, "eligible_target": target,
+                "exact_tp": tp, "iou": tp / union if union else 0.0,
+            }
             return result
         if validation is not None:
             result.update(validation.metrics(
@@ -1084,6 +1112,8 @@ def main() -> None:
                         help="Every epoch, tune the threshold and select the checkpoint by exact in-gate IoU")
     parser.add_argument("--fixed-in-gate-threshold", type=float,
                         help="Use one occupancy threshold for in-gate checkpoint selection and final evaluation")
+    parser.add_argument("--exact-in-gate-only", action="store_true",
+                        help="Report only exact in-gate IoU and skip full-scene and tolerant metrics")
     parser.add_argument("--validation-bce-every-epoch", action="store_true",
                         help="Measure full-rollout validation BCE on epochs between reconstruction metrics")
     parser.add_argument("--metrics-only-validation", action="store_true",
@@ -1112,6 +1142,8 @@ def main() -> None:
     fixed_in_gate = args.fixed_in_gate_threshold is not None
     if fixed_in_gate and (select_tuned or not 0 < args.fixed_in_gate_threshold < 1):
         parser.error("Use a fixed threshold between 0 and 1 without tuned checkpoint selection")
+    if args.exact_in_gate_only and (not fixed_in_gate or args.validation_threshold_sweep):
+        parser.error("--exact-in-gate-only requires a fixed in-gate threshold without a threshold sweep")
     validation_threshold = args.fixed_in_gate_threshold if fixed_in_gate else 0.5
     if select_tuned and args.phase != "train":
         parser.error("Tuned checkpoint selection requires training mode")
@@ -1500,7 +1532,11 @@ def main() -> None:
                         parts.append(f"{label}={loss:.5f} ({count:,} voxels)")
                 print(f"  Validation BCE on {val['validation_frames']:,} frames | "
                       + " | ".join(parts), flush=True)
-            if full is not None:
+            if full is not None and args.exact_in_gate_only:
+                missing = full["missing_cell_additions"]
+                print(f"  Radar in-gate @{full['threshold']:g} | exact IoU={missing['iou']:.2%} "
+                      f"| scored {missing['frames']:,}/{n_val:,} frames", flush=True)
+            elif full is not None:
                 if "radar_ground" in full:
                     for label, report in (("fixed", full), *full.get("tuned", {}).items()):
                         radar_report = report["radar_ground"]
@@ -1609,11 +1645,16 @@ def main() -> None:
         reports[split] = _evaluate(loader, autoencoder, model, alpha_bars,
                                    device, args, threshold=selected, split=split,
                                    conditioner=conditioner,
-                                   compute_chamfer=True)
-        scene = reports[split]["full_scene"]
-        print(f"{split}: full exact IoU {scene['faulty']['iou']:.2%} -> "
-              f"{scene['completed']['iou']:.2%}; missing exact IoU "
-              f"{reports[split]['missing_cell_additions']['iou']:.2%}", flush=True)
+                                   compute_chamfer=not args.exact_in_gate_only,
+                                   include_bce=not args.exact_in_gate_only)
+        missing = reports[split]["missing_cell_additions"]
+        if args.exact_in_gate_only:
+            print(f"{split}: exact in-gate IoU {missing['iou']:.2%} "
+                  f"on {missing['frames']:,} frames", flush=True)
+        else:
+            scene = reports[split]["full_scene"]
+            print(f"{split}: full exact IoU {scene['faulty']['iou']:.2%} -> "
+                  f"{scene['completed']['iou']:.2%}; missing exact IoU {missing['iou']:.2%}", flush=True)
     report_path = args.output_root / "selected_val_test.json"
     report_path.write_text(json.dumps(reports, indent=2) + "\n", encoding="utf-8")
     print(f"Report: {report_path}", flush=True)

@@ -248,6 +248,9 @@ PY
     selection=(--fixed-in-gate-threshold "$RADAR_FIXED_IN_GATE_THRESHOLD")
     DENOISER_NAME="${DENOISER_NAME}_fixed_iou${RADAR_FIXED_IN_GATE_THRESHOLD}"
   fi
+  if [[ "${RADAR_EXACT_IN_GATE_ONLY:-0}" == 1 ]]; then
+    selection+=(--exact-in-gate-only)
+  fi
   DENOISER="$OUT/$DENOISER_NAME"
   resume=()
   benchmark=()

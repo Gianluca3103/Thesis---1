@@ -147,3 +147,33 @@ class FineGridTest(unittest.TestCase):
         self.assertEqual(metrics["validation_point_offset_voxels"], 1)
         self.assertAlmostEqual(metrics["validation_voxel_center_error_m"], 0.05, places=5)
         self.assertEqual(set(metrics["tuned"]), {"full_scene", "in_gate"})
+
+    def test_exact_only_validation_counts_missing_voxels_without_matching(self):
+        cells = torch.tensor([[0, 0, 2, 2], [0, 1, 2, 2], [0, 2, 2, 2], [1, 1, 2, 2]])
+        xyz = FINE_GRID.centers_xyz(cells[:, [0, 3, 2, 1]])
+        rows = [
+            {"frame_id": "00001", "full_clean_xyz": xyz[:3], "radar_target_xyz": xyz[:2]},
+            {"frame_id": "00002", "full_clean_xyz": xyz[3:], "radar_target_xyz": xyz[3:]},
+        ]
+        observed = torch.tensor([True, False, False, False])
+        codes = torch.zeros((len(cells), FINE_CHANNELS))
+        prepared = (cells, cells, None, None, codes, None, None, None, observed)
+        logits = torch.tensor([8., 8., 8., -8.])
+        decoded = SimpleNamespace(coordinates=cells, logits=logits)
+        args = SimpleNamespace(exact_in_gate_only=True, architecture="spconv_unet_fine_grid",
+                               latent_scale=1, seed=3103, validation_steps=1,
+                               ground_reconstruction=SimpleNamespace(remove_ground_from_target=True))
+        module = "scripts.train_stage2_minkowski_completion"
+        with (patch(f"{module}._prepare", side_effect=[prepared, None]),
+              patch(f"{module}._sample", return_value=codes),
+              patch(f"{module}.decode_codes", return_value=decoded),
+              patch(f"{module}.gather_logits", return_value=logits),
+              patch(f"{module}.add_occupancy_frame", side_effect=AssertionError("Tolerant scoring called")),
+              patch(f"{module}.full_frame_voxels", side_effect=AssertionError("Full-scene scoring called"))):
+            report = _evaluate([rows, [rows[0]]], None, torch.nn.Identity(), None, "cpu", args,
+                               threshold=0.5, split="val")
+        self.assertEqual(report["missing_cell_additions"], dict(
+            frames=3, predicted=2, eligible_target=2, exact_tp=1, iou=1 / 3))
+        self.assertGreater(report["validation_generated_bce"], 0)
+        self.assertNotIn("full_scene", report)
+        self.assertNotIn("radar_ground", report)
