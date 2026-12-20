@@ -17,7 +17,17 @@ from models.radar_lidar_stage1.radar_fov import crop_lidar_to_radar_fov
 
 VERSION = 1
 REFERENCE_STORAGE = "aligned_pair_reference_v1"
-LEGACY_SOURCE_HASH = "72f8d7d2d8c49f9ba88d7864e0f8f73f815329cf3f3773a9fd0880ef9a4e752d"
+# Earlier compatible readers hashed the checkout bytes, including line endings.
+COMPATIBLE_TENSOR_SOURCES = {
+    "27d77ead4c4f679d7c546717d9e997d364ec4df89361b4748da97dc7bd867b6b",
+    "72f8d7d2d8c49f9ba88d7864e0f8f73f815329cf3f3773a9fd0880ef9a4e752d",
+}
+COMPATIBLE_REFERENCE_SOURCES = {
+    "12c191268252a0fb75c507c927896692ef91a694bff168e8a66ddb15889f3b32",
+    "250592f8f4c55cc91d7664c0a9631989cdea7dfe7310e4aca00a759b2ad7c55d",
+    "82cb26f90116bdc5736cd76a4a504ae304ff95f630f41b5781f5532e1aa629ce",
+    "eefd4970fc29db9af5dba0012a1984cbb806dfc53060335d386e549cb8395752",
+}
 
 
 @dataclass(frozen=True)
@@ -52,6 +62,7 @@ def _source_hash() -> str:
              repo / "models/radar_lidar_stage1/radar_fov.py",
              repo / "Fault_Localization_Model/vod_dataset/vod_io.py",
              repo / "Fault_Localization_Model/vod_dataset/lossless_rows.py",
+             repo / "Fault_Localization_Model/vod_dataset/aeva_reference.py",
              Path(__file__))
     digest = hashlib.sha256()
     for path in files:
@@ -86,8 +97,10 @@ class FixedFrameCache:
             existing is not None and existing.get("storage") == REFERENCE_STORAGE)
         if self.reference_pairs:
             expected["storage"] = REFERENCE_STORAGE
-        elif existing is not None and existing.get("source_hash") == LEGACY_SOURCE_HASH:
-            expected["source_hash"] = LEGACY_SOURCE_HASH
+        compatible_sources = (COMPATIBLE_REFERENCE_SOURCES if self.reference_pairs
+                              else COMPATIBLE_REFERENCE_SOURCES | COMPATIBLE_TENSOR_SOURCES)
+        if existing is not None and existing.get("source_hash") in compatible_sources:
+            expected["source_hash"] = existing["source_hash"]
         if create:
             self.root.mkdir(parents=True, exist_ok=True)
             if not manifest.exists():
