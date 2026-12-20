@@ -955,8 +955,8 @@ def _build_loader(args, split, *, limit, batch_size):
 
 def _benchmark_training(loader, autoencoder, model, optimizer, alpha_bars, device,
                         args, epoch, conditioner) -> dict:
-    warmup_frames = 64
-    warmup_batches = warmup_frames // args.batch_size
+    warmup_batches = math.ceil(64 / args.batch_size)
+    warmup_frames = warmup_batches * args.batch_size
     measured_batches = args.benchmark_frames // args.batch_size
     if len(loader.dataset) < warmup_frames + args.benchmark_frames:
         raise ValueError("Too few training frames for the throughput benchmark")

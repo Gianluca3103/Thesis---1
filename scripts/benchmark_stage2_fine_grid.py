@@ -16,13 +16,16 @@ def main() -> None:
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--spconv-levels", type=int, choices=(3, 4), default=4)
     parser.add_argument("--frames", type=int, default=96,
-                        help="Measured frames per trial after 64 warmup frames")
+                        help="Measured frames per trial after at least 64 warmup frames")
+    parser.add_argument("--batch-sizes", nargs="+", type=int, default=(1, 2, 4, 8),
+                        help="Batch sizes to test before tuning the worker count")
     parser.add_argument("--launcher-mode", choices=("spconv", "spconv-divisor1", "spconv-divisor1-offset"),
                         help="Benchmark the selected launcher configuration and its environment settings")
     parser.add_argument("--report", type=Path, help="Also write the benchmark report at this path")
     args = parser.parse_args()
-    if args.frames < 8 or args.frames % 8:
-        parser.error("--frames must be a positive multiple of 8")
+    batch_sizes = sorted(set(args.batch_sizes))
+    if args.frames < 8 or any(batch < 1 or args.frames % batch for batch in batch_sizes):
+        parser.error("--frames must be at least 8 and divisible by every positive batch size")
 
     cache = args.base / "Cache"
     run = (Path(os.environ["OUT"]) if args.launcher_mode and "OUT" in os.environ
@@ -78,7 +81,7 @@ def main() -> None:
         print(f"Each trial starts from {last}.", flush=True)
     else:
         print("Each trial starts from the same seeded initialization.", flush=True)
-    print(f"Each trial warms up on 64 frames, times {args.frames} frames, "
+    print(f"Each trial warms up on at least 64 frames, times {args.frames} frames, "
           "then checks data wait separately.", flush=True)
 
     def measure(batch_size: int, checkpoint: bool, workers: int) -> dict:
@@ -133,9 +136,12 @@ def main() -> None:
         trials.append(result)
         return result
 
-    measure(1, True, 4)
-    measure(1, False, 4)
-    for batch in (2, 4, 8):
+    if 1 in batch_sizes:
+        measure(1, True, 4)
+        measure(1, False, 4)
+    for batch in batch_sizes:
+        if batch == 1:
+            continue
         trial = measure(batch, False, 4)
         checkpointed = measure(batch, True, 4) if args.launcher_mode or not trial["fit"] else None
         if not trial["fit"] and not checkpointed["fit"]:
