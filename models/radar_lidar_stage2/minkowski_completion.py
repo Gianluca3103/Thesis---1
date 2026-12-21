@@ -198,10 +198,12 @@ class SparseLatentDenoiser(nn.Module):
 
 
 def decode_codes(autoencoder: SparseVoxelAutoencoder | FineVoxelAutoencoder, parents: torch.Tensor,
-                 codes: torch.Tensor):
+                 codes: torch.Tensor, *, occupancy_dropout: float = 0.0):
     """Run the frozen clean-LiDAR decoder on radar-selected sites."""
     if isinstance(autoencoder, FineVoxelAutoencoder):
-        return autoencoder.decode_codes(parents, codes)
+        return autoencoder.decode_codes(parents, codes, occupancy_dropout=occupancy_dropout)
+    if occupancy_dropout:
+        raise ValueError("Occupancy dropout requires the fine-grid LiDAR decoder")
     if ME is None:
         raise RuntimeError("MinkowskiEngine is required") from _ME_ERROR
     if codes.shape != (len(parents), LATENT_CHANNELS) or not bool(_inside(parents).all()):

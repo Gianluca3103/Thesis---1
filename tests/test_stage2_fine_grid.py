@@ -79,6 +79,25 @@ class FineGridTest(unittest.TestCase):
         torch.testing.assert_close(direct.coordinates, source)
         torch.testing.assert_close(direct.logits, prediction.logits[~empty])
 
+    def test_occupancy_dropout_precedes_the_frozen_classifier(self):
+        with patch("models.lidar_minkowski_ae.FineVoxelEncoder", return_value=torch.nn.Identity()):
+            decoder = FineVoxelAutoencoder().eval().requires_grad_(False)
+        coords = torch.tensor([[0, 0, 0, 0]])
+        codes = torch.randn((1, FINE_CHANNELS), requires_grad=True)
+        expected_hidden = decoder.decoder[:-1](codes)
+        baseline = decode_codes(decoder, coords, codes)
+        with patch("models.lidar_minkowski_ae.F.dropout", side_effect=lambda hidden, **kw: hidden / 2) as drop:
+            regularized = decode_codes(decoder, coords, codes, occupancy_dropout=0.1)
+            torch.testing.assert_close(drop.call_args.args[0], expected_hidden)
+            self.assertEqual(drop.call_args.kwargs, {"p": 0.1, "training": True})
+            torch.testing.assert_close(regularized.logits, decoder.decoder[-1](expected_hidden / 2).squeeze(1))
+            torch.testing.assert_close(decode_codes(decoder, coords, codes).logits, baseline.logits)
+            self.assertEqual(drop.call_count, 1)
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(regularized.logits, torch.ones(1))
+        loss.backward()
+        self.assertGreater(float(codes.grad.abs().sum()), 0)
+        self.assertTrue(all(parameter.grad is None for parameter in decoder.parameters()))
+
     def test_radar_targets_and_spconv_coordinates_share_the_native_origin(self):
         coords = torch.tensor([[0, 1, 2, 3]])
         radar = torch.zeros((1, 1, 7))
@@ -125,25 +144,29 @@ class FineGridTest(unittest.TestCase):
             architecture="spconv_unet_fine_grid", configuration_id=None,
             seed=3103, latent_scale=1, rollout_steps=4, gradient_steps=4, validation_steps=4,
             prediction_type="x0", activation_checkpoint=False, x0_clip=8,
-            mse_weight=0.5, bce_weight=1.5, point_offset_weight=0.2, train_microbatch_size=None,
+            mse_weight=0.5, bce_weight=1.5, bce_dropout=0.1,
+            point_offset_weight=0.2, train_microbatch_size=None,
         )
         loader = [[row]]
         schedule = torch.linspace(0.999, 0.001, 1000)
         device = torch.device("cpu")
         optimizer = torch.optim.SGD(denoiser.parameters(), lr=0.01)
-        train = _epoch(loader, autoencoder, denoiser, optimizer, schedule, device, args, 1,
-                       label="train", conditioner=conditioning, timing_limit=0)
+        with patch("models.lidar_minkowski_ae.F.dropout", wraps=torch.nn.functional.dropout) as drop:
+            train = _epoch(loader, autoencoder, denoiser, optimizer, schedule, device, args, 1,
+                           label="train", conditioner=conditioning, timing_limit=0)
+            self.assertEqual(drop.call_args.kwargs, {"p": 0.1, "training": True})
         self.assertGreater(train["generated_bce"], 0)
         self.assertAlmostEqual(train["point_offset_loss"], 0.1, places=5)
         self.assertAlmostEqual(train["total_loss"], 0.5 * train["x0_mse"] +
                                1.5 * train["generated_bce"] + 0.2 * train["point_offset_loss"])
         self.assertTrue(bool(denoiser.predict.weight.grad.abs().sum() > 0))
         self.assertTrue(bool(denoiser.point_offset_head.layers[-1].weight.grad.abs().sum() > 0))
-        val = _epoch(loader, autoencoder, denoiser, None, schedule, device, args, 1,
-                     label="val", conditioner=conditioning, timing_limit=0)
+        with patch("models.lidar_minkowski_ae.F.dropout", side_effect=AssertionError("Validation used dropout")):
+            val = _epoch(loader, autoencoder, denoiser, None, schedule, device, args, 1,
+                         label="val", conditioner=conditioning, timing_limit=0)
+            metrics = _evaluate(loader, autoencoder, denoiser, schedule, device, args,
+                                threshold=0.5, split="val", conditioner=conditioning, tune_iou=True)
         self.assertEqual(len(val["x0_by_timestep"]), 5)
-        metrics = _evaluate(loader, autoencoder, denoiser, schedule, device, args,
-                            threshold=0.5, split="val", conditioner=conditioning, tune_iou=True)
         self.assertEqual(metrics["validation_point_offset_voxels"], 1)
         self.assertAlmostEqual(metrics["validation_voxel_center_error_m"], 0.05, places=5)
         self.assertEqual(set(metrics["tuned"]), {"full_scene", "in_gate"})

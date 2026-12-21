@@ -258,6 +258,9 @@ except OSError as error:
   if [[ -n "${RADAR_FORWARD_TIMESTEP:-}" ]]; then
     selection+=(--forward-timestep "$RADAR_FORWARD_TIMESTEP")
   fi
+  if [[ -n "${RADAR_BCE_DROPOUT:-}" ]]; then
+    selection+=(--bce-dropout "$RADAR_BCE_DROPOUT")
+  fi
   DENOISER="$OUT/$DENOISER_NAME"
   resume=()
   benchmark=()

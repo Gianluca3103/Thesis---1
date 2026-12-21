@@ -162,10 +162,17 @@ class FineVoxelAutoencoder(nn.Module):
         features = torch.ones((len(fine), 1), device=fine.device)
         return self.encoder(fine, features)
 
-    def decode_codes(self, coordinates: torch.Tensor, codes: torch.Tensor) -> Reconstruction:
+    def decode_codes(self, coordinates: torch.Tensor, codes: torch.Tensor,
+                     *, occupancy_dropout: float = 0.0) -> Reconstruction:
         if codes.shape != (len(coordinates), FINE_CHANNELS) or not bool(_inside(coordinates).all()):
             raise ValueError("Invalid fine-grid latent coordinates or features")
-        return Reconstruction(coordinates, self.decoder(codes).squeeze(1), None,
+        if occupancy_dropout:
+            features = self.decoder[:-1](codes)
+            # Stage-II training opts in while the decoder stays frozen in eval mode.
+            logits = self.decoder[-1](F.dropout(features, p=occupancy_dropout, training=True))
+        else:
+            logits = self.decoder(codes)
+        return Reconstruction(coordinates, logits.squeeze(1), None,
                               len(coordinates), None)
 
     def decode(self, latent: FineVoxelLatent, *, fine_targets: torch.Tensor | None = None,
