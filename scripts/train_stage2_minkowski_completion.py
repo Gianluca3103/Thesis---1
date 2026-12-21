@@ -56,6 +56,7 @@ from models.radar_lidar_stage2.validation_thresholds import ExactValidationThres
 from scripts.cache_pointnetpp_stage2_features import (
     RadarFeatureCache, feature_ids_cover_limit)
 from scripts.pointnetpp_stage2_radar_data import Stage2RadarFrames
+from scripts.stage2_geometric_augmentation import MIRROR_YAW_AUGMENTATION, Stage2MirrorYaw
 from scripts.train_stage2_clean_denoiser import _CleanRows, _rows
 
 
@@ -97,7 +98,7 @@ def _transfer_identity(identity: dict) -> dict:
     model = {key: value for key, value in identity.items()
              if key not in ("manifests", "ground_target_manifests", "pretrained_faulty_lidar", "training")}
     model["training"] = {key: value for key, value in identity["training"].items()
-                         if key not in ("batch_size", "lr", "forward_timestep")}
+                         if key not in ("batch_size", "lr", "forward_timestep", "geometric_augmentation")}
     return model
 
 
@@ -203,10 +204,13 @@ def _dataset(args, split: str, *, limit: int | None, targets_only: bool = False)
         if filtered_radar.ids != ids:
             raise ValueError(f"{split} filtered radar does not match fixed frames")
     config = getattr(args, "ground_reconstruction", None)
+    geometry = None
+    if split == "train" and not targets_only and getattr(args, "mirror_yaw_augmentation", False):
+        geometry = Stage2MirrorYaw(seed=args.seed, min_radar_voxels=min_radar_voxels)
     rows = _CleanRows(base, support, None if config else limit, args.faulty_root, split,
                       include_full_clean=True, fault_regions=regions,
                       radar_features=features, filtered_radar=filtered_radar,
-                      stage2_compact=True)
+                      stage2_compact=True, geometric_augmentation=geometry)
     return RadarGroundRows(rows, RadarGroundCache(args, split, config), limit) if config else rows
 
 
@@ -1016,6 +1020,8 @@ def _build_loader(args, split, *, limit, batch_size):
 
 def _benchmark_training(loader, autoencoder, model, optimizer, alpha_bars, device,
                         args, epoch, conditioner) -> dict:
+    if getattr(args, "mirror_yaw_augmentation", False):
+        loader.dataset.set_epoch(epoch)
     warmup_batches = math.ceil(64 / args.batch_size)
     warmup_frames = warmup_batches * args.batch_size
     measured_batches = args.benchmark_frames // args.batch_size
@@ -1125,6 +1131,8 @@ def main() -> None:
                         help="Coefficient of the denoiser regression MSE")
     parser.add_argument("--forward-timestep", type=int,
                         help="Use a fixed noise timestep for training and validation MSE (0–999)")
+    parser.add_argument("--mirror-yaw-augmentation", action="store_true",
+                        help="Augment training pairs with left-right reflection and ±5 degree yaw")
     parser.add_argument("--bce-weight", type=float, default=1.0)
     parser.add_argument("--point-offset-weight", type=float, default=0.0,
                         help="Fine-grid radar centroid Smooth L1 weight; zero disables the head")
@@ -1226,6 +1234,8 @@ def main() -> None:
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
     fine_grid = args.architecture == FINE_GRID_SPCONV
+    if args.mirror_yaw_augmentation and (not fine_grid or args.radar_encoder != "voxel"):
+        parser.error("--mirror-yaw-augmentation requires fine-grid Stage II with voxel radar conditioning")
     if args.reuse_pretrained_lidar and (not fine_grid or args.faulty_lidar_encoder != "voxel"):
         parser.error("--reuse-pretrained-lidar requires the fine-grid LiDAR VoxelNet pair")
     if args.diffusion_channels is not None and (not fine_grid or args.prediction_type != "x0"):
@@ -1357,6 +1367,8 @@ def main() -> None:
         identity["training"]["mse_weight"] = args.mse_weight
     if args.forward_timestep is not None:
         identity["training"]["forward_timestep"] = args.forward_timestep
+    if args.mirror_yaw_augmentation:
+        identity["training"]["geometric_augmentation"] = MIRROR_YAW_AUGMENTATION.to_dict()
     if args.prediction_type != "epsilon":
         identity["training"]["prediction_type"] = args.prediction_type
     if args.x0_clip != 2.0:
@@ -1469,6 +1481,8 @@ def main() -> None:
                   f"extra ground penalty weight={ground_weight:g}", flush=True)
         if args.forward_timestep is not None:
             print(f"Fixed forward-noising timestep t={args.forward_timestep} for train/validation MSE.", flush=True)
+        if args.mirror_yaw_augmentation:
+            print("Train geometry augmentation: 50% left-right mirroring | uniform yaw ±5 degrees", flush=True)
         for epoch in range(first, args.epochs + 1):
             if not args.metrics_only_validation and early_stop["stopped"]:
                 print(message(early_stop), flush=True)
@@ -1476,6 +1490,8 @@ def main() -> None:
             started = time.perf_counter()
             train_lr = optimizer.param_groups[0]["lr"]
             torch.cuda.reset_peak_memory_stats(device)
+            if args.mirror_yaw_augmentation:
+                train_loader.dataset.set_epoch(epoch)
             train = _epoch(train_loader, autoencoder, model, optimizer,
                            alpha_bars, device, args, epoch, label="train",
                            conditioner=conditioner)

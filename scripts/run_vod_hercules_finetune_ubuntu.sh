@@ -14,6 +14,7 @@ fi
 MODEL=spconv_3level_mse0.5_bce1.5_lidar64_latent128_divisor1_no_offset_steps1_ground_B_fixed_iou0.5
 REFERENCE_OUT="${VOD_FINETUNE_REFERENCE_OUT:-$HOME/stage2-vod-from-hercules40-epoch$SOURCE_EPOCH}"
 FORWARD_TIMESTEP="${VOD_FORWARD_TIMESTEP:-}"
+MIRROR_YAW="${VOD_MIRROR_YAW_AUGMENTATION:-0}"
 SUFFIX=
 if [[ -n "$FORWARD_TIMESTEP" ]]; then
   if [[ ! "$FORWARD_TIMESTEP" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
@@ -22,6 +23,11 @@ if [[ -n "$FORWARD_TIMESTEP" ]]; then
   fi
   SUFFIX="-t$FORWARD_TIMESTEP"
 fi
+case "$MIRROR_YAW" in
+  0) ;;
+  1) SUFFIX="$SUFFIX-mirror-yaw5" ;;
+  *) printf 'VOD_MIRROR_YAW_AUGMENTATION must be 0 or 1\n' >&2; exit 2 ;;
+esac
 source_default="$SOURCE_WORK/models/$MODEL/best_in_gate_iou.ckpt"
 if [[ -s "$REFERENCE_OUT/hercules_epoch${SOURCE_EPOCH}.ckpt" ]]; then
   source_default="$REFERENCE_OUT/hercules_epoch${SOURCE_EPOCH}.ckpt"
@@ -119,6 +125,7 @@ fi
 export RADAR_GROUND_CACHE="${VOD_FINETUNE_GROUND_CACHE:-$target_default}"
 export RADAR_INIT_WEIGHTS="$PINNED" RADAR_INIT_EPOCH="$SOURCE_EPOCH"
 export RADAR_FORWARD_TIMESTEP="$FORWARD_TIMESTEP"
+export RADAR_MIRROR_YAW_AUGMENTATION="$MIRROR_YAW"
 
 LAUNCH="$CODE/scripts/run_stage2_fine_grid_ubuntu.sh"
 if [[ ! -s "$OUT/$MODEL/last.ckpt" ]]; then

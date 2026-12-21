@@ -258,6 +258,9 @@ except OSError as error:
   if [[ -n "${RADAR_FORWARD_TIMESTEP:-}" ]]; then
     selection+=(--forward-timestep "$RADAR_FORWARD_TIMESTEP")
   fi
+  if [[ "${RADAR_MIRROR_YAW_AUGMENTATION:-0}" == 1 ]]; then
+    selection+=(--mirror-yaw-augmentation)
+  fi
   DENOISER="$OUT/$DENOISER_NAME"
   resume=()
   benchmark=()

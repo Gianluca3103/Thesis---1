@@ -187,6 +187,9 @@ class RadarGroundRows:
     def __len__(self):
         return len(self.indices)
 
+    def set_epoch(self, epoch: int) -> None:
+        self.rows.set_epoch(epoch)
+
     def __getitem__(self, index):
         row = self.rows[self.indices[index]]
         cached = self.cache.load(row["frame_id"])
@@ -197,6 +200,10 @@ class RadarGroundRows:
         row["clean_ground_mask"] = mask
         row["non_ground_xyz"] = xyz[~mask]
         row["radar_target_xyz"] = row["non_ground_xyz"] if self.cache.identity["remove_ground_from_target"] else xyz
+        if row.pop("geometry_augmented", False):
+            # The point mask follows the unchanged point order. Spatial labels
+            # and latent coordinates belonged to the original geometry.
+            return row
         if "latent" in cached:
             row["radar_target_latent"] = cached["latent"]
         row["radar_ground_regions"] = cached["regions"]

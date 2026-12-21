@@ -74,10 +74,12 @@ class _CleanRows:
                  *, include_full_clean: bool = False,
                  fault_regions: FaultRegionCache | None = None,
                  radar_features=None, filtered_radar=None,
-                 stage2_compact: bool = False):
+                 stage2_compact: bool = False, geometric_augmentation=None):
         if stage2_compact and (not include_full_clean or fault_regions is None or
                                faulty_root is None):
             raise ValueError("Compact Stage II rows need clean targets and fault regions")
+        if geometric_augmentation is not None and (not stage2_compact or split != "train"):
+            raise ValueError("Geometric augmentation requires compact Stage II training rows")
         self.dataset = dataset
         self.cache = cache
         self.limit = len(dataset) if limit is None else min(len(dataset), limit)
@@ -91,6 +93,7 @@ class _CleanRows:
         self.radar_features = radar_features
         self.filtered_radar = filtered_radar
         self.stage2_compact = stage2_compact
+        self.geometric_augmentation = geometric_augmentation
         self.filtered_index = ({frame_id: index for index, frame_id in
                                 enumerate(filtered_radar.ids)}
                                if filtered_radar is not None else None)
@@ -98,8 +101,22 @@ class _CleanRows:
     def __len__(self) -> int:
         return self.limit
 
+    def set_epoch(self, epoch: int) -> None:
+        if self.geometric_augmentation is not None:
+            self.geometric_augmentation.set_epoch(epoch)
+
     def __getitem__(self, index: int) -> dict:
         row = self.dataset[index]
+        faulty_xyz = None
+        if self.geometric_augmentation is not None:
+            frame_id = row["frame_id"]
+            faulty_xyz = load_faulty(self.faulty_root, self.split, frame_id)
+            transformed = self.geometric_augmentation(
+                self.dataset.frames[index], row["clean_lidar"][:, :3], faulty_xyz,
+                self.fault_regions.get(frame_id))
+            if transformed is not None:
+                transformed["fault_kind"] = self.fault_kinds.get(frame_id)
+                return transformed
         mask = self.cache.load(row["frame_id"])
         if self.stage2_compact:
             fine = fault_only_coordinates(
@@ -115,9 +132,10 @@ class _CleanRows:
         if self.include_full_clean:
             result["full_clean_xyz"] = row["clean_lidar"][:, :3]
         if self.faulty_root is not None:
+            if faulty_xyz is None:
+                faulty_xyz = load_faulty(self.faulty_root, self.split, row["frame_id"])
             result.update({"fault_kind": self.fault_kinds.get(row["frame_id"]),
-                           "faulty_xyz": load_faulty(
-                               self.faulty_root, self.split, row["frame_id"])})
+                           "faulty_xyz": faulty_xyz})
             if not self.stage2_compact:
                 result.update({"radar": row["radar"], "support_mask": mask})
         if self.radar_features is not None:
