@@ -97,7 +97,7 @@ def _transfer_identity(identity: dict) -> dict:
     model = {key: value for key, value in identity.items()
              if key not in ("manifests", "ground_target_manifests", "pretrained_faulty_lidar", "training")}
     model["training"] = {key: value for key, value in identity["training"].items()
-                         if key not in ("batch_size", "lr")}
+                         if key not in ("batch_size", "lr", "forward_timestep")}
     return model
 
 
@@ -339,6 +339,7 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
 def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             rollout_steps, gradient_steps, seed, generated_bce,
             deterministic_noise: bool, conditioner=None,
+            forward_timestep: int | None = None,
             diagnostics: bool = False, activation_checkpoint: bool = False,
             batch_counts: tuple[int, int, int, int] | None = None, prediction_type: str = "epsilon",
             x0_clip: float = 2.0, point_offset_weight: float = 0.0,
@@ -357,8 +358,11 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             digest_size=8).digest()
         generator = torch.Generator(device=device).manual_seed(
             int.from_bytes(digest, "little") % 2**63)
-    batch_time = torch.randint(0, 1000, (len(rows),), device=device,
-                               generator=generator)
+    if forward_timestep is None:
+        batch_time = torch.randint(0, 1000, (len(rows),), device=device,
+                                   generator=generator)
+    else:
+        batch_time = torch.full((len(rows),), forward_timestep, dtype=torch.long, device=device)
     alpha = alpha_bars[batch_time[parents[:, 0].long()], None]
     clean_latent = target / latent_scale
     compressor = getattr(model, "latent_compressor", None)
@@ -574,6 +578,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     ground_weight = ground_config.active_penalty if ground_config else 0.0
     loss_options = dict(
         latent_scale=args.latent_scale, rollout_steps=args.rollout_steps,
+        forward_timestep=getattr(args, "forward_timestep", None),
         gradient_steps=args.gradient_steps if optimizer is not None else 0,
         seed=args.seed + epoch if optimizer is not None else args.seed,
         generated_bce=optimizer is not None and args.bce_weight > 0,
@@ -1117,7 +1122,9 @@ def main() -> None:
                         help="Number of batches each data loader worker keeps ready")
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--mse-weight", type=float, default=1.0,
-                        help="Coefficient of the random-timestep regression MSE")
+                        help="Coefficient of the denoiser regression MSE")
+    parser.add_argument("--forward-timestep", type=int,
+                        help="Use a fixed noise timestep for training and validation MSE (0–999)")
     parser.add_argument("--bce-weight", type=float, default=1.0)
     parser.add_argument("--point-offset-weight", type=float, default=0.0,
                         help="Fine-grid radar centroid Smooth L1 weight; zero disables the head")
@@ -1153,6 +1160,8 @@ def main() -> None:
     parser.add_argument("--val-limit", type=int)
     parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
+    if args.forward_timestep is not None and not 0 <= args.forward_timestep <= 999:
+        parser.error("--forward-timestep must be between 0 and 999")
     if args.init_weights is not None and args.phase != "train":
         parser.error("--init-weights requires training mode")
     if args.validation_threshold_sweep and args.phase != "evaluate":
@@ -1346,6 +1355,8 @@ def main() -> None:
         identity["training"]["lr_halving_patience"] = args.lr_halving_patience
     if args.mse_weight != 1.0:
         identity["training"]["mse_weight"] = args.mse_weight
+    if args.forward_timestep is not None:
+        identity["training"]["forward_timestep"] = args.forward_timestep
     if args.prediction_type != "epsilon":
         identity["training"]["prediction_type"] = args.prediction_type
     if args.x0_clip != 2.0:
@@ -1456,6 +1467,8 @@ def main() -> None:
         if ground_config:
             print(f"Radar ground removal={ground_config.remove_ground_from_target} | "
                   f"extra ground penalty weight={ground_weight:g}", flush=True)
+        if args.forward_timestep is not None:
+            print(f"Fixed forward-noising timestep t={args.forward_timestep} for train/validation MSE.", flush=True)
         for epoch in range(first, args.epochs + 1):
             if not args.metrics_only_validation and early_stop["stopped"]:
                 print(message(early_stop), flush=True)

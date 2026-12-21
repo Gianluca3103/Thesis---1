@@ -15,7 +15,7 @@ from models.radar_lidar_stage2.minkowski_completion import decode_codes, radar_p
 from models.radar_lidar_stage2.point_offsets import RadarPointOffsetHead, offset_point_xyz
 from models.radar_lidar_stage2.sparse_batch import voxelize_means_batched
 from models.radar_lidar_stage2.sparse_geometry import GRID, voxelize_means
-from scripts.train_stage2_minkowski_completion import _clean_centroid_offsets, _epoch, _evaluate
+from scripts.train_stage2_minkowski_completion import _clean_centroid_offsets, _epoch, _evaluate, _losses
 
 
 class FineGridTest(unittest.TestCase):
@@ -177,3 +177,27 @@ class FineGridTest(unittest.TestCase):
         self.assertGreater(report["validation_generated_bce"], 0)
         self.assertNotIn("full_scene", report)
         self.assertNotIn("radar_ground", report)
+
+    def test_fixed_forward_timestep_noises_all_frames_at_the_endpoint(self):
+        coords = torch.tensor([[0, 0, 0, 0], [1, 0, 0, 0]])
+        target = torch.tensor([[2.0], [4.0]])
+        present = torch.tensor([True, True])
+        prepared = (coords, coords, target, present, target, present, None, present, ~present)
+        epsilon = torch.tensor([[0.5], [-0.5]])
+        alphas = torch.linspace(0.999, 0.001, 1000)
+        rows = [{"frame_id": "00001"}, {"frame_id": "00002"}]
+
+        def denoiser(sites, noisy, faulty, radar, observed, time):
+            torch.testing.assert_close(time, torch.tensor([999, 999]))
+            expected = alphas[999].sqrt() * target + (1 - alphas[999]).sqrt() * epsilon
+            torch.testing.assert_close(noisy, expected)
+            return target
+
+        with (patch("scripts.train_stage2_minkowski_completion._prepare", return_value=prepared),
+              patch("scripts.train_stage2_minkowski_completion.torch.randn", return_value=epsilon)):
+            mse, _, details = _losses(rows, None, denoiser, alphas, "cpu", latent_scale=1,
+                                      rollout_steps=1, gradient_steps=1, seed=3103, generated_bce=False,
+                                      deterministic_noise=True, prediction_type="x0", diagnostics=True,
+                                      forward_timestep=999)
+        self.assertEqual(float(mse), 0.0)
+        self.assertEqual(details["timestep_sites"], [0, 0, 0, 0, 2])

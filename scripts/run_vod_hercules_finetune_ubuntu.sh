@@ -11,9 +11,23 @@ if [[ ! "$SOURCE_EPOCH" =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 MODEL=spconv_3level_mse0.5_bce1.5_lidar64_latent128_divisor1_no_offset_steps1_ground_B_fixed_iou0.5
-SOURCE_CHECKPOINT="${HERCULES_CHECKPOINT:-$SOURCE_WORK/models/$MODEL/best_in_gate_iou.ckpt}"
+REFERENCE_OUT="${VOD_FINETUNE_REFERENCE_OUT:-$HOME/stage2-vod-from-hercules40-epoch$SOURCE_EPOCH}"
+FORWARD_TIMESTEP="${VOD_FORWARD_TIMESTEP:-}"
+SUFFIX=
+if [[ -n "$FORWARD_TIMESTEP" ]]; then
+  if [[ ! "$FORWARD_TIMESTEP" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
+    printf 'VOD_FORWARD_TIMESTEP must be between 0 and 999\n' >&2
+    exit 2
+  fi
+  SUFFIX="-t$FORWARD_TIMESTEP"
+fi
+source_default="$SOURCE_WORK/models/$MODEL/best_in_gate_iou.ckpt"
+if [[ -s "$REFERENCE_OUT/hercules_epoch${SOURCE_EPOCH}.ckpt" ]]; then
+  source_default="$REFERENCE_OUT/hercules_epoch${SOURCE_EPOCH}.ckpt"
+fi
+SOURCE_CHECKPOINT="${HERCULES_CHECKPOINT:-$source_default}"
 SOURCE_ENCODERS="$(realpath -e -- "$SOURCE_WORK/models/autoencoders")"
-export OUT="${VOD_FINETUNE_OUT:-$HOME/stage2-vod-from-hercules40-epoch$SOURCE_EPOCH}"
+export OUT="${VOD_FINETUNE_OUT:-$REFERENCE_OUT$SUFFIX}"
 mkdir -p "$OUT"
 exec 9>"$OUT/run.lock"
 flock -n 9 || { printf 'A fine-tuning process already uses %s\n' "$OUT" >&2; exit 1; }
@@ -91,8 +105,13 @@ export SPCONV_LEVELS=3 SPCONV_WIDE=0 SPCONV_ONE_DOWNSAMPLE=0
 export LIDAR_FEATURE_ADAPTER=1 RADAR_ONLY_FEATURES=0 REUSE_PRETRAINED_LIDAR=1
 export DIFFUSION_CHANNELS=128 STEPS=1 GRADIENT_STEPS=1 POINT_OFFSETS=0
 export RADAR_ABLATION=B RADAR_FIXED_IN_GATE_THRESHOLD=0.5 RADAR_EXACT_IN_GATE_ONLY=1
-export RADAR_GROUND_CACHE="$OUT/ground_targets"
+target_default="$OUT/ground_targets"
+if [[ -n "$FORWARD_TIMESTEP" && -d "$REFERENCE_OUT/ground_targets" ]]; then
+  target_default="$REFERENCE_OUT/ground_targets"
+fi
+export RADAR_GROUND_CACHE="${VOD_FINETUNE_GROUND_CACHE:-$target_default}"
 export RADAR_INIT_WEIGHTS="$PINNED" RADAR_INIT_EPOCH="$SOURCE_EPOCH"
+export RADAR_FORWARD_TIMESTEP="$FORWARD_TIMESTEP"
 
 LAUNCH="$CODE/scripts/run_stage2_fine_grid_ubuntu.sh"
 if [[ ! -s "$OUT/$MODEL/last.ckpt" ]]; then

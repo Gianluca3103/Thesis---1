@@ -18,7 +18,7 @@ def test_fine_tuning_loads_weights_across_datasets_and_checks_frozen_encoders(tm
              "ground_target_manifests": {"train": "hercules_ground"},
              "training": {"batch_size": 4, "lr": 2e-4, "rollout_steps": 1}}
     current = {**prior, "manifests": {"train": "vod"}, "ground_target_manifests": {"train": "vod_ground"},
-               "training": {**prior["training"], "lr": 5e-5}}
+               "training": {**prior["training"], "lr": 5e-5, "forward_timestep": 999}}
     selection = {"objective": "in_gate", "epoch": 25, "threshold": 0.5, "iou": 0.2231}
     path = tmp_path / "best.ckpt"
     _atomic_save(path, {"identity": prior, "model": source.state_dict(), "optimizer": {"old": True},

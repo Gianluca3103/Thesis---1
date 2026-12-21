@@ -252,6 +252,9 @@ PY
   if [[ "${RADAR_EXACT_IN_GATE_ONLY:-0}" == 1 ]]; then
     selection+=(--exact-in-gate-only)
   fi
+  if [[ -n "${RADAR_FORWARD_TIMESTEP:-}" ]]; then
+    selection+=(--forward-timestep "$RADAR_FORWARD_TIMESTEP")
+  fi
   DENOISER="$OUT/$DENOISER_NAME"
   resume=()
   benchmark=()
