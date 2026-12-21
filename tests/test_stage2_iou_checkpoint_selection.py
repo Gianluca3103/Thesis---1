@@ -4,9 +4,39 @@ import torch
 from models.radar_lidar_stage2.clean_selected_metrics import voxel_centers
 from models.radar_lidar_stage2.validation_thresholds import TunedOccupancyValidation
 from scripts.train_stage2_minkowski_completion import (
-    TUNED_CHECKPOINTS, _atomic_save, _consider_tuned_checkpoints,
+    TUNED_CHECKPOINTS, _atomic_save, _consider_tuned_checkpoints, _initialize_weights,
     _restore_tuned_checkpoints, _seed_tuned_checkpoints,
 )
+
+
+def test_fine_tuning_loads_weights_across_datasets_and_checks_frozen_encoders(tmp_path):
+    source = torch.nn.Linear(2, 1)
+    target = torch.nn.Linear(2, 1)
+    optimizer = torch.optim.AdamW(target.parameters(), lr=5e-5)
+    prior = {"architecture": "spconv_unet_fine_grid", "radar_checkpoint_sha256": "radar",
+             "lidar_checkpoint_sha256": "lidar", "manifests": {"train": "hercules"},
+             "ground_target_manifests": {"train": "hercules_ground"},
+             "training": {"batch_size": 4, "lr": 2e-4, "rollout_steps": 1}}
+    current = {**prior, "manifests": {"train": "vod"}, "ground_target_manifests": {"train": "vod_ground"},
+               "training": {**prior["training"], "lr": 5e-5}}
+    selection = {"objective": "in_gate", "epoch": 25, "threshold": 0.5, "iou": 0.2231}
+    path = tmp_path / "best.ckpt"
+    _atomic_save(path, {"identity": prior, "model": source.state_dict(), "optimizer": {"old": True},
+                        "epoch": 25, "iou_selection": selection})
+
+    exported = _initialize_weights(path, target, current, expected_epoch=25)
+
+    assert exported["selection"] == selection
+    torch.testing.assert_close(target.weight, source.weight)
+    torch.testing.assert_close(target.bias, source.bias)
+    assert optimizer.state == {} and optimizer.param_groups[0]["lr"] == 5e-5
+    with pytest.raises(ValueError, match="found epoch 25"):
+        _initialize_weights(path, target, current, expected_epoch=24)
+    with pytest.raises(ValueError, match="radar_checkpoint_sha256"):
+        _initialize_weights(path, target, {**current, "radar_checkpoint_sha256": "vod-radar"}, expected_epoch=25)
+    with pytest.raises(ValueError, match="training"):
+        changed = {**current, "training": {**current["training"], "rollout_steps": 4}}
+        _initialize_weights(path, target, changed, expected_epoch=25)
 
 
 def test_one_prediction_set_selects_distinct_gate_and_scene_thresholds():

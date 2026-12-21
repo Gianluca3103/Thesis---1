@@ -93,6 +93,33 @@ TUNED_CHECKPOINTS = {
 }
 
 
+def _transfer_identity(identity: dict) -> dict:
+    model = {key: value for key, value in identity.items()
+             if key not in ("manifests", "ground_target_manifests", "pretrained_faulty_lidar", "training")}
+    model["training"] = {key: value for key, value in identity["training"].items()
+                         if key not in ("batch_size", "lr")}
+    return model
+
+
+def _initialize_weights(path: Path, model, identity: dict, expected_epoch: int | None) -> dict:
+    source = torch.load(path, map_location="cpu", weights_only=True)
+    epoch = int(source["epoch"])
+    if expected_epoch is not None and epoch != expected_epoch:
+        raise ValueError(f"Expected source epoch {expected_epoch}, found epoch {epoch} in {path}")
+    current = _transfer_identity(identity)
+    prior = _transfer_identity(source["identity"])
+    mismatches = sorted(key for key in current.keys() | prior.keys() if current.get(key) != prior.get(key))
+    if mismatches:
+        raise ValueError(f"Fine-tuning needs the same model, frozen encoders and diffusion settings: "
+                         f"{', '.join(mismatches)}")
+    model.load_state_dict(source["model"], strict=True)
+    initialization = {"checkpoint": str(path.resolve()), "sha256": sha256(path), "epoch": epoch}
+    if "iou_selection" in source:
+        initialization["selection"] = source["iou_selection"]
+    print(f"Initialized model weights from epoch {epoch} at {path} | new optimizer", flush=True)
+    return initialization
+
+
 def _restore_tuned_checkpoints(output: Path, identity: dict, objectives=TUNED_CHECKPOINTS) -> dict:
     best = {}
     for objective in objectives:
@@ -1070,7 +1097,10 @@ def main() -> None:
     parser.add_argument("--validation-threshold-sweep", action="store_true",
                         help="Evaluate exact IoUs at 1,001 thresholds in one validation pass")
     parser.add_argument("--expected-checkpoint-epoch", type=int)
-    parser.add_argument("--resume", type=Path)
+    starting_checkpoint = parser.add_mutually_exclusive_group()
+    starting_checkpoint.add_argument("--resume", type=Path)
+    starting_checkpoint.add_argument("--init-weights", type=Path,
+                                     help="Initialize only model weights for training on another dataset")
     parser.add_argument("--epochs", type=int, default=75)
     parser.add_argument("--early-stop-patience", type=int, default=0)
     parser.add_argument("--lr-halving-patience", type=int, default=0,
@@ -1123,6 +1153,8 @@ def main() -> None:
     parser.add_argument("--val-limit", type=int)
     parser.add_argument("--seed", type=int, default=3103)
     args = parser.parse_args()
+    if args.init_weights is not None and args.phase != "train":
+        parser.error("--init-weights requires training mode")
     if args.validation_threshold_sweep and args.phase != "evaluate":
         parser.error("--validation-threshold-sweep requires --phase evaluate")
     try:
@@ -1331,6 +1363,7 @@ def main() -> None:
     evaluation_selection = None
     checkpoint = args.checkpoint if args.phase == "evaluate" else args.resume
     saved = None
+    initialization = None
     if checkpoint is not None:
         saved = torch.load(checkpoint, map_location="cpu", weights_only=False)
         if args.expected_checkpoint_epoch is not None and saved["epoch"] != args.expected_checkpoint_epoch:
@@ -1343,6 +1376,7 @@ def main() -> None:
         if saved.get("identity") != expected:
             raise ValueError("Stage II checkpoint belongs to another experiment")
         model.load_state_dict(saved["model"])
+        initialization = saved.get("initialization")
         best = float(saved["best_val_iou"])
         if args.phase == "train":
             optimizer.load_state_dict(saved["optimizer"])
@@ -1353,6 +1387,9 @@ def main() -> None:
         parser.error("Evaluation requires --checkpoint")
     elif (args.output_root / "last.ckpt").exists():
         parser.error("Existing checkpoint needs --resume or a new output directory")
+    elif args.init_weights is not None:
+        initialization = _initialize_weights(args.init_weights, model, identity,
+                                             args.expected_checkpoint_epoch)
     if args.benchmark_frames:
         train_loader, _ = _build_loader(args, "train", limit=args.train_limit,
                                         batch_size=args.batch_size)
@@ -1487,6 +1524,8 @@ def main() -> None:
             payload = {"identity": identity, "epoch": epoch,
                        "model": model.state_dict(), "optimizer": optimizer.state_dict(),
                        "best_val_iou": best, "early_stop": early_stop}
+            if initialization is not None:
+                payload["initialization"] = initialization
             if select_tuned:
                 _consider_tuned_checkpoints(args.output_root, best_tuned, payload, full["tuned"])
                 record["best_tuned_iou"] = best_tuned
@@ -1635,6 +1674,8 @@ def main() -> None:
                "prediction_type": args.prediction_type,
                "primary_threshold": selected,
                "checkpoint_selection_metric": selection_metric}
+    if initialization is not None:
+        reports["initialization"] = initialization
     if fixed_in_gate:
         reports["threshold_policy"] = "fixed"
     else:

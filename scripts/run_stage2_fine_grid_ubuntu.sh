@@ -19,6 +19,7 @@
   GRADIENT_STEPS="${GRADIENT_STEPS:-$STEPS}"
   AE_EPOCHS="${AE_EPOCHS:-100}"
   STAGE2_EPOCHS="${STAGE2_EPOCHS:-100}"
+  STAGE2_LR="${STAGE2_LR:-2e-4}"
   SPCONV_LEVELS="${SPCONV_LEVELS:-4}"
   SPCONV_ONE_DOWNSAMPLE="${SPCONV_ONE_DOWNSAMPLE:-0}"
   case "$SPCONV_LEVELS" in
@@ -268,6 +269,11 @@ PY
     benchmark=(--benchmark-frames "${RADAR_BENCHMARK_FRAMES:-96}" --benchmark-timing)
   elif [[ -s "$DENOISER/last.ckpt" ]]; then
     resume=(--resume "$DENOISER/last.ckpt")
+  elif [[ -n "${RADAR_INIT_WEIGHTS:-}" ]]; then
+    resume=(--init-weights "$RADAR_INIT_WEIGHTS")
+    if [[ -n "${RADAR_INIT_EPOCH:-}" ]]; then
+      resume+=(--expected-checkpoint-epoch "$RADAR_INIT_EPOCH")
+    fi
   fi
   mkdir -p "$DENOISER"
 
@@ -284,7 +290,7 @@ PY
     --point-offset-weight "$OFFSET_WEIGHT" \
     --latent-scale "$LATENT_SCALE" --x0-clip "$X0_CLIP" \
     --rollout-steps "$STEPS" --gradient-steps "$GRADIENT_STEPS" --validation-steps "$STEPS" \
-    "${selection[@]}" --epochs "$STAGE2_EPOCHS" \
+    "${selection[@]}" --epochs "$STAGE2_EPOCHS" --lr "$STAGE2_LR" \
     --batch-size "$BATCH_SIZE" --train-microbatch-size "$MICROBATCH_SIZE" \
     --workers "$WORKERS" --output-root "$DENOISER" \
     "${activation[@]}" "${limits[@]}" "${resume[@]}" "${ground_options[@]}" "${benchmark[@]}" "${evaluation[@]}" \
