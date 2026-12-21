@@ -199,6 +199,9 @@
   fi
 
   source "$BASE/stage2-clean/env.sh"
+  if [[ -n "${STAGE2_TMP_ROOT:-}" ]]; then
+    export TMPDIR="$STAGE2_TMP_ROOT" TMP="$STAGE2_TMP_ROOT" TEMP="$STAGE2_TMP_ROOT"
+  fi
   cd "$CODE"
   export PYTHONPATH="$CODE${PYTHONPATH:+:$PYTHONPATH}"
   spconv_amp_warnings='ignore:`torch.cuda.amp.custom_fwd:FutureWarning:spconv.pytorch.functional,ignore:`torch.cuda.amp.custom_bwd:FutureWarning:spconv.pytorch.functional'
@@ -224,10 +227,10 @@
   fi
   if [[ "$WORKERS" != 0 ]]; then
     # Keep multiprocessing's Unix sockets on a short, local path.
-    WORKER_TMP="$(mktemp -d "${STAGE2_WORKER_TMP_ROOT:-/dev/shm}/stage2.${UID}.XXXXXXXX")"
+    WORKER_TMP="$(mktemp -d "${STAGE2_WORKER_TMP_ROOT:-${STAGE2_TMP_ROOT:-/dev/shm}}/stage2.${UID}.XXXXXXXX")"
     trap 'rmdir -- "$WORKER_TMP" 2>/dev/null || true' EXIT
     export TMPDIR="$WORKER_TMP" TMP="$WORKER_TMP" TEMP="$WORKER_TMP"
-    "$STAGE2_PY" - <<'PY'
+    "$STAGE2_PY" -c '
 from multiprocessing.connection import Listener
 import os
 from pathlib import Path
@@ -240,7 +243,7 @@ try:
             pass
 except OSError as error:
     raise SystemExit(f"Cannot create a Stage II worker socket under {root}: {error}")
-PY
+'
     printf 'Stage II worker sockets in %s\n' "$WORKER_TMP"
   fi
   RADAR="$CACHE/radar_filtered_cache6vox_1p6m"

@@ -4,6 +4,7 @@ set -euo pipefail
 CODE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 export BASE="${BASE:-/mnt/3D10B36523559581/Gianluca}"
 export CACHE="${VOD_CACHE:-$BASE/Cache}"
+export STAGE2_TMP_ROOT="${STAGE2_TMP_ROOT:-/dev/shm}"
 SOURCE_WORK="${HERCULES_WORK:-/media/arrubuntu20/SSD_2/HeRCULES_Stage2_40sweeps}"
 SOURCE_EPOCH="${HERCULES_SOURCE_EPOCH:-25}"
 if [[ ! "$SOURCE_EPOCH" =~ ^[1-9][0-9]*$ ]]; then
@@ -33,6 +34,12 @@ exec 9>"$OUT/run.lock"
 flock -n 9 || { printf 'A fine-tuning process already uses %s\n' "$OUT" >&2; exit 1; }
 
 source "$BASE/stage2-clean/env.sh"
+if [[ ! -d "$STAGE2_TMP_ROOT" || ! -w "$STAGE2_TMP_ROOT" ]]; then
+  printf 'Cannot write runtime temporary files in %s\n' "$STAGE2_TMP_ROOT" >&2
+  exit 1
+fi
+export TMPDIR="$STAGE2_TMP_ROOT" TMP="$STAGE2_TMP_ROOT" TEMP="$STAGE2_TMP_ROOT"
+printf 'Runtime temporary files: %s\n' "$TMPDIR"
 export STAGE2_CODE="$CODE"
 for split in train val test; do
   for directory in fixed_frames radar_support6vox_1p6m partial_loss_faults fault_regions radar_filtered_cache6vox_1p6m; do
@@ -58,7 +65,7 @@ if [[ ! -s "$PINNED" ]]; then
   trap 'rm -f -- "$CANDIDATE"' EXIT
   cp -- "$SOURCE_CHECKPOINT" "$CANDIDATE"
 fi
-"$STAGE2_PY" - "$CANDIDATE" "$SOURCE_EPOCH" "$SOURCE_ENCODERS" <<'PY'
+"$STAGE2_PY" -c '
 import hashlib
 from pathlib import Path
 import sys
@@ -84,7 +91,7 @@ for name, identity_key in (
     if source["identity"][identity_key] != digest:
         raise SystemExit(f"Frozen checkpoint differs from the original HeRCULES run: {frozen}")
 print("HeRCULES epoch {} | source exact in-gate IoU {:.2%} @ 0.5".format(expected, selection["iou"]))
-PY
+' "$CANDIDATE" "$SOURCE_EPOCH" "$SOURCE_ENCODERS"
 if [[ "$CANDIDATE" != "$PINNED" ]]; then
   mv -- "$CANDIDATE" "$PINNED"
   trap - EXIT
