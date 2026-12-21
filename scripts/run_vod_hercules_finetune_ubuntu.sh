@@ -14,7 +14,6 @@ fi
 MODEL=spconv_3level_mse0.5_bce1.5_lidar64_latent128_divisor1_no_offset_steps1_ground_B_fixed_iou0.5
 REFERENCE_OUT="${VOD_FINETUNE_REFERENCE_OUT:-$HOME/stage2-vod-from-hercules40-epoch$SOURCE_EPOCH}"
 FORWARD_TIMESTEP="${VOD_FORWARD_TIMESTEP:-}"
-BCE_DROPOUT="${VOD_BCE_DROPOUT:-0}"
 SUFFIX=
 if [[ -n "$FORWARD_TIMESTEP" ]]; then
   if [[ ! "$FORWARD_TIMESTEP" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then
@@ -22,13 +21,6 @@ if [[ -n "$FORWARD_TIMESTEP" ]]; then
     exit 2
   fi
   SUFFIX="-t$FORWARD_TIMESTEP"
-fi
-if [[ "$BCE_DROPOUT" != 0 ]]; then
-  if [[ ! "$BCE_DROPOUT" =~ ^0\.[0-9]+$ ]]; then
-    printf 'VOD_BCE_DROPOUT must be a probability in [0, 1)\n' >&2
-    exit 2
-  fi
-  SUFFIX="$SUFFIX-bcedrop$BCE_DROPOUT"
 fi
 source_default="$SOURCE_WORK/models/$MODEL/best_in_gate_iou.ckpt"
 if [[ -s "$REFERENCE_OUT/hercules_epoch${SOURCE_EPOCH}.ckpt" ]]; then
@@ -121,13 +113,12 @@ export LIDAR_FEATURE_ADAPTER=1 RADAR_ONLY_FEATURES=0 REUSE_PRETRAINED_LIDAR=1
 export DIFFUSION_CHANNELS=128 STEPS=1 GRADIENT_STEPS=1 POINT_OFFSETS=0
 export RADAR_ABLATION=B RADAR_FIXED_IN_GATE_THRESHOLD=0.5 RADAR_EXACT_IN_GATE_ONLY=1
 target_default="$OUT/ground_targets"
-if [[ -n "$SUFFIX" && -d "$REFERENCE_OUT/ground_targets" ]]; then
+if [[ -n "$FORWARD_TIMESTEP" && -d "$REFERENCE_OUT/ground_targets" ]]; then
   target_default="$REFERENCE_OUT/ground_targets"
 fi
 export RADAR_GROUND_CACHE="${VOD_FINETUNE_GROUND_CACHE:-$target_default}"
 export RADAR_INIT_WEIGHTS="$PINNED" RADAR_INIT_EPOCH="$SOURCE_EPOCH"
 export RADAR_FORWARD_TIMESTEP="$FORWARD_TIMESTEP"
-export RADAR_BCE_DROPOUT="$BCE_DROPOUT"
 
 LAUNCH="$CODE/scripts/run_stage2_fine_grid_ubuntu.sh"
 if [[ ! -s "$OUT/$MODEL/last.ckpt" ]]; then

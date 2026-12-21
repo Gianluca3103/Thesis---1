@@ -97,7 +97,7 @@ def _transfer_identity(identity: dict) -> dict:
     model = {key: value for key, value in identity.items()
              if key not in ("manifests", "ground_target_manifests", "pretrained_faulty_lidar", "training")}
     model["training"] = {key: value for key, value in identity["training"].items()
-                         if key not in ("batch_size", "lr", "forward_timestep", "bce_dropout")}
+                         if key not in ("batch_size", "lr", "forward_timestep")}
     return model
 
 
@@ -342,7 +342,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             forward_timestep: int | None = None,
             diagnostics: bool = False, activation_checkpoint: bool = False,
             batch_counts: tuple[int, int, int, int] | None = None, prediction_type: str = "epsilon",
-            x0_clip: float = 2.0, point_offset_weight: float = 0.0, bce_dropout: float = 0.0,
+            x0_clip: float = 2.0, point_offset_weight: float = 0.0,
             remove_ground: bool = False, ground_penalty_weight: float = 0.0):
     prepared = _prepare(rows, autoencoder, device, training_target=True,
                         conditioner=conditioner)
@@ -393,11 +393,8 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                      prediction_type=prediction_type, x0_clip=x0_clip)
     allowed = ~observed_at_gate
     logits_needed = generated_bce or ground_penalty_weight
-    dropout = bce_dropout if generated_bce and torch.is_grad_enabled() else 0.0
     if logits_needed:
-        decoder_input = diffusion_to_lidar(model, x0) * latent_scale
-        decode_options = {"occupancy_dropout": dropout} if dropout else {}
-        decoded = decode_codes(autoencoder, parents, decoder_input, **decode_options)
+        decoded = decode_codes(autoencoder, parents, diffusion_to_lidar(model, x0) * latent_scale)
         gate_logits = gather_logits(decoded.coordinates, decoded.logits, fine)
         if remove_ground:
             is_ground = ground_only(
@@ -412,12 +409,8 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                 bce = bce / max(batch_counts[1], 1)
     detail = {} if logits_needed and remove_ground else None
     if detail is not None:
-        ground_gate_logits = gate_logits
-        if ground_penalty_weight and dropout:
-            decoded = decode_codes(autoencoder, parents, decoder_input)
-            ground_gate_logits = gather_logits(decoded.coordinates, decoded.logits, fine)
         detail["ground_suppression_loss"] = ground_penalty(
-            ground_gate_logits, is_ground, count=batch_counts[3] if batch_counts is not None else None)
+            gate_logits, is_ground, count=batch_counts[3] if batch_counts is not None else None)
     if diagnostics:
         site_error = (predicted.detach() - expected).square().mean(1)
         site_time = batch_time[parents[:, 0].long()]
@@ -586,7 +579,6 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     loss_options = dict(
         latent_scale=args.latent_scale, rollout_steps=args.rollout_steps,
         forward_timestep=getattr(args, "forward_timestep", None),
-        bce_dropout=getattr(args, "bce_dropout", 0.0) if optimizer is not None else 0.0,
         gradient_steps=args.gradient_steps if optimizer is not None else 0,
         seed=args.seed + epoch if optimizer is not None else args.seed,
         generated_bce=optimizer is not None and args.bce_weight > 0,
@@ -1134,8 +1126,6 @@ def main() -> None:
     parser.add_argument("--forward-timestep", type=int,
                         help="Use a fixed noise timestep for training and validation MSE (0–999)")
     parser.add_argument("--bce-weight", type=float, default=1.0)
-    parser.add_argument("--bce-dropout", type=float, default=0.0,
-                        help="Training-only dropout just before the fine-grid occupancy classifier")
     parser.add_argument("--point-offset-weight", type=float, default=0.0,
                         help="Fine-grid radar centroid Smooth L1 weight; zero disables the head")
     ground_options = parser.add_mutually_exclusive_group()
@@ -1236,8 +1226,6 @@ def main() -> None:
             args.faulty_lidar_checkpoint is None):
         parser.error("Structural faulty-LiDAR conditioning requires its checkpoint")
     fine_grid = args.architecture == FINE_GRID_SPCONV
-    if not 0 <= args.bce_dropout < 1 or (args.bce_dropout and not fine_grid):
-        parser.error("--bce-dropout must be in [0, 1) and requires the fine-grid decoder when enabled")
     if args.reuse_pretrained_lidar and (not fine_grid or args.faulty_lidar_encoder != "voxel"):
         parser.error("--reuse-pretrained-lidar requires the fine-grid LiDAR VoxelNet pair")
     if args.diffusion_channels is not None and (not fine_grid or args.prediction_type != "x0"):
@@ -1369,8 +1357,6 @@ def main() -> None:
         identity["training"]["mse_weight"] = args.mse_weight
     if args.forward_timestep is not None:
         identity["training"]["forward_timestep"] = args.forward_timestep
-    if args.bce_dropout:
-        identity["training"]["bce_dropout"] = args.bce_dropout
     if args.prediction_type != "epsilon":
         identity["training"]["prediction_type"] = args.prediction_type
     if args.x0_clip != 2.0:
@@ -1483,8 +1469,6 @@ def main() -> None:
                   f"extra ground penalty weight={ground_weight:g}", flush=True)
         if args.forward_timestep is not None:
             print(f"Fixed forward-noising timestep t={args.forward_timestep} for train/validation MSE.", flush=True)
-        if args.bce_dropout:
-            print(f"BCE occupancy classifier dropout p={args.bce_dropout:g} during training.", flush=True)
         for epoch in range(first, args.epochs + 1):
             if not args.metrics_only_validation and early_stop["stopped"]:
                 print(message(early_stop), flush=True)
