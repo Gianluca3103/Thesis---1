@@ -43,7 +43,10 @@ if [[ "$MODE" == cache || "$MODE" == run ]]; then
     "$STAGE2_PY" -m pip install --no-deps --target "$WORK/python" 'fzi-aura==1.0.1'
     if ! "$STAGE2_PY" -c 'import fzi_aura, pandas, pyarrow, PIL' 2>/dev/null; then
       "$STAGE2_PY" -c 'import numpy; print("numpy==" + numpy.__version__)' > "$WORK/numpy-constraint.txt"
-      "$STAGE2_PY" -m pip install --target "$WORK/python-deps" --constraint "$WORK/numpy-constraint.txt" 'fzi-aura==1.0.1'
+      # The Stage II environment uses NumPy 1.26. PyArrow 27 requires NumPy 2.
+      "$STAGE2_PY" -m pip install --upgrade --target "$WORK/python-deps" \
+        --constraint "$WORK/numpy-constraint.txt" 'fzi-aura==1.0.1' 'pyarrow<27'
+      "$STAGE2_PY" -c 'import fzi_aura, pandas, pyarrow, PIL'
     fi
   fi
   cache_options=()

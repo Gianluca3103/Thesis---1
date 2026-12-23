@@ -1,0 +1,237 @@
+"""Train the existing 64/128/256 SpConv radar head from AURA shards."""
+
+import argparse
+import hashlib
+import json
+import os
+import time
+from dataclasses import asdict
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+
+from .shards import make_loader, write_json
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def atomic_checkpoint(path, payload):
+    temporary = path.with_suffix(".part")
+    try:
+        torch.save(payload, temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_history(folder, record):
+    with (folder / "history.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record) + "\n")
+
+
+def train_spconv(args, device):
+    from models.lidar_minkowski_ae import build_lidar_autoencoder
+    from models.radar_lidar_stage2.benchmark_backbones import FINE_GRID_SPCONV, build_backbone
+    from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
+    from models.radar_lidar_stage2.radar_ground_targets import RadarReconstruction
+    from models.radar_lidar_stage2.sparse_geometry import GRID
+    from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
+    from scripts.train_stage2_minkowski_completion import _benchmark_training, _epoch, _evaluate
+
+    encoder_root = args.encoders or args.output / "autoencoders"
+    clean = encoder_root / "clean_lidar/best.ckpt"
+    faulty = encoder_root / "faulty_lidar_voxel/best.ckpt"
+    radar = encoder_root / "radar_voxel/best.ckpt"
+    manifest_hash = sha256(args.cache / "manifest.json")
+    for path in (clean, faulty, radar):
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing {path}. Run the encoders phase or supply --encoders.")
+        if args.ssd_index:
+            checkpoint = torch.load(path, map_location="meta", weights_only=False)
+            if checkpoint["identity"]["manifest_sha256"] != manifest_hash:
+                raise ValueError(f"Encoder trained with a different AURA cache: {path}")
+    clean_hash = sha256(clean)
+    saved_clean = torch.load(clean, map_location="cpu", weights_only=False)
+    ae_config = {"width": 64, "levels": 0}
+    if saved_clean.get("grid") != asdict(GRID) or saved_clean.get("model") != ae_config:
+        raise ValueError(f"Expected a native-grid 64/128/256 LiDAR autoencoder in {clean}")
+    decoder = build_lidar_autoencoder(**ae_config).to(device)
+    decoder.load_state_dict(saved_clean["model_state"])
+    decoder.eval().requires_grad_(False)
+    conditioner = FrozenConditioning(
+        radar_variant="voxel", lidar_variant="voxel", radar_checkpoint=radar,
+        lidar_checkpoint=faulty, device=device, shared_grid=True, fine_grid=True,
+        expected_decoder_sha256=clean_hash,
+    )
+    model = build_backbone(FINE_GRID_SPCONV, spconv_levels=3, lidar_adapter=True,
+                           diffusion_channels=128, point_offsets=False).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
+    options = SimpleNamespace(
+        architecture=FINE_GRID_SPCONV, latent_scale=1., x0_clip=8., prediction_type="x0",
+        rollout_steps=1, gradient_steps=1, validation_steps=1, forward_timestep=args.forward_timestep,
+        point_offset_weight=0., mse_weight=.5, bce_weight=1.5, activation_checkpoint=args.activation_checkpoint,
+        ground_reconstruction=RadarReconstruction.ablation("B"), exact_in_gate_only=True,
+        configuration_id=None, seed=args.seed, batch_size=args.batch_size,
+        train_microbatch_size=None if args.benchmark_frames else args.batch_size,
+        benchmark_frames=args.benchmark_frames,
+        benchmark_timing=True, mirror_yaw_augmentation=False,
+    )
+    alpha = cosine_alpha_bars(device=device)
+    identity = {"dataset": manifest_hash, "grid": asdict(GRID),
+                "architecture": FINE_GRID_SPCONV, "widths": [64, 128, 256],
+                "lidar_checkpoint_sha256": clean_hash, "faulty_lidar_checkpoint_sha256": sha256(faulty),
+                "radar_checkpoint_sha256": sha256(radar), "diffusion_channels": 128,
+                "lr": args.lr, "buffer_mib": args.buffer_mib,
+                "training": {"seed": args.seed, "batch_size": args.batch_size, "threshold": .5,
+                             "rollout_steps": 1, "prediction_type": "x0", "mse_weight": .5,
+                             "bce_weight": 1.5, "latent_scale": 1., "x0_clip": 8.,
+                             "ground_ablation": "B", "forward_timestep": args.forward_timestep}}
+    if args.ssd_index:
+        identity["storage"] = "aura_ssd_index_v1"
+        identity["training"]["activation_checkpoint"] = args.activation_checkpoint
+    folder = args.output / "spconv"
+    start, best, best_epoch = 1, -1., 0
+    if not args.benchmark_frames:
+        folder.mkdir(parents=True, exist_ok=True)
+    latest = folder / "last.ckpt"
+    if latest.is_file() and not args.benchmark_frames:
+        saved = torch.load(latest, map_location="cpu", weights_only=False)
+        if saved["identity"] != identity:
+            raise ValueError(f"Saved training settings or cache differ at {latest}")
+        model.load_state_dict(saved["model"])
+        optimizer.load_state_dict(saved["optimizer"])
+        start, best = saved["epoch"] + 1, saved["best_val_iou"]
+        best_epoch = saved["iou_selection"]["epoch"]
+        best_path = folder / "best_in_gate_iou.ckpt"
+        if saved["epoch"] == saved["iou_selection"]["epoch"]:
+            present = torch.load(best_path, map_location="meta", weights_only=False) if best_path.is_file() else {}
+            if present.get("epoch") != saved["epoch"] or present.get("identity") != identity:
+                atomic_checkpoint(best_path, saved)
+
+    def loader(split):
+        return make_loader(args.cache, split, args.batch_size, buffer_mib=args.buffer_mib,
+                           workers=args.workers, seed=args.seed, index=args.ssd_index)
+
+    train = loader("train")
+    if args.benchmark_frames and args.ssd_index:
+        from .benchmark import measure
+
+        def run(batches, opt, label):
+            return _epoch(batches, decoder, model, opt, alpha, device, options, 1, label=label,
+                          conditioner=conditioner, batch_total=None, timing_limit=0)
+
+        measure(args, train, model, optimizer, run)
+        return
+    if args.benchmark_frames:
+        train.dataset.set_epoch(1)
+        report = _benchmark_training(train, decoder, model, optimizer, alpha, device, options, 1, conditioner)
+        args.output.mkdir(parents=True, exist_ok=True)
+        report["cache_manifest"] = str(args.cache / "manifest.json")
+        report["workers"] = args.workers
+        write_json(args.output / f"benchmark-batch{args.batch_size}.json", report)
+        print(json.dumps(report, indent=2))
+        return
+
+    val = loader("val")
+    print(f"Stage II {FINE_GRID_SPCONV}, 64/128/256 widths, one reverse step, 128-channel x0, "
+          f"0.5 MSE + 1.5 BCE · {len(train.dataset):,} train / {len(val.dataset):,} val examples · "
+          f"forward t={args.forward_timestep if args.forward_timestep is not None else 'random'} · "
+          f"completed {start - 1}/{args.epochs} epochs")
+    for epoch in range(start, args.epochs + 1):
+        train.dataset.set_epoch(epoch)
+        torch.manual_seed(args.seed + epoch)
+        begin = time.perf_counter()
+        training = _epoch(train, decoder, model, optimizer, alpha, device, options, epoch,
+                          label=f"train {epoch:03d}", conditioner=conditioner, batch_total=len(train),
+                          timing_limit=24 if epoch == start else 0)
+        validation = _evaluate(val, decoder, model, alpha, device, options, threshold=.5,
+                               split="val", conditioner=conditioner, include_bce=False)
+        score = validation["missing_cell_additions"]["iou"]
+        if training["frames"] != len(train.dataset) or validation["missing_cell_additions"]["frames"] != len(val.dataset):
+            raise RuntimeError("Incomplete SpConv epoch")
+        if score > best:
+            best_epoch = epoch
+        best = max(best, score)
+        selection = {"objective": "in_gate", "epoch": best_epoch, "threshold": .5, "iou": best}
+        payload = {"identity": identity, "epoch": epoch, "model": model.state_dict(),
+                   "optimizer": optimizer.state_dict(), "best_val_iou": best, "iou_selection": selection}
+        atomic_checkpoint(latest, payload)
+        if epoch == best_epoch:
+            atomic_checkpoint(folder / "best_in_gate_iou.ckpt", payload)
+        elapsed = time.perf_counter() - begin
+        write_history(folder, {"epoch": epoch, "train": training, "validation": validation,
+                               "seconds": elapsed, "best": selection})
+        print(f"Epoch {epoch:03d} | train loss={training['total_loss']:.5f} "
+              f"x0_mse={training['x0_mse']:.5f} bce={training['generated_bce']:.5f} "
+              f"| val exact in-gate @0.5={score:.2%} | best={best:.2%} (epoch {best_epoch}) | {elapsed:.1f}s")
+
+    best_path = folder / "best_in_gate_iou.ckpt"
+    manifest = json.loads((args.cache / "manifest.json").read_text(encoding="utf-8"))
+    if best_path.is_file() and manifest["splits"].get("test"):
+        selected = torch.load(best_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(selected["model"])
+        result = _evaluate(loader("test"), decoder, model, alpha, device, options, threshold=.5,
+                           split="test", conditioner=conditioner, include_bce=False)
+        if result["missing_cell_additions"]["frames"] != sum(s["count"] for s in manifest["splits"]["test"]):
+            raise RuntimeError("Incomplete test evaluation")
+        write_json(folder / "test.json", {"checkpoint_epoch": selected["epoch"], **result})
+        print(f"Test exact in-gate @0.5={result['missing_cell_additions']['iou']:.2%}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("clean", "faulty", "radar", "encoders", "spconv", "all"))
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--encoders", type=Path, help="Use an existing compatible encoder trio for spconv")
+    parser.add_argument("--epochs", type=int, default=100)
+    parser.add_argument("--encoder-epochs", type=int, default=100)
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--ssd-index", type=Path)
+    parser.add_argument("--activation-checkpoint", action="store_true")
+    parser.add_argument("--benchmark-report", type=Path)
+    parser.add_argument("--buffer-mib", type=int, default=256)
+    parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--seed", type=int, default=3103)
+    parser.add_argument("--forward-timestep", type=int, choices=range(1000), metavar="0–999")
+    parser.add_argument("--benchmark-frames", type=int, default=0)
+    args = parser.parse_args()
+    if min(args.epochs, args.encoder_epochs, args.batch_size, args.buffer_mib) < 1 or args.lr <= 0:
+        parser.error("Epochs, batch size, buffer size, and learning rate must be positive")
+    if args.workers < 0 or (args.ssd_index is None and args.workers > 1):
+        parser.error("Multiple data workers require --ssd-index")
+    if args.benchmark_frames < 0 or args.benchmark_frames % args.batch_size:
+        parser.error("Benchmarking requires a whole number of batches")
+    if args.benchmark_frames:
+        if args.phase in ("all", "encoders") or (args.phase != "spconv" and not args.ssd_index):
+            parser.error("Benchmark one stage at a time with the SSD index")
+        if args.ssd_index and not args.benchmark_report:
+            parser.error("Supply --benchmark-report for SSD trials")
+    if args.encoders and args.phase != "spconv":
+        parser.error("--encoders is for the spconv phase")
+    if not (args.cache / "manifest.json").is_file():
+        parser.error("Build the HDD cache before training")
+    if args.ssd_index and args.ssd_index.name != sha256(args.cache / "manifest.json"):
+        parser.error("SSD index belongs to a different cache")
+    manifest = json.loads((args.cache / "manifest.json").read_text(encoding="utf-8"))
+    required = ("train",) if args.benchmark_frames else ("train", "val")
+    if any(not manifest["splits"].get(split) for split in required):
+        parser.error("The cache has no usable examples in a required split")
+    if not torch.cuda.is_available():
+        parser.error("Training requires the Ubuntu CUDA/MinkowskiEngine/spconv environment")
+    torch.manual_seed(args.seed)
+    device = torch.device("cuda")
+    if args.phase != "spconv":
+        from .encoders import train_encoders
+        train_encoders(args, device)
+    if args.phase in ("all", "spconv"):
+        train_spconv(args, device)
+
+
+if __name__ == "__main__":
+    main()

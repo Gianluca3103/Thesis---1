@@ -5,11 +5,12 @@ import json
 import os
 import random
 import tarfile
+import tempfile
 from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, IterableDataset
+from torch.utils.data import DataLoader, IterableDataset, RandomSampler
 
 
 def write_json(path, value):
@@ -161,10 +162,27 @@ def as_rows(rows):
     return rows
 
 
+def worker_sockets(_):
+    # NTFS on SSD2 cannot host the Unix sockets used by PyTorch workers.
+    if Path("/dev/shm").is_dir():
+        tempfile.tempdir = "/dev/shm"
+
+
 def make_loader(root, split, batch_size, *, buffer_mib=256, workers=1, seed=3103,
-                view="stage2", collate=as_rows):
-    dataset = ShardRows(root, split, buffer_bytes=buffer_mib * 2**20 if split == "train" else 0,
-                        seed=seed, view=view)
+                view="stage2", collate=as_rows, index=None):
+    sampler = None
+    if index is None:
+        dataset = ShardRows(root, split, buffer_bytes=buffer_mib * 2**20 if split == "train" else 0,
+                            seed=seed, view=view)
+    else:
+        from .ssd_cache import IndexedRows
+        dataset = IndexedRows(root, index, split, view, seed)
+        if split == "train":
+            sampler = RandomSampler(dataset, generator=dataset.generator)
+        else:
+            # Training workers stay alive while validation runs.
+            workers = min(workers, 4)
     return DataLoader(dataset, batch_size=batch_size, num_workers=workers, collate_fn=collate,
+                      sampler=sampler, worker_init_fn=worker_sockets,
                       pin_memory=torch.cuda.is_available(), persistent_workers=workers > 0,
-                      prefetch_factor=2 if workers else None)
+                      prefetch_factor=(1 if index is not None else 2) if workers else None)
