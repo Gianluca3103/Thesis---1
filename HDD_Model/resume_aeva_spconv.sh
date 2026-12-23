@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SSD2=/media/arrubuntu20/SSD_2
+mountpoint -q "$SSD2" || exit 1
+WORK="$SSD2/FZI_AURA_AEVA_Stage2"
+OLD="$WORK/aeva20_5_5_100_x0_t999"
+CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+exec 9>"$WORK/.pipeline.lock"
+flock -n 9 || { echo "An AURA job is running"; exit 1; }
+if pgrep -u "$USER" -f '[H]DD_Model.train spconv' >/dev/null; then
+  echo "Stop the current SpConv training process before resuming"
+  exit 1
+fi
+export BASE=/mnt/3D10B36523559581/Gianluca
+if [[ -r "$SSD2/stage2-clean/env.sh" ]]; then export BASE="$SSD2"; fi
+source "$BASE/stage2-clean/env.sh"
+cd "$CODE"
+export PYTHONPATH="$CODE${PYTHONPATH:+:$PYTHONPATH}" PYTHONDONTWRITEBYTECODE=1
+export TMPDIR="$WORK/tmp" TMP="$WORK/tmp" TEMP="$WORK/tmp"
+export XDG_CACHE_HOME="$WORK/runtime" CUDA_CACHE_PATH="$WORK/runtime/cuda"
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=0
+ulimit -Sn 8192 2>/dev/null || true
+RUN="$WORK/aeva20_5_5_100_x0_cosine"
+if [[ "$OLD/models/spconv/last.ckpt" -nt "$RUN/models/spconv/last.ckpt" ]]; then RUN="$OLD"; fi
+LAST="$RUN/models/spconv/last.ckpt"
+test -s "$LAST" || { echo "No AURA checkpoint found"; exit 1; }
+echo "Reading $LAST"
+SETTINGS=$("$STAGE2_PY" -c '
+import json,sys,torch
+c=torch.load(sys.argv[1],map_location="meta",weights_only=False)
+t=c["identity"]["training"]
+w=json.load(open(sys.argv[2]))["selected"]["workers"]
+print(c["epoch"],t["batch_size"],w,int(t["activation_checkpoint"]),t["forward_timestep"],c["identity"]["dataset"])
+' "$LAST" "$OLD/benchmarks/spconv/results.json")
+read -r EPOCH BATCH WORKERS CHECKPOINT STEP HASH <<< "$SETTINGS"
+EXTRA=()
+if [[ "$STEP" != None ]]; then EXTRA+=(--forward-timestep "$STEP"); fi
+if [[ "$CHECKPOINT" == 1 ]]; then EXTRA+=(--activation-checkpoint); fi
+echo "Completed epoch $EPOCH | batch $BATCH | workers $WORKERS | fixed timestep $STEP"
+"$STAGE2_PY" -u -m HDD_Model.train spconv --cache "$WORK/cache" \
+  --ssd-index "$WORK/ssd_index/$HASH" --encoders "$OLD/models/autoencoders" \
+  --output "$RUN/models" --batch-size "$BATCH" --workers "$WORKERS" \
+  --epochs 100 --lr 0.0002 "${EXTRA[@]}" 2>&1 | tee -a "$RUN/training.log"

@@ -148,8 +148,18 @@ def train_spconv(args, device):
         training = _epoch(train, decoder, model, optimizer, alpha, device, options, epoch,
                           label=f"train {epoch:03d}", conditioner=conditioner, batch_total=len(train),
                           timing_limit=24 if epoch == start else 0)
+        # Forward-noised clean latents measure x0 error. Generated occupancy
+        # uses pure noise, so its BCE belongs to the IoU pass.
+        forward = _epoch(val, decoder, model, None, alpha, device, options, epoch,
+                         label=f"val x0 MSE {epoch:03d}", conditioner=conditioner, batch_total=len(val))
         validation = _evaluate(val, decoder, model, alpha, device, options, threshold=.5,
-                               split="val", conditioner=conditioner, include_bce=False)
+                               split="val", conditioner=conditioner, include_bce=True)
+        if forward["frames"] != len(val.dataset) or validation["validation_frames"] != len(val.dataset):
+            raise RuntimeError("Incomplete validation losses")
+        val_mse = forward["x0_mse"]
+        val_bce = validation["validation_generated_bce"]
+        val_loss = options.mse_weight * val_mse + options.bce_weight * val_bce
+        validation.update(x0_mse=val_mse, generated_bce=val_bce, total_loss=val_loss)
         score = validation["missing_cell_additions"]["iou"]
         if training["frames"] != len(train.dataset) or validation["missing_cell_additions"]["frames"] != len(val.dataset):
             raise RuntimeError("Incomplete SpConv epoch")
@@ -167,6 +177,7 @@ def train_spconv(args, device):
                                "seconds": elapsed, "best": selection})
         print(f"Epoch {epoch:03d} | train loss={training['total_loss']:.5f} "
               f"x0_mse={training['x0_mse']:.5f} bce={training['generated_bce']:.5f} "
+              f"| val loss={val_loss:.5f} x0_mse={val_mse:.5f} bce={val_bce:.5f} "
               f"| val exact in-gate @0.5={score:.2%} | best={best:.2%} (epoch {best_epoch}) | {elapsed:.1f}s")
 
     best_path = folder / "best_in_gate_iou.ckpt"
