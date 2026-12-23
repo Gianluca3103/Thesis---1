@@ -169,6 +169,37 @@ class MinkowskiCompletionSitesTest(unittest.TestCase):
         self.assertEqual(float(x0_mse), 0.0)
         self.assertGreater(float(epsilon_mse), 0.0)
 
+    def test_high_noise_forward_timesteps(self):
+        rows = [{"frame_id": str(i)} for i in range(32)]
+        sites = torch.zeros((len(rows), 4), dtype=torch.long)
+        sites[:, 0] = torch.arange(len(rows))
+        target = torch.ones(len(rows), 2)
+        present = torch.ones(len(rows), dtype=torch.bool)
+        prepared = (sites, sites, target, present, target, present, target, present, ~present)
+        draws = []
+
+        def model(*inputs):
+            draws.append(inputs[-1])
+            return target
+
+        def forward(**options):
+            _losses(rows, None, model, torch.linspace(.999, .001, 1000), torch.device("cpu"),
+                    latent_scale=1., rollout_steps=1, gradient_steps=0, seed=3103,
+                    generated_bce=False, deterministic_noise=True, prediction_type="x0",
+                    prepared=prepared, **options)
+
+        with patch("torch.randint", wraps=torch.randint) as sample:
+            forward(forward_min_timestep=700)
+            self.assertEqual(sample.call_args.args, (700, 1000, (len(rows),)))
+            forward(forward_min_timestep=700)
+            self.assertTrue(torch.equal(draws[0], draws[1]))
+            forward()
+            self.assertEqual(sample.call_args.args[:2], (0, 1000))
+            forward(forward_timestep=999)
+            self.assertTrue(torch.all(draws[-1] == 999))
+        with self.assertRaises(ValueError):
+            forward(forward_min_timestep=700, forward_timestep=999)
+
     def test_divisor_one_preserves_decoder_range_during_rollout(self):
         parents = torch.zeros((1, 4), dtype=torch.long)
         faulty = torch.zeros((1, 3))

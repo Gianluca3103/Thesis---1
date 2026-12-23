@@ -355,7 +355,7 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
 def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             rollout_steps, gradient_steps, seed, generated_bce,
             deterministic_noise: bool, conditioner=None,
-            forward_timestep: int | None = None,
+            forward_timestep: int | None = None, forward_min_timestep: int = 0,
             diagnostics: bool = False, activation_checkpoint: bool = False,
             batch_counts: tuple[int, int, int, int] | None = None, prediction_type: str = "epsilon",
             x0_clip: float = 2.0, point_offset_weight: float = 0.0,
@@ -376,8 +376,10 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             digest_size=8).digest()
         generator = torch.Generator(device=device).manual_seed(
             int.from_bytes(digest, "little") % 2**63)
+    if not 0 <= forward_min_timestep < 1000 or (forward_min_timestep and forward_timestep is not None):
+        raise ValueError("Choose a fixed forward timestep or a random lower bound in [0, 999]")
     if forward_timestep is None:
-        batch_time = torch.randint(0, 1000, (len(rows),), device=device,
+        batch_time = torch.randint(forward_min_timestep, 1000, (len(rows),), device=device,
                                    generator=generator)
     else:
         batch_time = torch.full((len(rows),), forward_timestep, dtype=torch.long, device=device)
@@ -599,6 +601,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     loss_options = dict(
         latent_scale=args.latent_scale, rollout_steps=args.rollout_steps,
         forward_timestep=getattr(args, "forward_timestep", None),
+        forward_min_timestep=getattr(args, "forward_min_timestep", 0),
         gradient_steps=args.gradient_steps if optimizer is not None else 0,
         seed=args.seed + epoch if optimizer is not None else args.seed,
         generated_bce=optimizer is not None and args.bce_weight > 0,
@@ -815,6 +818,7 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                         rollout_steps=args.rollout_steps, gradient_steps=0, seed=args.seed,
                         deterministic_noise=True, generated_bce=False, conditioner=conditioner,
                         forward_timestep=args.forward_timestep, prediction_type=args.prediction_type,
+                        forward_min_timestep=getattr(args, "forward_min_timestep", 0),
                         prepared=(fine, parents, target, clean_at_gate, faulty, present, radar,
                                   clean_at_gate, observed_at_gate))
                     value = float(mse)

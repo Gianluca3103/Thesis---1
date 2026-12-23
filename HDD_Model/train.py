@@ -83,10 +83,13 @@ def train_spconv(args, device):
     model = build_backbone(FINE_GRID_SPCONV, spconv_levels=3, lidar_adapter=True,
                            diffusion_channels=128, point_offsets=False).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
+    t_min = getattr(args, "forward_min_timestep", 0)
+    mse_weight, bce_weight = (1., 1.) if getattr(args, "equal_loss_weights", False) else (.5, 1.5)
     options = SimpleNamespace(
         architecture=FINE_GRID_SPCONV, latent_scale=1., x0_clip=8., prediction_type="x0",
         rollout_steps=1, gradient_steps=1, validation_steps=1, forward_timestep=args.forward_timestep,
-        point_offset_weight=0., mse_weight=.5, bce_weight=1.5, activation_checkpoint=args.activation_checkpoint,
+        forward_min_timestep=t_min, point_offset_weight=0., mse_weight=mse_weight, bce_weight=bce_weight,
+        activation_checkpoint=args.activation_checkpoint,
         ground_reconstruction=RadarReconstruction.ablation("B"), exact_in_gate_only=True,
         configuration_id=None, seed=args.seed, batch_size=args.batch_size,
         train_microbatch_size=None if args.benchmark_frames else args.batch_size,
@@ -100,9 +103,11 @@ def train_spconv(args, device):
                 "radar_checkpoint_sha256": sha256(radar), "diffusion_channels": 128,
                 "lr": args.lr, "buffer_mib": args.buffer_mib,
                 "training": {"seed": args.seed, "batch_size": args.batch_size, "threshold": .5,
-                             "rollout_steps": 1, "prediction_type": "x0", "mse_weight": .5,
-                             "bce_weight": 1.5, "latent_scale": 1., "x0_clip": 8.,
+                             "rollout_steps": 1, "prediction_type": "x0", "mse_weight": mse_weight,
+                             "bce_weight": bce_weight, "latent_scale": 1., "x0_clip": 8.,
                              "ground_ablation": "B", "forward_timestep": args.forward_timestep}}
+    if t_min:
+        identity["training"]["forward_min_timestep"] = t_min
     if args.ssd_index:
         identity["storage"] = "aura_ssd_index_v1"
         identity["training"]["activation_checkpoint"] = args.activation_checkpoint
@@ -175,9 +180,10 @@ def train_spconv(args, device):
         return
 
     val = loader("val")
+    timestep = args.forward_timestep if args.forward_timestep is not None else f"uniform [{t_min},999]"
     print(f"Stage II {FINE_GRID_SPCONV}, 64/128/256 widths, one reverse step, 128-channel x0, "
-          f"0.5 MSE + 1.5 BCE · {len(train.dataset):,} train / {len(val.dataset):,} val examples · "
-          f"forward t={args.forward_timestep if args.forward_timestep is not None else 'random'} · "
+          f"{mse_weight:g} MSE + {bce_weight:g} BCE · {len(train.dataset):,} train / {len(val.dataset):,} val examples · "
+          f"forward t={timestep} · "
           f"completed {start - 1}/{args.epochs} epochs")
     for epoch in range(start, args.epochs + 1):
         train.dataset.set_epoch(epoch)
@@ -252,7 +258,11 @@ def main():
     parser.add_argument("--buffer-mib", type=int, default=256)
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--seed", type=int, default=3103)
-    parser.add_argument("--forward-timestep", type=int, choices=range(1000), metavar="0–999")
+    forward = parser.add_mutually_exclusive_group()
+    forward.add_argument("--forward-timestep", type=int, choices=range(1000), metavar="0–999")
+    forward.add_argument("--forward-min-timestep", type=int, choices=range(1000), default=0, metavar="0–999",
+                         help="Sample cosine forward timesteps uniformly from this value through 999")
+    parser.add_argument("--equal-loss-weights", action="store_true", help="Use 1 MSE + 1 BCE for SpConv")
     parser.add_argument("--benchmark-frames", type=int, default=0)
     parser.add_argument("--spconv-speed", choices=("original", "serial", "batched"), default="original")
     parser.add_argument("--benchmark-resume", action="store_true")

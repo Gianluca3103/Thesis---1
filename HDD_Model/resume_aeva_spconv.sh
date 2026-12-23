@@ -20,6 +20,40 @@ export TMPDIR="$WORK/tmp" TMP="$WORK/tmp" TEMP="$WORK/tmp"
 export XDG_CACHE_HOME="$WORK/runtime" CUDA_CACHE_PATH="$WORK/runtime/cuda"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=0
 ulimit -Sn 8192 2>/dev/null || true
+if [[ "${1:-}" == "--high-noise" ]]; then
+  shift
+  TAG=cosine_t700_999
+  if [[ $# == 1 && "$1" == "--equal-loss-weights" ]]; then
+    TAG=${TAG}_equal
+  elif [[ $# != 0 ]]; then
+    echo "Usage: --high-noise [--equal-loss-weights]" >&2
+    exit 2
+  fi
+  RUN="$WORK/aeva20_5_5_100_x0_$TAG"
+  BEST="$SSD2/Gianluca/$TAG.ckpt"
+  mkdir -p "$RUN" "$TMPDIR" "$SSD2/Gianluca"
+  HASH=$(sha256sum "$WORK/cache/manifest.json" | cut -d' ' -f1)
+  MODE=$("$STAGE2_PY" -c '
+import json, sys
+from pathlib import Path
+reports = Path(sys.argv[1]).glob("speed-*/hardware.json")
+for path in sorted(reports, key=lambda p: p.stat().st_mtime, reverse=True):
+    report = json.loads(path.read_text())
+    if report.get("fastest_tested"):
+        print(report["implementation"])
+        break
+else:
+    print("original")
+' "$WORK/aeva20_5_5_100_x0_cosine/benchmarks")
+  echo "Batch 4 | workers 2 | activation checkpointing off | inputs $MODE"
+  echo "Best exact in-gate IoU checkpoint at threshold 0.5 -> $BEST"
+  "$STAGE2_PY" -u -m HDD_Model.train spconv --cache "$WORK/cache" \
+    --ssd-index "$WORK/ssd_index/$HASH" --encoders "$OLD/models/autoencoders" \
+    --output "$RUN/models" --batch-size 4 --workers 2 --spconv-speed "$MODE" \
+    --epochs 100 --lr 0.0002 --forward-min-timestep 700 --best-copy "$BEST" "$@" \
+    2>&1 | tee -a "$RUN/training.log"
+  exit 0
+fi
 if [[ "${1:-}" == "--speed-cosine" ]]; then
   shift
   RUN="$WORK/aeva20_5_5_100_x0_cosine"
