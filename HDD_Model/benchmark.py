@@ -11,7 +11,8 @@ from .shards import write_json
 
 def measure(args, loader, model, optimizer, run):
     batch = args.batch_size
-    warmup = math.ceil(64 / batch)
+    # 96 is divisible by every batch size in the cosine hardware sweep.
+    warmup = math.ceil((96 if getattr(args, "benchmark_resume", False) else 64) / batch)
     timed = args.benchmark_frames // batch
     if len(loader.dataset) < (warmup + timed) * batch:
         raise ValueError("Too few training examples for the benchmark")

@@ -115,7 +115,12 @@ def train_spconv(args, device):
     copy_to = getattr(args, "best_copy", None)
     if getattr(args, "benchmark_resume", False):
         trial = torch.load(latest, map_location="cpu", weights_only=False)
-        if trial["identity"] != identity:
+        # Only disposable benchmarking processes may vary these two settings.
+        original = trial["identity"]["training"]
+        expected = {**identity, "training": {**identity["training"],
+                    "batch_size": original["batch_size"],
+                    "activation_checkpoint": original["activation_checkpoint"]}}
+        if trial["identity"] != expected:
             raise ValueError(f"Different training settings at {latest}")
         model.load_state_dict(trial["model"])
         optimizer.load_state_dict(trial["optimizer"])

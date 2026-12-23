@@ -12,10 +12,79 @@ import torch
 from .shards import write_json
 
 
+def hardware_sweep(command, mode, folder, batch, workers, checkpoint, train_size):
+    """Use one implementation and checkpoint throughout. Never launch training."""
+    trials = []
+    def measure(b, w, ck):
+        name = f"batch{b}-workers{w}-checkpoint{int(ck)}"
+        path, log = folder / f"{name}.json", folder / f"{name}.log"
+        cmd = command.copy()
+        cmd[cmd.index("--batch-size") + 1] = str(b)
+        cmd[cmd.index("--workers") + 1] = str(w)
+        if "--activation-checkpoint" in cmd:
+            cmd.remove("--activation-checkpoint")
+        if ck:
+            cmd.append("--activation-checkpoint")
+        cmd.extend(["--spconv-speed", mode, "--benchmark-resume", "--benchmark-frames", "384",
+                    "--benchmark-report", str(path)])
+        print(f"Testing {name}", flush=True)
+        row = dict(batch=b, workers=w, activation_checkpoint=ck, name=name)
+        with log.open("w") as stream:
+            proc = subprocess.run(cmd, stdout=stream, stderr=subprocess.STDOUT)
+        if proc.returncode:
+            error = log.read_text(errors="replace")
+            row["status"] = "OOM" if "out of memory" in error.lower() else "failed"
+            print(f"  {row['status']} | {log}")
+            if row["status"] == "failed":
+                print(error[-500:])
+        else:
+            row.update(json.loads(path.read_text()))
+            peak = row["peak_reserved_bytes"]
+            row["status"] = "ok" if peak <= .90 * row["available_bytes"] else "low headroom"
+            row["estimated_train_seconds"] = train_size / row["frames_per_second"]
+            print(f"  {row['frames_per_second']:.2f} views/s | {peak / 2**30:.2f} GiB | {row['status']}")
+        trials.append(row)
+        write_json(folder / "hardware.json", {"implementation": mode, "trials": trials})
+        return row
+
+    def best(rows):
+        return max((r for r in rows if r["status"] == "ok"),
+                   key=lambda r: r["frames_per_second"], default=None)
+
+    print(f"Benchmark only | {mode} | 96 warmup + 384 timed views per trial")
+    for b in dict.fromkeys((batch, 2, 4, 6, 8, 12, 16)):
+        probes = [measure(b, 4, flag) for flag in (False, True)]
+        winner = best(probes)
+        settings = {winner["activation_checkpoint"]} if winner else set()
+        if b == batch:
+            settings.add(checkpoint)
+        if not settings:
+            print(f"Skipping worker sweep at batch {b}: neither probe qualified")
+        for flag in sorted(settings):
+            for w in dict.fromkeys((workers, 1, 2, 8, 12, 16, 20, 24)):
+                if w != 4:
+                    measure(b, w, flag)
+
+    same = best(r for r in trials if r["batch"] == batch and r["activation_checkpoint"] == checkpoint)
+    overall = best(trials)
+    write_json(folder / "hardware.json", {"implementation": mode, "trials": trials,
+                                          "resume_compatible": same, "fastest_tested": overall})
+    for label, item in (("Resume compatible", same), ("Fastest tested", overall)):
+        if item:
+            print(f"{label} | {item['name']} | {item['frames_per_second']:.2f} views/s | "
+                  f"estimated {item['estimated_train_seconds']:.0f}s training only")
+        else:
+            print(f"{label} | no qualifying trial")
+    print(f"Report: {folder / 'hardware.json'}")
+    if not overall:
+        raise SystemExit("No qualifying configuration")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--hardware", action="store_true", help="Benchmark batches and workers, then exit")
     parser.add_argument("--epochs", type=int, default=100)
     args = parser.parse_args()
     root = args.work
@@ -30,7 +99,7 @@ def main():
     training = identity["training"]
     if training["forward_timestep"] is not None:
         raise SystemExit("Expected random forward timesteps in the cosine checkpoint")
-    if saved["epoch"] >= args.epochs and not args.check_only:
+    if saved["epoch"] >= args.epochs and not (args.check_only or args.hardware):
         raise SystemExit(f"Already completed {saved['epoch']} epochs")
     workers = json.loads((old / "benchmarks/spconv/results.json").read_text())["selected"]["workers"]
     batch = training["batch_size"]
@@ -79,7 +148,9 @@ def main():
     write_json(folder / "selection.json", {"epoch": saved["epoch"], "views_per_second": results,
                                            "selected": winner, "batch_size": batch, "workers": workers})
     print(f"Selected {winner} | throughput change {results[winner]/results['original']-1:+.1%}", flush=True)
-    if not args.check_only:
+    if args.hardware:
+        hardware_sweep(command, winner, folder, batch, workers, training["activation_checkpoint"], train_size)
+    elif not args.check_only:
         subprocess.run(command + ["--spconv-speed", winner, "--best-copy",
                                   str(root.parent / "Gianluca/cosineschedulerrun.ckpt")], check=True)
 
