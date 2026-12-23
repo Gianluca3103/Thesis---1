@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -31,6 +32,18 @@ def atomic_checkpoint(path, payload):
 def write_history(folder, record):
     with (folder / "history.jsonl").open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record) + "\n")
+
+
+def publish_best(source, destination):
+    if destination is None:
+        return
+    destination.parent.mkdir(exist_ok=True, parents=True)
+    tmp = destination.with_suffix(".ckpt.part")
+    try:
+        shutil.copyfile(source, tmp)
+        os.replace(tmp, destination)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def train_spconv(args, device):
@@ -98,6 +111,15 @@ def train_spconv(args, device):
     if not args.benchmark_frames:
         folder.mkdir(parents=True, exist_ok=True)
     latest = folder / "last.ckpt"
+    speed = getattr(args, "spconv_speed", "original")
+    copy_to = getattr(args, "best_copy", None)
+    if getattr(args, "benchmark_resume", False):
+        trial = torch.load(latest, map_location="cpu", weights_only=False)
+        if trial["identity"] != identity:
+            raise ValueError(f"Different training settings at {latest}")
+        model.load_state_dict(trial["model"])
+        optimizer.load_state_dict(trial["optimizer"])
+        del trial
     if latest.is_file() and not args.benchmark_frames:
         saved = torch.load(latest, map_location="cpu", weights_only=False)
         if saved["identity"] != identity:
@@ -111,12 +133,23 @@ def train_spconv(args, device):
             present = torch.load(best_path, map_location="meta", weights_only=False) if best_path.is_file() else {}
             if present.get("epoch") != saved["epoch"] or present.get("identity") != identity:
                 atomic_checkpoint(best_path, saved)
+        if best_path.is_file():
+            publish_best(best_path, copy_to)
+        del saved
 
     def loader(split):
         return make_loader(args.cache, split, args.batch_size, buffer_mib=args.buffer_mib,
                            workers=args.workers, seed=args.seed, index=args.ssd_index)
 
     train = loader("train")
+    if speed != "original":
+        from .fast_spconv import FastInputs, check_equivalence
+        conditioner = FastInputs(conditioner, batched=speed == "batched")
+        if args.benchmark_frames:
+            check_equivalence(train.dataset, loader("val").dataset, decoder, model, alpha,
+                              device, options, conditioner)
+            torch.cuda.empty_cache()
+        print(f"Optimized fine-grid inputs ({speed}), joint validation")
     if args.benchmark_frames and args.ssd_index:
         from .benchmark import measure
 
@@ -150,13 +183,17 @@ def train_spconv(args, device):
                           timing_limit=24 if epoch == start else 0)
         # Forward-noised clean latents measure x0 error. Generated occupancy
         # uses pure noise, so its BCE belongs to the IoU pass.
-        forward = _epoch(val, decoder, model, None, alpha, device, options, epoch,
-                         label=f"val x0 MSE {epoch:03d}", conditioner=conditioner, batch_total=len(val))
+        combined = speed != "original"
+        if not combined:
+            forward = _epoch(val, decoder, model, None, alpha, device, options, epoch,
+                             label=f"val x0 MSE {epoch:03d}", conditioner=conditioner, batch_total=len(val))
         validation = _evaluate(val, decoder, model, alpha, device, options, threshold=.5,
-                               split="val", conditioner=conditioner, include_bce=True)
-        if forward["frames"] != len(val.dataset) or validation["validation_frames"] != len(val.dataset):
+                               split="val", conditioner=conditioner, include_bce=True,
+                               **({"include_forward_mse": True} if combined else {}))
+        forward_frames = validation["forward_frames"] if combined else forward["frames"]
+        if forward_frames != len(val.dataset) or validation["validation_frames"] != len(val.dataset):
             raise RuntimeError("Incomplete validation losses")
-        val_mse = forward["x0_mse"]
+        val_mse = validation["x0_mse"] if combined else forward["x0_mse"]
         val_bce = validation["validation_generated_bce"]
         val_loss = options.mse_weight * val_mse + options.bce_weight * val_bce
         validation.update(x0_mse=val_mse, generated_bce=val_bce, total_loss=val_loss)
@@ -172,6 +209,7 @@ def train_spconv(args, device):
         atomic_checkpoint(latest, payload)
         if epoch == best_epoch:
             atomic_checkpoint(folder / "best_in_gate_iou.ckpt", payload)
+            publish_best(folder / "best_in_gate_iou.ckpt", copy_to)
         elapsed = time.perf_counter() - begin
         write_history(folder, {"epoch": epoch, "train": training, "validation": validation,
                                "seconds": elapsed, "best": selection})
@@ -211,7 +249,14 @@ def main():
     parser.add_argument("--seed", type=int, default=3103)
     parser.add_argument("--forward-timestep", type=int, choices=range(1000), metavar="0–999")
     parser.add_argument("--benchmark-frames", type=int, default=0)
+    parser.add_argument("--spconv-speed", choices=("original", "serial", "batched"), default="original")
+    parser.add_argument("--benchmark-resume", action="store_true")
+    parser.add_argument("--best-copy", type=Path)
     args = parser.parse_args()
+    if args.benchmark_resume and not (args.ssd_index and args.benchmark_frames and args.phase == "spconv"):
+        parser.error("--benchmark-resume requires a SpConv SSD benchmark")
+    if args.spconv_speed != "original" and not (args.ssd_index and args.phase == "spconv"):
+        parser.error("Optimized inputs require the SpConv SSD phase")
     if min(args.epochs, args.encoder_epochs, args.batch_size, args.buffer_mib) < 1 or args.lr <= 0:
         parser.error("Epochs, batch size, buffer size, and learning rate must be positive")
     if args.workers < 0 or (args.ssd_index is None and args.workers > 1):

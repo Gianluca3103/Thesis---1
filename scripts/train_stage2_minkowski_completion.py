@@ -260,6 +260,8 @@ def _occupied_at_gate(rows, fine, device, name):
 
 def _prepare(rows: list[dict], autoencoder, device: torch.device,
              *, training_target: bool, conditioner=None):
+    if hasattr(conditioner, "prepare_fine_batch"):
+        return conditioner.prepare_fine_batch(rows, autoencoder, device, training_target)
     fine, parents = radar_parent_sites(
         [torch.as_tensor(row["fine_zyx"]) for row in rows], device,
         stride=getattr(autoencoder, "latent_stride", 2))
@@ -298,7 +300,7 @@ def _prepare(rows: list[dict], autoencoder, device: torch.device,
 def _sample(model, parents, faulty, present, radar, alpha_bars,
             frame_ids, *, steps: int, seed: int, gradient_steps: int,
             activation_checkpoint: bool = False, prediction_type: str = "epsilon",
-            x0_clip: float = 2.0):
+            x0_clip: float = 2.0, site_counts=None):
     """Full-noise DDIM; only final gradient_steps retain an autograd graph."""
     if prediction_type not in ("epsilon", "x0"):
         raise ValueError(f"Unknown Stage II prediction type: {prediction_type}")
@@ -306,18 +308,28 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
         raise ValueError("A single denoising step requires direct x0 prediction")
     # A one-step rollout predicts x0 directly from the full-noise endpoint.
     schedule = torch.linspace(999, 0, steps, device=parents.device).round().long()
-    if not bool((schedule[:-1] > schedule[1:]).all()):
+    if steps > 1 and not bool((schedule[:-1] > schedule[1:]).all()):
         raise ValueError("Sampling steps must be distinct")
     channels = getattr(model, "diffusion_channels", faulty.shape[1])
     noise = faulty.new_empty((len(faulty), channels))
+    start = 0
+    if site_counts is not None and (len(site_counts) != len(frame_ids) or sum(site_counts) != len(parents)):
+        raise ValueError("Frame sizes differ from the fine-grid sites")
     for batch, frame_id in enumerate(frame_ids):
         digest = hashlib.blake2b(f"{seed}:{frame_id}".encode(),
                                  digest_size=8).digest()
         generator = torch.Generator(device=faulty.device).manual_seed(
             int.from_bytes(digest, "little") % 2**63)
-        selected = parents[:, 0] == batch
-        noise[selected] = torch.randn((int(selected.sum()), channels),
-                                      generator=generator, device=faulty.device)
+        if site_counts is None:
+            selected = parents[:, 0] == batch
+            count = int(selected.sum())
+        else:
+            # Fine-grid sites are concatenated in frame order. CPU lengths
+            # avoid a blocking device reduction and a boolean scatter per view.
+            count = site_counts[batch]
+            selected = slice(start, start + count)
+            start += count
+        noise[selected] = torch.randn((count, channels), generator=generator, device=faulty.device)
     xt = noise
     for index, step in enumerate(schedule):
         retain_grad = index >= steps - gradient_steps
@@ -347,9 +359,11 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             diagnostics: bool = False, activation_checkpoint: bool = False,
             batch_counts: tuple[int, int, int, int] | None = None, prediction_type: str = "epsilon",
             x0_clip: float = 2.0, point_offset_weight: float = 0.0,
-            remove_ground: bool = False, ground_penalty_weight: float = 0.0):
-    prepared = _prepare(rows, autoencoder, device, training_target=True,
-                        conditioner=conditioner)
+            remove_ground: bool = False, ground_penalty_weight: float = 0.0, prepared=None):
+    fast = hasattr(conditioner, "prepare_fine_batch")
+    if prepared is None:
+        prepared = _prepare(rows, autoencoder, device, training_target=True,
+                            conditioner=conditioner)
     if prepared is None:
         return None
     (fine, parents, target, clean_present, faulty, faulty_present, radar,
@@ -394,15 +408,17 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                      steps=rollout_steps, seed=seed,
                      gradient_steps=gradient_steps,
                      activation_checkpoint=activation_checkpoint,
-                     prediction_type=prediction_type, x0_clip=x0_clip)
+                     prediction_type=prediction_type, x0_clip=x0_clip,
+                     site_counts=[len(row["fine_zyx"]) for row in rows] if fast else None)
     allowed = ~observed_at_gate
     logits_needed = generated_bce or ground_penalty_weight
     if logits_needed:
         decoded = decode_codes(autoencoder, parents, diffusion_to_lidar(model, x0) * latent_scale)
-        gate_logits = gather_logits(decoded.coordinates, decoded.logits, fine)
+        gate_logits = (decoded.logits if fast and decoded.coordinates is fine else
+                       gather_logits(decoded.coordinates, decoded.logits, fine))
         if remove_ground:
-            is_ground = ground_only(
-                clean_at_gate, _occupied_at_gate(rows, fine, device, "full_clean_xyz"))
+            occupied = conditioner.occupied if fast else _occupied_at_gate
+            is_ground = ground_only(clean_at_gate, occupied(rows, fine, device, "full_clean_xyz"))
             bce_allowed = allowed | is_ground
         else:
             bce_allowed = allowed
@@ -691,13 +707,19 @@ def _to_bzyx(coords: torch.Tensor) -> torch.Tensor:
 def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
               *, threshold: float | None, split: str, conditioner=None,
               compute_chamfer: bool = False, loss_only: bool = False,
-              include_bce: bool = True, tune_iou: bool = False) -> dict:
+              include_bce: bool = True, tune_iou: bool = False, include_forward_mse=False) -> dict:
     """Evaluate generated occupancy losses, metrics, or a calibration sweep."""
     if loss_only and (threshold is None or compute_chamfer or not include_bce):
         raise ValueError("Loss-only validation requires BCE, a fixed threshold, and no Chamfer scoring")
     if tune_iou and (threshold is None or loss_only or compute_chamfer):
         raise ValueError("Tuned IoU requires a validation reference threshold and occupancy metrics")
     exact_in_gate_only = getattr(args, "exact_in_gate_only", False)
+    fast = hasattr(conditioner, "prepare_fine_batch")
+    if include_forward_mse and not (fast and exact_in_gate_only and include_bce and
+                                    args.prediction_type == "x0" and not loss_only):
+        raise ValueError("Joint loss evaluation requires the fine-grid x0 validation path")
+    mse_sum = 0.0
+    mse_frames = 0
     if exact_in_gate_only and (threshold is None or compute_chamfer or tune_iou):
         raise ValueError("Exact in-gate validation requires a fixed occupancy threshold")
     validation = TunedOccupancyValidation() if tune_iou else None
@@ -769,25 +791,48 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                              steps=args.validation_steps, seed=args.seed,
                              gradient_steps=0,
                              prediction_type=getattr(args, "prediction_type", "epsilon"),
-                             x0_clip=getattr(args, "x0_clip", 2.0))
+                             x0_clip=getattr(args, "x0_clip", 2.0),
+                             site_counts=[len(row["fine_zyx"]) for row in rows] if fast else None)
                 if compute_chamfer:
                     torch.cuda.synchronize(device)
                     sample_seconds += time.perf_counter() - phase_start
                 decoder_latent = diffusion_to_lidar(model, x0)
                 decoded = decode_codes(autoencoder, parents, decoder_latent * args.latent_scale)
-                gate_logits = gather_logits(decoded.coordinates, decoded.logits,
-                                            fine)
+                gate_logits = (decoded.logits if fast and decoded.coordinates is fine else
+                               gather_logits(decoded.coordinates, decoded.logits, fine))
                 if not bool(torch.isfinite(gate_logits).all()):
                     raise RuntimeError(f"Nonfinite generated logits on {rows[0]['frame_id']}")
                 if not loss_only:
                     probability = gate_logits.sigmoid()
                 # Ground truth enters only after all model scores are fixed.
-                clean = _clouds(rows, _target_name(rows), device)
-                clean_at_gate = torch.isin(_keys(fine), _keys(clean))
+                if include_forward_mse:
+                    # The forward-noised loss needs a second denoiser call, but
+                    # can reuse both frozen conditions after scoring pure noise.
+                    clean = conditioner.clean_cells(rows, device)
+                    target, clean_at_gate = _clean_target_codes(rows, autoencoder, clean, parents)
+                    mse, _, _ = _losses(
+                        rows, autoencoder, model, alpha_bars, device, latent_scale=args.latent_scale,
+                        rollout_steps=args.rollout_steps, gradient_steps=0, seed=args.seed,
+                        deterministic_noise=True, generated_bce=False, conditioner=conditioner,
+                        forward_timestep=args.forward_timestep, prediction_type=args.prediction_type,
+                        prepared=(fine, parents, target, clean_at_gate, faulty, present, radar,
+                                  clean_at_gate, observed_at_gate))
+                    value = float(mse)
+                    if not math.isfinite(value):
+                        raise RuntimeError(f"Nonfinite validation MSE on {rows[0]['frame_id']}")
+                    mse_sum += value * len(rows)
+                    mse_frames += len(rows)
+                    del target, mse
+                elif fast:
+                    clean_at_gate = conditioner.occupied(rows, fine, device, _target_name(rows))
+                else:
+                    clean = _clouds(rows, _target_name(rows), device)
+                    clean_at_gate = torch.isin(_keys(fine), _keys(clean))
                 full_at_gate = clean_at_gate
                 if (ground_config and ground_config.remove_ground_from_target and
                         (score_ground or not exact_in_gate_only)):
-                    full_at_gate = _occupied_at_gate(rows, fine, device, "full_clean_xyz")
+                    occupied = conditioner.occupied if fast else _occupied_at_gate
+                    full_at_gate = occupied(rows, fine, device, "full_clean_xyz")
                 if score_ground:
                     if ground_config.remove_ground_from_target:
                         non_ground_at_gate = clean_at_gate
@@ -906,6 +951,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                     add_frame(group["completed"], completed, clean)
     if threshold is not None:
         result = {"split": split, "threshold": threshold}
+        if include_forward_mse:
+            result.update(x0_mse=mse_sum / max(mse_frames, 1), forward_frames=mse_frames)
         if score_ground:
             result.update(validation_ground_suppression_loss=ground_loss_sum / max(ground_loss_sites, 1),
                           validation_ground_loss_voxels=ground_loss_sites)

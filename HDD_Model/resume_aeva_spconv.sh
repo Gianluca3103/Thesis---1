@@ -7,7 +7,7 @@ OLD="$WORK/aeva20_5_5_100_x0_t999"
 CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 exec 9>"$WORK/.pipeline.lock"
 flock -n 9 || { echo "An AURA job is running"; exit 1; }
-if pgrep -u "$USER" -f '[H]DD_Model.train spconv' >/dev/null; then
+if pgrep -u "$USER" -f '[H]DD_Model.train spconv|[H]DD_Model.train as trainer|[t]rainer.main\(\).*spconv' >/dev/null; then
   echo "Stop the current SpConv training process before resuming"
   exit 1
 fi
@@ -20,6 +20,13 @@ export TMPDIR="$WORK/tmp" TMP="$WORK/tmp" TEMP="$WORK/tmp"
 export XDG_CACHE_HOME="$WORK/runtime" CUDA_CACHE_PATH="$WORK/runtime/cuda"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=0
 ulimit -Sn 8192 2>/dev/null || true
+if [[ "${1:-}" == "--speed-cosine" ]]; then
+  shift
+  RUN="$WORK/aeva20_5_5_100_x0_cosine"
+  test -s "$RUN/models/spconv/last.ckpt" || { echo "No saved cosine epoch yet"; exit 1; }
+  "$STAGE2_PY" -u -m HDD_Model.speed_run --work "$WORK" "$@" 2>&1 | tee -a "$RUN/training.log"
+  exit 0
+fi
 RUN="$WORK/aeva20_5_5_100_x0_cosine"
 if [[ "$OLD/models/spconv/last.ckpt" -nt "$RUN/models/spconv/last.ckpt" ]]; then RUN="$OLD"; fi
 LAST="$RUN/models/spconv/last.ckpt"

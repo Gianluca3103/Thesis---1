@@ -17,6 +17,7 @@ def measure(args, loader, model, optimizer, run):
         raise ValueError("Too few training examples for the benchmark")
     loader.dataset.set_epoch(1)
     torch.manual_seed(args.seed + 1)
+    initial = max((int(state["step"]) for state in optimizer.state.values()), default=0)
     free, _ = torch.cuda.mem_get_info()
     available = free + torch.cuda.memory_reserved()
     batches = iter(loader)
@@ -39,7 +40,7 @@ def measure(args, loader, model, optimizer, run):
     torch.cuda.empty_cache()
     run([dense], optimizer, "Dense batch")
     torch.cuda.synchronize()
-    steps = max((int(state["step"]) for state in optimizer.state.values()), default=0)
+    steps = max((int(state["step"]) for state in optimizer.state.values()), default=0) - initial
     if steps != warmup + timed + 1 or not all(torch.isfinite(p).all() for p in model.parameters()):
         raise FloatingPointError("Incomplete or nonfinite optimizer updates")
     write_json(args.benchmark_report, {
