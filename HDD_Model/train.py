@@ -46,14 +46,13 @@ def publish_best(source, destination):
         tmp.unlink(missing_ok=True)
 
 
-def train_spconv(args, device):
+def build_spconv(args, device):
     from models.lidar_minkowski_ae import build_lidar_autoencoder
     from models.radar_lidar_stage2.benchmark_backbones import FINE_GRID_SPCONV, build_backbone
     from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
     from models.radar_lidar_stage2.radar_ground_targets import RadarReconstruction
     from models.radar_lidar_stage2.sparse_geometry import GRID
     from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
-    from scripts.train_stage2_minkowski_completion import _benchmark_training, _epoch, _evaluate
 
     encoder_root = args.encoders or args.output / "autoencoders"
     clean = encoder_root / "clean_lidar/best.ckpt"
@@ -82,7 +81,6 @@ def train_spconv(args, device):
     )
     model = build_backbone(FINE_GRID_SPCONV, spconv_levels=3, lidar_adapter=True,
                            diffusion_channels=128, point_offsets=False).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
     t_min = getattr(args, "forward_min_timestep", 0)
     mse_weight, bce_weight = (1., 1.) if getattr(args, "equal_loss_weights", False) else (.5, 1.5)
     options = SimpleNamespace(
@@ -111,6 +109,14 @@ def train_spconv(args, device):
     if args.ssd_index:
         identity["storage"] = "aura_ssd_index_v1"
         identity["training"]["activation_checkpoint"] = args.activation_checkpoint
+    return decoder, conditioner, model, options, alpha, identity
+
+
+def train_spconv(args, device):
+    from scripts.train_stage2_minkowski_completion import _benchmark_training, _epoch, _evaluate
+
+    decoder, conditioner, model, options, alpha, identity = build_spconv(args, device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
     folder = args.output / "spconv"
     start, best, best_epoch = 1, -1., 0
     if not args.benchmark_frames:
@@ -180,9 +186,12 @@ def train_spconv(args, device):
         return
 
     val = loader("val")
-    timestep = args.forward_timestep if args.forward_timestep is not None else f"uniform [{t_min},999]"
-    print(f"Stage II {FINE_GRID_SPCONV}, 64/128/256 widths, one reverse step, 128-channel x0, "
-          f"{mse_weight:g} MSE + {bce_weight:g} BCE · {len(train.dataset):,} train / {len(val.dataset):,} val examples · "
+    timestep = args.forward_timestep
+    if timestep is None:
+        timestep = f"uniform [{options.forward_min_timestep},999]"
+    print(f"Stage II {options.architecture}, 64/128/256 widths, one reverse step, 128-channel x0, "
+          f"{options.mse_weight:g} MSE + {options.bce_weight:g} BCE · "
+          f"{len(train.dataset):,} train / {len(val.dataset):,} val examples · "
           f"forward t={timestep} · "
           f"completed {start - 1}/{args.epochs} epochs")
     for epoch in range(start, args.epochs + 1):

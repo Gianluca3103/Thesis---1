@@ -20,6 +20,11 @@ export TMPDIR="$WORK/tmp" TMP="$WORK/tmp" TEMP="$WORK/tmp"
 export XDG_CACHE_HOME="$WORK/runtime" CUDA_CACHE_PATH="$WORK/runtime/cuda"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES=0
 ulimit -Sn 8192 2>/dev/null || true
+if [[ "${1:-}" == "--gradients" ]]; then
+  shift
+  "$STAGE2_PY" -u -m HDD_Model.gradient_probe --work "$WORK" "$@"
+  exit 0
+fi
 if [[ "${1:-}" == "--high-noise" ]]; then
   shift
   TAG=cosine_t700_999
