@@ -25,18 +25,8 @@ if [[ "${1:-}" == "--gradients" ]]; then
   "$STAGE2_PY" -u -m HDD_Model.gradient_probe --work "$WORK" "$@"
   exit 0
 fi
-if [[ "${1:-}" == "--high-noise" ]]; then
-  shift
-  TAG=cosine_t700_999
-  if [[ $# == 1 && "$1" == "--equal-loss-weights" ]]; then
-    TAG=${TAG}_equal
-  elif [[ $# != 0 ]]; then
-    echo "Usage: --high-noise [--equal-loss-weights]" >&2
-    exit 2
-  fi
-  RUN="$WORK/aeva20_5_5_100_x0_$TAG"
-  BEST="$SSD2/Gianluca/$TAG.ckpt"
-  mkdir -p "$RUN" "$TMPDIR" "$SSD2/Gianluca"
+if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" ]]; then
+  mkdir -p "$TMPDIR" "$SSD2/Gianluca"
   HASH=$(sha256sum "$WORK/cache/manifest.json" | cut -d' ' -f1)
   MODE=$("$STAGE2_PY" -c '
 import json, sys
@@ -51,6 +41,60 @@ else:
     print("original")
 ' "$WORK/aeva20_5_5_100_x0_cosine/benchmarks")
   echo "Batch 4 | workers 2 | activation checkpointing off | inputs $MODE"
+fi
+if [[ "${1:-}" == "--overnight-bc" ]]; then
+  EPOCHS=${EPOCHS:-40}
+  [[ "$EPOCHS" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid epoch count"; exit 2; }
+  for EXP in B C; do
+    EXTRA=()
+    if [[ "$EXP" == B ]]; then
+      LR=0.0002
+      TAG=t999_B_equal
+    else
+      LR=0.0001
+      TAG=t999_C_equal_ema
+      EXTRA+=(--ema-decay 0.999)
+    fi
+    RUN="$WORK/aeva20_5_5_100_x0_$TAG"
+    BEST="$SSD2/Gianluca/$TAG.ckpt"
+    mkdir -p "$RUN"
+    echo "$(date -Is) | Experiment $EXP | $EPOCHS epochs | lr $LR | best -> $BEST"
+    "$STAGE2_PY" -u -m HDD_Model.train spconv --cache "$WORK/cache" \
+      --ssd-index "$WORK/ssd_index/$HASH" --encoders "$OLD/models/autoencoders" \
+      --output "$RUN/models" --batch-size 4 --workers 2 --spconv-speed "$MODE" \
+      --epochs "$EPOCHS" --seed 3103 --lr "$LR" --forward-timestep 999 \
+      --equal-loss-weights --best-copy "$BEST" "${EXTRA[@]}" 2>&1 | tee -a "$RUN/training.log"
+    echo "$(date -Is) | Experiment $EXP finished"
+  done
+  "$STAGE2_PY" -c '
+import json, statistics, sys
+from pathlib import Path
+for label, tag, key in [("B", "t999_B_equal", "validation"),
+                        ("C raw", "t999_C_equal_ema", "raw_validation"),
+                        ("C EMA", "t999_C_equal_ema", "validation")]:
+    path = Path(sys.argv[1]) / ("aeva20_5_5_100_x0_" + tag) / "models/spconv/history.jsonl"
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    scores = {r["epoch"]: r[key]["missing_cell_additions"]["iou"] for r in records}
+    if scores:
+        best = max(scores, key=scores.get)
+        tail = list(scores.values())[-10:]
+        print(f"{label} | best validation IoU {scores[best]:.2%} at epoch {best} | "
+              f"last {len(tail)} mean {statistics.mean(tail):.2%}, SD {100*statistics.pstdev(tail):.2f} pp")
+' "$WORK"
+  exit 0
+fi
+if [[ "${1:-}" == "--high-noise" ]]; then
+  shift
+  TAG=cosine_t700_999
+  if [[ $# == 1 && "$1" == "--equal-loss-weights" ]]; then
+    TAG=${TAG}_equal
+  elif [[ $# != 0 ]]; then
+    echo "Usage: --high-noise [--equal-loss-weights]" >&2
+    exit 2
+  fi
+  RUN="$WORK/aeva20_5_5_100_x0_$TAG"
+  BEST="$SSD2/Gianluca/$TAG.ckpt"
+  mkdir -p "$RUN"
   echo "Best exact in-gate IoU checkpoint at threshold 0.5 -> $BEST"
   "$STAGE2_PY" -u -m HDD_Model.train spconv --cache "$WORK/cache" \
     --ssd-index "$WORK/ssd_index/$HASH" --encoders "$OLD/models/autoencoders" \

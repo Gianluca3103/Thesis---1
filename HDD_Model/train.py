@@ -46,9 +46,40 @@ def publish_best(source, destination):
         tmp.unlink(missing_ok=True)
 
 
+def new_denoiser(device):
+    from models.radar_lidar_stage2.benchmark_backbones import FINE_GRID_SPCONV, build_backbone
+    return build_backbone(FINE_GRID_SPCONV, spconv_levels=3, lidar_adapter=True,
+                          diffusion_channels=128, point_offsets=False).to(device)
+
+
+def track_ema(model, optimizer, device, decay):
+    # Construct a second denoiser because the SpConv model holds a module
+    # reference that cannot be deep-copied. Both models share frozen inputs.
+    average = new_denoiser(device).eval().requires_grad_(False)
+    average.load_state_dict(model.state_dict())
+    source, target = list(model.parameters()), list(average.parameters())
+
+    @torch.no_grad()
+    def update(*_):
+        torch._foreach_lerp_(target, source, 1. - decay)
+        for dst, src in zip(average.buffers(), model.buffers()):
+            dst.copy_(src)
+
+    optimizer.register_step_post_hook(update)
+    return average
+
+
+def selected_checkpoint(payload):
+    if "ema_model" not in payload:
+        return payload
+    # Keep raw parameters and their optimizer together in last.ckpt only.
+    return {**{k: v for k, v in payload.items() if k not in ("optimizer", "ema_model")},
+            "model": payload["ema_model"], "weights": "ema"}
+
+
 def build_spconv(args, device):
     from models.lidar_minkowski_ae import build_lidar_autoencoder
-    from models.radar_lidar_stage2.benchmark_backbones import FINE_GRID_SPCONV, build_backbone
+    from models.radar_lidar_stage2.benchmark_backbones import FINE_GRID_SPCONV
     from models.radar_lidar_stage2.benchmark_conditioning import FrozenConditioning
     from models.radar_lidar_stage2.radar_ground_targets import RadarReconstruction
     from models.radar_lidar_stage2.sparse_geometry import GRID
@@ -79,8 +110,7 @@ def build_spconv(args, device):
         lidar_checkpoint=faulty, device=device, shared_grid=True, fine_grid=True,
         expected_decoder_sha256=clean_hash,
     )
-    model = build_backbone(FINE_GRID_SPCONV, spconv_levels=3, lidar_adapter=True,
-                           diffusion_channels=128, point_offsets=False).to(device)
+    model = new_denoiser(device)
     t_min = getattr(args, "forward_min_timestep", 0)
     mse_weight, bce_weight = (1., 1.) if getattr(args, "equal_loss_weights", False) else (.5, 1.5)
     options = SimpleNamespace(
@@ -106,6 +136,8 @@ def build_spconv(args, device):
                              "ground_ablation": "B", "forward_timestep": args.forward_timestep}}
     if t_min:
         identity["training"]["forward_min_timestep"] = t_min
+    if getattr(args, "ema_decay", None) is not None:
+        identity["training"]["ema_decay"] = args.ema_decay
     if args.ssd_index:
         identity["storage"] = "aura_ssd_index_v1"
         identity["training"]["activation_checkpoint"] = args.activation_checkpoint
@@ -117,6 +149,10 @@ def train_spconv(args, device):
 
     decoder, conditioner, model, options, alpha, identity = build_spconv(args, device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
+    ema = None
+    if getattr(args, "ema_decay", None) is not None:
+        ema = track_ema(model, optimizer, device, args.ema_decay)
+        print(f"EMA decay {args.ema_decay:g} after each optimizer step | selecting by EMA IoU")
     folder = args.output / "spconv"
     start, best, best_epoch = 1, -1., 0
     if not args.benchmark_frames:
@@ -141,6 +177,8 @@ def train_spconv(args, device):
         if saved["identity"] != identity:
             raise ValueError(f"Saved training settings or cache differ at {latest}")
         model.load_state_dict(saved["model"])
+        if ema is not None:
+            ema.load_state_dict(saved["ema_model"])
         optimizer.load_state_dict(saved["optimizer"])
         start, best = saved["epoch"] + 1, saved["best_val_iou"]
         best_epoch = saved["iou_selection"]["epoch"]
@@ -148,7 +186,7 @@ def train_spconv(args, device):
         if saved["epoch"] == saved["iou_selection"]["epoch"]:
             present = torch.load(best_path, map_location="meta", weights_only=False) if best_path.is_file() else {}
             if present.get("epoch") != saved["epoch"] or present.get("identity") != identity:
-                atomic_checkpoint(best_path, saved)
+                atomic_checkpoint(best_path, selected_checkpoint(saved))
         if best_path.is_file():
             publish_best(best_path, copy_to)
         del saved
@@ -194,20 +232,14 @@ def train_spconv(args, device):
           f"{len(train.dataset):,} train / {len(val.dataset):,} val examples · "
           f"forward t={timestep} · "
           f"completed {start - 1}/{args.epochs} epochs")
-    for epoch in range(start, args.epochs + 1):
-        train.dataset.set_epoch(epoch)
-        torch.manual_seed(args.seed + epoch)
-        begin = time.perf_counter()
-        training = _epoch(train, decoder, model, optimizer, alpha, device, options, epoch,
-                          label=f"train {epoch:03d}", conditioner=conditioner, batch_total=len(train),
-                          timing_limit=24 if epoch == start else 0)
+    def validate(network, epoch, label):
         # Forward-noised clean latents measure x0 error. Generated occupancy
         # uses pure noise, so its BCE belongs to the IoU pass.
         combined = speed != "original"
         if not combined:
-            forward = _epoch(val, decoder, model, None, alpha, device, options, epoch,
-                             label=f"val x0 MSE {epoch:03d}", conditioner=conditioner, batch_total=len(val))
-        validation = _evaluate(val, decoder, model, alpha, device, options, threshold=.5,
+            forward = _epoch(val, decoder, network, None, alpha, device, options, epoch,
+                             label=f"{label} x0 MSE {epoch:03d}", conditioner=conditioner, batch_total=len(val))
+        validation = _evaluate(val, decoder, network, alpha, device, options, threshold=.5,
                                split="val", conditioner=conditioner, include_bce=True,
                                **({"include_forward_mse": True} if combined else {}))
         forward_frames = validation["forward_frames"] if combined else forward["frames"]
@@ -217,8 +249,28 @@ def train_spconv(args, device):
         val_bce = validation["validation_generated_bce"]
         val_loss = options.mse_weight * val_mse + options.bce_weight * val_bce
         validation.update(x0_mse=val_mse, generated_bce=val_bce, total_loss=val_loss)
+        if validation["missing_cell_additions"]["frames"] != len(val.dataset):
+            raise RuntimeError("Incomplete validation IoU")
+        return validation
+
+    for epoch in range(start, args.epochs + 1):
+        train.dataset.set_epoch(epoch)
+        torch.manual_seed(args.seed + epoch)
+        begin = time.perf_counter()
+        training = _epoch(train, decoder, model, optimizer, alpha, device, options, epoch,
+                          label=f"train {epoch:03d}", conditioner=conditioner, batch_total=len(train),
+                          timing_limit=24 if epoch == start else 0)
+        validation = validate(model, epoch, "val")
+        extra, summary = {}, ""
+        if ema is not None:
+            extra["raw_validation"] = validation
+            summary = (f"raw val IoU={validation['missing_cell_additions']['iou']:.2%} "
+                       f"bce={validation['generated_bce']:.5f} x0_mse={validation['x0_mse']:.5f} | EMA ")
+            print("Validating EMA on the same frames and noise seeds")
+            validation = validate(ema, epoch, "EMA val")
+        val_mse, val_bce, val_loss = validation["x0_mse"], validation["generated_bce"], validation["total_loss"]
         score = validation["missing_cell_additions"]["iou"]
-        if training["frames"] != len(train.dataset) or validation["missing_cell_additions"]["frames"] != len(val.dataset):
+        if training["frames"] != len(train.dataset):
             raise RuntimeError("Incomplete SpConv epoch")
         if score > best:
             best_epoch = epoch
@@ -226,16 +278,19 @@ def train_spconv(args, device):
         selection = {"objective": "in_gate", "epoch": best_epoch, "threshold": .5, "iou": best}
         payload = {"identity": identity, "epoch": epoch, "model": model.state_dict(),
                    "optimizer": optimizer.state_dict(), "best_val_iou": best, "iou_selection": selection}
+        if ema is not None:
+            payload["ema_model"] = ema.state_dict()
+            selection["weights"] = "ema"
         atomic_checkpoint(latest, payload)
         if epoch == best_epoch:
-            atomic_checkpoint(folder / "best_in_gate_iou.ckpt", payload)
+            atomic_checkpoint(folder / "best_in_gate_iou.ckpt", selected_checkpoint(payload))
             publish_best(folder / "best_in_gate_iou.ckpt", copy_to)
         elapsed = time.perf_counter() - begin
         write_history(folder, {"epoch": epoch, "train": training, "validation": validation,
-                               "seconds": elapsed, "best": selection})
+                               "seconds": elapsed, "best": selection, **extra})
         print(f"Epoch {epoch:03d} | train loss={training['total_loss']:.5f} "
               f"x0_mse={training['x0_mse']:.5f} bce={training['generated_bce']:.5f} "
-              f"| val loss={val_loss:.5f} x0_mse={val_mse:.5f} bce={val_bce:.5f} "
+              f"| {summary}val loss={val_loss:.5f} x0_mse={val_mse:.5f} bce={val_bce:.5f} "
               f"| val exact in-gate @0.5={score:.2%} | best={best:.2%} (epoch {best_epoch}) | {elapsed:.1f}s")
 
     best_path = folder / "best_in_gate_iou.ckpt"
@@ -272,11 +327,14 @@ def main():
     forward.add_argument("--forward-min-timestep", type=int, choices=range(1000), default=0, metavar="0–999",
                          help="Sample cosine forward timesteps uniformly from this value through 999")
     parser.add_argument("--equal-loss-weights", action="store_true", help="Use 1 MSE + 1 BCE for SpConv")
+    parser.add_argument("--ema-decay", type=float, help="Track EMA and select by EMA validation IoU")
     parser.add_argument("--benchmark-frames", type=int, default=0)
     parser.add_argument("--spconv-speed", choices=("original", "serial", "batched"), default="original")
     parser.add_argument("--benchmark-resume", action="store_true")
     parser.add_argument("--best-copy", type=Path)
     args = parser.parse_args()
+    if args.ema_decay is not None and (not 0 < args.ema_decay < 1 or args.phase != "spconv" or args.benchmark_frames):
+        parser.error("--ema-decay requires SpConv training and a decay strictly between 0 and 1")
     if args.benchmark_resume and not (args.ssd_index and args.benchmark_frames and args.phase == "spconv"):
         parser.error("--benchmark-resume requires a SpConv SSD benchmark")
     if args.spconv_speed != "original" and not (args.ssd_index and args.phase == "spconv"):

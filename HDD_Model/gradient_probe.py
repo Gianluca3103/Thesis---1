@@ -74,7 +74,8 @@ def probe(work, checkpoint, batches, device):
         forward_timestep=t["forward_timestep"], forward_min_timestep=t.get("forward_min_timestep", 0),
         equal_loss_weights=(t["mse_weight"], t["bce_weight"]) == (1., 1.),
         activation_checkpoint=t["activation_checkpoint"], batch_size=t["batch_size"],
-        lr=identity["lr"], seed=t["seed"], buffer_mib=identity["buffer_mib"], benchmark_frames=0)
+        lr=identity["lr"], seed=t["seed"], buffer_mib=identity["buffer_mib"], benchmark_frames=0,
+        ema_decay=t.get("ema_decay"))
     decoder, conditioner, model, options, alpha, expected = build_spconv(args, device)
     if expected != identity:
         raise ValueError("AURA cache, frozen encoders or model settings differ from checkpoint")
