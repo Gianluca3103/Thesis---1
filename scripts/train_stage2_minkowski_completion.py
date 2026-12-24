@@ -352,10 +352,19 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
     raise AssertionError("Empty sampling schedule")
 
 
+def _occupancy_bce(logits, targets, occupied_weight, reduction):
+    # Mean divides by the eligible site count, never by the sum of weights.
+    # Microbatches use sum and the caller divides by the full batch site count.
+    positive = logits.new_full((), occupied_weight) if occupied_weight != 1. else None
+    return F.binary_cross_entropy_with_logits(
+        logits, targets.float(), pos_weight=positive, reduction=reduction)
+
+
 def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             rollout_steps, gradient_steps, seed, generated_bce,
             deterministic_noise: bool, conditioner=None,
             forward_timestep: int | None = None, forward_min_timestep: int = 0,
+            occupied_weight: float = 1.,
             diagnostics: bool = False, activation_checkpoint: bool = False,
             batch_counts: tuple[int, int, int, int] | None = None, prediction_type: str = "epsilon",
             x0_clip: float = 2.0, point_offset_weight: float = 0.0,
@@ -425,8 +434,8 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
         else:
             bce_allowed = allowed
         if generated_bce and bool(bce_allowed.any()):
-            bce = F.binary_cross_entropy_with_logits(
-                gate_logits[bce_allowed], clean_at_gate[bce_allowed].float(), reduction=reduction)
+            bce = _occupancy_bce(gate_logits[bce_allowed], clean_at_gate[bce_allowed],
+                                 occupied_weight, reduction)
             if batch_counts is not None:
                 bce = bce / max(batch_counts[1], 1)
     detail = {} if logits_needed and remove_ground else None
@@ -602,6 +611,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         latent_scale=args.latent_scale, rollout_steps=args.rollout_steps,
         forward_timestep=getattr(args, "forward_timestep", None),
         forward_min_timestep=getattr(args, "forward_min_timestep", 0),
+        occupied_weight=getattr(args, "occupied_weight", 1.),
         gradient_steps=args.gradient_steps if optimizer is not None else 0,
         seed=args.seed + epoch if optimizer is not None else args.seed,
         generated_bce=optimizer is not None and args.bce_weight > 0,

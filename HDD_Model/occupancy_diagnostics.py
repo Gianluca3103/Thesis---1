@@ -1,4 +1,4 @@
-"""Read-only, pooled validation diagnostics for AURA t999 experiments B and C."""
+"""Pooled AURA occupancy diagnostics and validation-only threshold selection."""
 
 import argparse
 import csv
@@ -45,10 +45,7 @@ def threshold_curve(positive, negative):
     fp = len(negative) - negative.searchsorted(thresholds)
     rows = []
     for threshold, hits, extra in zip(grid.tolist(), tp.tolist(), fp.tolist()):
-        rows.append(dict(threshold=threshold, tp=hits, fp=extra, fn=len(positive)-hits,
-                         precision=hits / max(hits + extra, 1),
-                         recall=hits / max(len(positive), 1),
-                         iou=hits / max(len(positive) + extra, 1)))
+        rows.append(metrics_at(threshold, hits, hits + extra, len(positive)))
     return rows
 
 
@@ -134,6 +131,47 @@ class Scores:
         return dict(eligible_voxels=len(pos) + len(neg), positives=len(pos),
                     pr_auc=auc, average_precision=ap, ece_20=ece, fixed=fixed,
                     best_grid=max(curve, key=lambda row: row["iou"]), probabilities=groups)
+
+
+def metrics_at(threshold, tp, predicted, target):
+    fp = predicted - tp
+    return dict(threshold=threshold, tp=tp, fp=fp, fn=target-tp,
+                precision=tp / max(predicted, 1), recall=tp / max(target, 1),
+                iou=tp / max(target + fp, 1))
+
+
+class TransferredThreshold:
+    """Score one preselected threshold alongside the standard 0.5 test pass."""
+    def __init__(self, threshold, device):
+        self.threshold = threshold
+        self.counts = torch.zeros(3, dtype=torch.long, device=device)
+
+    def __call__(self, probability, target):
+        predicted = probability >= self.threshold
+        self.counts += torch.stack(((predicted & target).sum(), predicted.sum(), target.sum()))
+
+    def summarize(self, test):
+        ref = test["missing_cell_additions"]
+        tp, predicted, target = self.counts.tolist()
+        if target != ref["eligible_target"]:
+            raise RuntimeError("Test target counts differ between thresholds")
+        return dict(fixed=metrics_at(.5, ref["exact_tp"], ref["predicted"], target),
+                    validation_selected=metrics_at(self.threshold, tp, predicted, target))
+
+
+def report_thresholds(folder, selected, validation, test):
+    report = dict(checkpoint_epoch=selected["epoch"], selection=selected["iou_selection"],
+                  training=selected["identity"]["training"], validation=validation, test=test)
+    path = folder / "threshold_results.json"
+    write_json(path, report)
+    print(f"Best epoch {selected['epoch']} | validation PR-AUC {validation['pr_auc']:.5f}")
+    print("Exact in-gate metrics | threshold | IoU | precision | recall")
+    for split, scores in (("val", validation), ("test", test)):
+        for key in ("fixed", "best_grid" if split == "val" else "validation_selected"):
+            row = scores[key]
+            print(f"{split} {key} | {row['threshold']:.3f} | {row['iou']:.2%} | "
+                  f"{row['precision']:.2%} | {row['recall']:.2%}")
+    print(f"Threshold report saved to {path}")
 
 
 def evaluate_snapshot(work, path, key, label, folder, inputs, workers, device):

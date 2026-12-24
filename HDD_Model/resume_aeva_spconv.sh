@@ -25,7 +25,7 @@ if [[ "${1:-}" == "--gradients" ]]; then
   "$STAGE2_PY" -u -m HDD_Model.gradient_probe --work "$WORK" "$@"
   exit 0
 fi
-if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" || "${1:-}" == "--diagnose-bc" ]]; then
+if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" || "${1:-}" == "--diagnose-bc" || "${1:-}" == "--weighted-c" ]]; then
   mkdir -p "$TMPDIR" "$SSD2/Gianluca"
   HASH=$(sha256sum "$WORK/cache/manifest.json" | cut -d' ' -f1)
   MODE=$("$STAGE2_PY" -c '
@@ -45,6 +45,20 @@ else:
     exit 0
   fi
   echo "Batch 4 | workers 2 | activation checkpointing off | inputs $MODE"
+fi
+if [[ "${1:-}" == "--weighted-c" ]]; then
+  TAG=t999_C_ema_pos3p5
+  RUN="$WORK/aeva20_5_5_100_x0_$TAG"
+  BEST="$SSD2/Gianluca/$TAG.ckpt"
+  mkdir -p "$RUN"
+  echo "$(date -Is) | Experiment C | EMA | occupied weight 3.5 | best -> $BEST"
+  "$STAGE2_PY" -u -m HDD_Model.train spconv --cache "$WORK/cache" \
+    --ssd-index "$WORK/ssd_index/$HASH" --encoders "$OLD/models/autoencoders" \
+    --output "$RUN/models" --batch-size 4 --workers 2 --spconv-speed "$MODE" \
+    --epochs 60 --seed 3103 --lr 0.0001 --forward-timestep 999 --ema-decay 0.999 \
+    --equal-loss-weights --occupied-weight 3.5 --report-thresholds --best-copy "$BEST" \
+    2>&1 | tee -a "$RUN/training.log"
+  exit 0
 fi
 if [[ "${1:-}" == "--overnight-bc" ]]; then
   EPOCHS=${EPOCHS:-40}

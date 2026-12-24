@@ -126,6 +126,7 @@ def check_equivalence(train, val, decoder, model, alpha, device, args, candidate
             rollout_steps=1, gradient_steps=1, seed=args.seed + 1, generated_bce=True,
             deterministic_noise=False, conditioner=encoder, forward_timestep=args.forward_timestep,
             forward_min_timestep=getattr(args, "forward_min_timestep", 0),
+            occupied_weight=getattr(args, "occupied_weight", 1.),
             activation_checkpoint=args.activation_checkpoint, prediction_type="x0",
             x0_clip=args.x0_clip, remove_ground=True)
         (args.mse_weight * mse + args.bce_weight * bce).backward()

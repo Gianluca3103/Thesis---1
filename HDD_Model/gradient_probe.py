@@ -69,6 +69,7 @@ def checkpoint_settings(work, identity):
         cache=cache, ssd_index=work / "ssd_index" / sha256(cache / "manifest.json"),
         forward_timestep=t["forward_timestep"], forward_min_timestep=t.get("forward_min_timestep", 0),
         equal_loss_weights=(t["mse_weight"], t["bce_weight"]) == (1., 1.),
+        occupied_weight=t.get("occupied_weight", 1.),
         activation_checkpoint=t["activation_checkpoint"], batch_size=t["batch_size"],
         lr=identity["lr"], seed=t["seed"], buffer_mib=identity["buffer_mib"], benchmark_frames=0,
         ema_decay=t.get("ema_decay"))
@@ -91,7 +92,8 @@ def probe(work, checkpoint, batches, device):
     data = make_loader(args.cache, "train", args.batch_size, workers=0, seed=args.seed, index=args.ssd_index)
     data.dataset.set_epoch(epoch + 1)
     wm, wb = options.mse_weight, options.bce_weight
-    print(f"Epoch {epoch} | {checkpoint} | {wm:g} x0 MSE + {wb:g} BCE | batch {args.batch_size}")
+    print(f"Epoch {epoch} | {checkpoint} | {wm:g} x0 MSE + {wb:g} BCE "
+          f"(occupied weight {args.occupied_weight:g}) | batch {args.batch_size}")
     show_validation(checkpoint.parent / "history.jsonl")
     # All three ranges consume a randint call, including the singleton [999,999].
     # Restore the same RNG state for paired Gaussian draws. BCE is independent
@@ -109,6 +111,7 @@ def probe(work, checkpoint, batches, device):
                 rollout_steps=1, gradient_steps=1, seed=args.seed + epoch + 1,
                 generated_bce=low == 0, deterministic_noise=False, conditioner=conditioner,
                 forward_min_timestep=low, activation_checkpoint=args.activation_checkpoint,
+                occupied_weight=args.occupied_weight,
                 prediction_type="x0", x0_clip=options.x0_clip, prepared=prepared,
                 remove_ground=options.ground_reconstruction.remove_ground_from_target)
             if low == 0:

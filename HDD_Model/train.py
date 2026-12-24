@@ -117,6 +117,7 @@ def build_spconv(args, device):
         architecture=FINE_GRID_SPCONV, latent_scale=1., x0_clip=8., prediction_type="x0",
         rollout_steps=1, gradient_steps=1, validation_steps=1, forward_timestep=args.forward_timestep,
         forward_min_timestep=t_min, point_offset_weight=0., mse_weight=mse_weight, bce_weight=bce_weight,
+        occupied_weight=getattr(args, "occupied_weight", 1.),
         activation_checkpoint=args.activation_checkpoint,
         ground_reconstruction=RadarReconstruction.ablation("B"), exact_in_gate_only=True,
         configuration_id=None, seed=args.seed, batch_size=args.batch_size,
@@ -134,6 +135,8 @@ def build_spconv(args, device):
                              "rollout_steps": 1, "prediction_type": "x0", "mse_weight": mse_weight,
                              "bce_weight": bce_weight, "latent_scale": 1., "x0_clip": 8.,
                              "ground_ablation": "B", "forward_timestep": args.forward_timestep}}
+    if options.occupied_weight != 1.:
+        identity["training"]["occupied_weight"] = options.occupied_weight
     if t_min:
         identity["training"]["forward_min_timestep"] = t_min
     if getattr(args, "ema_decay", None) is not None:
@@ -142,6 +145,17 @@ def build_spconv(args, device):
         identity["storage"] = "aura_ssd_index_v1"
         identity["training"]["activation_checkpoint"] = args.activation_checkpoint
     return decoder, conditioner, model, options, alpha, identity
+
+
+def validation_bce(validation, occupied_weight):
+    """Keep the original plain BCE for comparisons and weight only the positive term."""
+    plain = validation["validation_generated_bce"]
+    if occupied_weight == 1.:
+        return plain
+    occupied = validation["validation_occupied_voxels"]
+    sites = occupied + validation["validation_empty_voxels"]
+    occupied_sum = occupied * (validation["validation_occupied_bce"] or 0.)
+    return plain + (occupied_weight - 1.) * occupied_sum / max(sites, 1)
 
 
 def train_spconv(args, device):
@@ -227,8 +241,10 @@ def train_spconv(args, device):
     timestep = args.forward_timestep
     if timestep is None:
         timestep = f"uniform [{options.forward_min_timestep},999]"
+    bce_name = "wbce" if options.occupied_weight != 1. else "bce"
     print(f"Stage II {options.architecture}, 64/128/256 widths, one reverse step, 128-channel x0, "
-          f"{options.mse_weight:g} MSE + {options.bce_weight:g} BCE · "
+          f"{options.mse_weight:g} MSE + {options.bce_weight:g} {bce_name.upper()} "
+          f"(occupied weight {options.occupied_weight:g}) · "
           f"{len(train.dataset):,} train / {len(val.dataset):,} val examples · "
           f"forward t={timestep} · "
           f"completed {start - 1}/{args.epochs} epochs")
@@ -246,7 +262,7 @@ def train_spconv(args, device):
         if forward_frames != len(val.dataset) or validation["validation_frames"] != len(val.dataset):
             raise RuntimeError("Incomplete validation losses")
         val_mse = validation["x0_mse"] if combined else forward["x0_mse"]
-        val_bce = validation["validation_generated_bce"]
+        val_bce = validation_bce(validation, options.occupied_weight)
         val_loss = options.mse_weight * val_mse + options.bce_weight * val_bce
         validation.update(x0_mse=val_mse, generated_bce=val_bce, total_loss=val_loss)
         if validation["missing_cell_additions"]["frames"] != len(val.dataset):
@@ -265,7 +281,7 @@ def train_spconv(args, device):
         if ema is not None:
             extra["raw_validation"] = validation
             summary = (f"raw val IoU={validation['missing_cell_additions']['iou']:.2%} "
-                       f"bce={validation['generated_bce']:.5f} x0_mse={validation['x0_mse']:.5f} | EMA ")
+                       f"{bce_name}={validation['generated_bce']:.5f} x0_mse={validation['x0_mse']:.5f} | EMA ")
             print("Validating EMA on the same frames and noise seeds")
             validation = validate(ema, epoch, "EMA val")
         val_mse, val_bce, val_loss = validation["x0_mse"], validation["generated_bce"], validation["total_loss"]
@@ -288,22 +304,46 @@ def train_spconv(args, device):
         elapsed = time.perf_counter() - begin
         write_history(folder, {"epoch": epoch, "train": training, "validation": validation,
                                "seconds": elapsed, "best": selection, **extra})
+        plain = f"plain_bce={validation['validation_generated_bce']:.5f} " if options.occupied_weight != 1. else ""
         print(f"Epoch {epoch:03d} | train loss={training['total_loss']:.5f} "
-              f"x0_mse={training['x0_mse']:.5f} bce={training['generated_bce']:.5f} "
-              f"| {summary}val loss={val_loss:.5f} x0_mse={val_mse:.5f} bce={val_bce:.5f} "
+              f"x0_mse={training['x0_mse']:.5f} {bce_name}={training['generated_bce']:.5f} "
+              f"| {summary}val loss={val_loss:.5f} x0_mse={val_mse:.5f} {bce_name}={val_bce:.5f} {plain}"
               f"| val exact in-gate @0.5={score:.2%} | best={best:.2%} (epoch {best_epoch}) | {elapsed:.1f}s")
 
     best_path = folder / "best_in_gate_iou.ckpt"
     manifest = json.loads((args.cache / "manifest.json").read_text(encoding="utf-8"))
+    report = getattr(args, "report_thresholds", False)
+    if report and not best_path.is_file():
+        raise FileNotFoundError(f"Missing selected checkpoint at {best_path}")
     if best_path.is_file() and manifest["splits"].get("test"):
         selected = torch.load(best_path, map_location="cpu", weights_only=False)
+        if selected["identity"] != identity or selected["epoch"] != best_epoch:
+            raise RuntimeError("The selected checkpoint does not match this run")
         model.load_state_dict(selected["model"])
+        collector = None
+        if report:
+            from .occupancy_diagnostics import Scores, TransferredThreshold, report_thresholds
+            print(f"Selecting threshold on validation only for best epoch {best_epoch}")
+            scores = Scores()
+            reference = _evaluate(val, decoder, model, alpha, device, options, threshold=.5,
+                                  split="val", conditioner=conditioner, include_bce=True,
+                                  collect_additions=scores)
+            if reference["missing_cell_additions"]["frames"] != len(val.dataset):
+                raise RuntimeError("Incomplete threshold validation")
+            directory = folder / "thresholds"
+            directory.mkdir(exist_ok=True)
+            stats = scores.summarize(directory, reference)
+            threshold = stats["best_grid"]["threshold"]
+            print(f"Scoring test at 0.500 and validation-selected {threshold:.3f}")
+            collector = TransferredThreshold(threshold, device)
         result = _evaluate(loader("test"), decoder, model, alpha, device, options, threshold=.5,
-                           split="test", conditioner=conditioner, include_bce=False)
+                           split="test", conditioner=conditioner, include_bce=False, collect_additions=collector)
         if result["missing_cell_additions"]["frames"] != sum(s["count"] for s in manifest["splits"]["test"]):
             raise RuntimeError("Incomplete test evaluation")
         write_json(folder / "test.json", {"checkpoint_epoch": selected["epoch"], **result})
         print(f"Test exact in-gate @0.5={result['missing_cell_additions']['iou']:.2%}")
+        if report:
+            report_thresholds(folder, selected, stats, collector.summarize(result))
 
 
 def main():
@@ -327,12 +367,20 @@ def main():
     forward.add_argument("--forward-min-timestep", type=int, choices=range(1000), default=0, metavar="0–999",
                          help="Sample cosine forward timesteps uniformly from this value through 999")
     parser.add_argument("--equal-loss-weights", action="store_true", help="Use 1 MSE + 1 BCE for SpConv")
+    parser.add_argument("--occupied-weight", type=float, default=1.,
+                        help="Multiplier for occupied BCE terms, with mean over all eligible voxels")
+    parser.add_argument("--report-thresholds", action="store_true",
+                        help="After training, evaluate 0.5 and the validation-selected threshold on test")
     parser.add_argument("--ema-decay", type=float, help="Track EMA and select by EMA validation IoU")
     parser.add_argument("--benchmark-frames", type=int, default=0)
     parser.add_argument("--spconv-speed", choices=("original", "serial", "batched"), default="original")
     parser.add_argument("--benchmark-resume", action="store_true")
     parser.add_argument("--best-copy", type=Path)
     args = parser.parse_args()
+    if not 0 < args.occupied_weight < float("inf") or (args.occupied_weight != 1. and args.phase != "spconv"):
+        parser.error("--occupied-weight requires SpConv and a finite positive weight")
+    if args.report_thresholds and (args.phase != "spconv" or args.benchmark_frames):
+        parser.error("--report-thresholds requires SpConv training")
     if args.ema_decay is not None and (not 0 < args.ema_decay < 1 or args.phase != "spconv" or args.benchmark_frames):
         parser.error("--ema-decay requires SpConv training and a decay strictly between 0 and 1")
     if args.benchmark_resume and not (args.ssd_index and args.benchmark_frames and args.phase == "spconv"):
@@ -358,6 +406,8 @@ def main():
         parser.error("SSD index belongs to a different cache")
     manifest = json.loads((args.cache / "manifest.json").read_text(encoding="utf-8"))
     required = ("train",) if args.benchmark_frames else ("train", "val")
+    if args.report_thresholds:
+        required += ("test",)
     if any(not manifest["splits"].get(split) for split in required):
         parser.error("The cache has no usable examples in a required split")
     if not torch.cuda.is_available():
