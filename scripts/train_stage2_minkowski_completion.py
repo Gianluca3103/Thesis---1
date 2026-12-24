@@ -758,7 +758,7 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
               *, threshold: float | None, split: str, conditioner=None,
               compute_chamfer: bool = False, loss_only: bool = False,
               include_bce: bool = True, tune_iou: bool = False, include_forward_mse=False,
-              collect_additions=None) -> dict:
+              collect_additions=None, collect_views=None) -> dict:
     """Evaluate generated occupancy losses, metrics, or a calibration sweep."""
     zero_latent = getattr(args, "zero_latent", False)
     if zero_latent and include_forward_mse:
@@ -938,6 +938,9 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                 eligible = ~observed_at_gate
                 if collect_additions is not None:
                     collect_additions(probability[eligible], clean_at_gate[eligible])
+                if collect_views is not None:
+                    batch_ids = fine[eligible, 0] if prepared is not None else eligible.long()
+                    collect_views(rows, batch_ids, probability[eligible], clean_at_gate[eligible])
                 predicted = (probability >= threshold) & eligible
                 target = clean_at_gate & eligible
                 exact_counts += torch.stack((predicted.sum(), target.sum(), (predicted & target).sum()))

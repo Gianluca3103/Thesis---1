@@ -7,8 +7,8 @@ OLD="$WORK/aeva20_5_5_100_x0_t999"
 CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 exec 9>"$WORK/.pipeline.lock"
 if ! flock -n 9; then
-  if [[ "${1:-}" == "--ablation-f" && "${AURA_WAIT:-0}" == 1 ]]; then
-    echo "$(date -Is) | Waiting for the current AURA job to finish before starting F"
+  if [[ ( "${1:-}" == "--ablation-f" || "${1:-}" == "--compare-thresholds" ) && "${AURA_WAIT:-0}" == 1 ]]; then
+    echo "$(date -Is) | Waiting for the current AURA job to finish before starting $1"
     flock 9
   else
     echo "An AURA job is running"
@@ -34,6 +34,7 @@ if [[ "${1:-}" == "--gradients" ]]; then
   exit 0
 fi
 if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" || "${1:-}" == "--diagnose-bc" ||
+      "${1:-}" == "--compare-thresholds" ||
       "${1:-}" == "--weighted-c" || "${1:-}" == "--ablation-f" ]]; then
   mkdir -p "$TMPDIR" "$SSD2/Gianluca"
   HASH=$(sha256sum "$WORK/cache/manifest.json" | cut -d' ' -f1)
@@ -51,6 +52,10 @@ else:
 ' "$WORK/aeva20_5_5_100_x0_cosine/benchmarks")
   if [[ "${1:-}" == "--diagnose-bc" ]]; then
     "$STAGE2_PY" -u -m HDD_Model.occupancy_diagnostics --work "$WORK" --inputs "$MODE"
+    exit 0
+  fi
+  if [[ "${1:-}" == "--compare-thresholds" ]]; then
+    "$STAGE2_PY" -u -m HDD_Model.compare_thresholds --work "$WORK" --inputs "$MODE"
     exit 0
   fi
   echo "Batch 4 | workers 2 | activation checkpointing off | inputs $MODE"
