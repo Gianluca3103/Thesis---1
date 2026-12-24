@@ -317,8 +317,9 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
             output = (checkpoint(model, *inputs, use_reentrant=False)
                       if activation_checkpoint and gradient_steps else model(*inputs))
             return output.clamp(-x0_clip, x0_clip)
-    # A one-step rollout predicts x0 directly from the full-noise endpoint.
-    schedule = torch.linspace(999, 0, steps, device=parents.device).round().long()
+    # The one-step WBCE path only uses the endpoint time embedding. It needs no alpha table.
+    schedule = ((parents.new_full((), 999, dtype=torch.long),) if steps == 1 else
+                torch.linspace(999, 0, steps, device=parents.device).round().long())
     if steps > 1 and not bool((schedule[:-1] > schedule[1:]).all()):
         raise ValueError("Sampling steps must be distinct")
     channels = getattr(model, "diffusion_channels", faulty.shape[1])
@@ -349,6 +350,8 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
                       step.expand(len(frame_ids)))
             prediction = (checkpoint(model, *inputs, use_reentrant=False)
                           if retain_grad and activation_checkpoint else model(*inputs))
+            if steps == 1:
+                return prediction.clamp(-x0_clip, x0_clip)
             alpha = alpha_bars[step]
             if prediction_type == "x0":
                 x0 = prediction.clamp(-x0_clip, x0_clip)
@@ -416,23 +419,25 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             rollout_steps, gradient_steps, seed, generated_bce,
             deterministic_noise: bool, conditioner=None,
             forward_timestep: int | None = None, forward_min_timestep: int = 0,
-            occupied_weight: float = 1., zero_latent: bool = False,
+            occupied_weight: float = 1., zero_latent: bool = False, occupancy_only: bool = False,
             diagnostics: bool = False, activation_checkpoint: bool = False,
             batch_counts: tuple[int, int, int, int] | None = None, prediction_type: str = "epsilon",
             x0_clip: float = 2.0, point_offset_weight: float = 0.0,
             remove_ground: bool = False, ground_penalty_weight: float = 0.0, prepared=None):
     fast = hasattr(conditioner, "prepare_fine_batch")
+    occupancy_only = occupancy_only or zero_latent
     if prepared is None:
-        prepared = _prepare(rows, autoencoder, device, training_target=not zero_latent,
+        prepared = _prepare(rows, autoencoder, device, training_target=not occupancy_only,
                             conditioner=conditioner)
     if prepared is None:
         return None
     (fine, parents, target, clean_present, faulty, faulty_present, radar,
      clean_at_gate, observed_at_gate) = prepared
     reduction = "sum" if batch_counts is not None else "mean"
-    if zero_latent:
-        if not generated_bce or diagnostics or point_offset_weight or ground_penalty_weight:
-            raise ValueError("AURA F requires occupancy-only training")
+    if occupancy_only:
+        if (not generated_bce or diagnostics or point_offset_weight or ground_penalty_weight
+                or rollout_steps != 1 or gradient_steps != 1 or prediction_type != "x0"):
+            raise ValueError("AURA F/G require one differentiable occupancy pass and no other loss")
         # No clean encoding, no forward corruption, no auxiliary regression.
         mse = faulty.new_zeros(())
     else:
@@ -459,7 +464,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
         gate_logits = (decoded.logits if fast and decoded.coordinates is fine else
                        gather_logits(decoded.coordinates, decoded.logits, fine))
         occupied = conditioner.occupied if fast else _occupied_at_gate
-        if zero_latent:
+        if occupancy_only:
             clean_at_gate = occupied(rows, fine, device, _target_name(rows))
         if remove_ground:
             is_ground = ground_only(clean_at_gate, occupied(rows, fine, device, "full_clean_xyz"))
@@ -471,7 +476,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                                  occupied_weight, reduction)
             if batch_counts is not None:
                 bce = bce / max(batch_counts[1], 1)
-        elif zero_latent:
+        elif occupancy_only:
             # An entirely observed microbatch contributes no gradient.
             bce = gate_logits.sum() * 0.
     detail = {} if logits_needed and remove_ground else None
@@ -649,6 +654,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         forward_min_timestep=getattr(args, "forward_min_timestep", 0),
         occupied_weight=getattr(args, "occupied_weight", 1.),
         zero_latent=getattr(args, "zero_latent", False),
+        occupancy_only=getattr(args, "occupancy_only", False),
         gradient_steps=args.gradient_steps if optimizer is not None else 0,
         seed=args.seed + epoch if optimizer is not None else args.seed,
         generated_bce=optimizer is not None and args.bce_weight > 0,
@@ -720,7 +726,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     if frames == 0:
         raise RuntimeError(f"No radar-gated partial-loss frames in {label}")
     result = {"frames": frames, "generated_bce": bce_total / frames, "total_loss": total / frames}
-    if not loss_options["zero_latent"]:
+    if not (loss_options["occupancy_only"] or loss_options["zero_latent"]):
         result[f"{mse_prefix}_mse"] = mse_total / frames
     if offset_weight:
         result["point_offset_loss"] = offset_total / frames
@@ -761,8 +767,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
               collect_additions=None, collect_views=None) -> dict:
     """Evaluate generated occupancy losses, metrics, or a calibration sweep."""
     zero_latent = getattr(args, "zero_latent", False)
-    if zero_latent and include_forward_mse:
-        raise ValueError("Forward MSE is disabled for AURA F")
+    if (zero_latent or getattr(args, "occupancy_only", False)) and include_forward_mse:
+        raise ValueError("Forward MSE is disabled for AURA F/G")
     if loss_only and (threshold is None or compute_chamfer or not include_bce):
         raise ValueError("Loss-only validation requires BCE, a fixed threshold, and no Chamfer scoring")
     if tune_iou and (threshold is None or loss_only or compute_chamfer):

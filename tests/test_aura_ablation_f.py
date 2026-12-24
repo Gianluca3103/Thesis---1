@@ -1,4 +1,4 @@
-"""Verify that AURA F only trains and evaluates the occupancy path."""
+"""Verify the zero and Gaussian inputs to the occupancy-only AURA ablations."""
 
 import unittest
 from types import SimpleNamespace
@@ -14,7 +14,7 @@ from models.radar_lidar_stage2.radar_ground_targets import RadarReconstruction
 class Inputs:
     def prepare_fine_batch(self, rows, autoencoder, device, training_target):
         if training_target:
-            raise AssertionError("F must not encode a clean target")
+            raise AssertionError("Occupancy-only training must not encode a clean target")
         sites = torch.tensor([[0, x, 1, 1] for x in range(4)])
         observed = torch.tensor([False, False, False, True])
         faulty = torch.zeros(4, 256)
@@ -40,7 +40,7 @@ class Model(torch.nn.Module):
         return latent + self.bias[:, None] * radar[:, :128]
 
 
-class AblationFTest(unittest.TestCase):
+class OccupancyOnlyTest(unittest.TestCase):
     def setUp(self):
         self.model = Model()
         self.decoder = torch.nn.Linear(256, 1, bias=False).requires_grad_(False)
@@ -94,3 +94,50 @@ class AblationFTest(unittest.TestCase):
                 self.assertEqual(result["missing_cell_additions"]["iou"], .5)
                 self.assertNotIn("x0_mse", result)
         self.check_calls(2)
+
+    def test_gaussian_pass_matches_weighted_c_occupancy_gradient(self):
+        device = torch.device("cpu")
+        kwargs = dict(latent_scale=1., rollout_steps=1, gradient_steps=1, seed=3,
+                      generated_bce=True, deterministic_noise=False, conditioner=self.inputs,
+                      prediction_type="x0", remove_ground=True, occupied_weight=3.5, x0_clip=8.)
+        # C has a separate clean-latent MSE pass. Compare just its occupancy derivative.
+        prepared = list(self.inputs.prepare_fine_batch(self.rows, self.decoder, device, False))
+        prepared[2] = torch.ones(4, 256)
+        prepared[3] = prepared[7] = self.rows[0]["radar_target_xyz"]
+        self.model.latent_compressor = torch.nn.Linear(256, 128, bias=False)
+        with patch.object(stage, "decode_codes", self.decode):
+            _, reference, _ = stage._losses(
+                self.rows, self.decoder, self.model, torch.linspace(.999, .001, 1000), device,
+                forward_timestep=999, prepared=prepared, **kwargs)
+            self.assertEqual(len(self.model.calls), 2)
+            expected_noise, _ = self.model.calls[-1]
+            params = (self.model.bias, self.model.latent_expander.weight)
+            expected_gradients = torch.autograd.grad(reference, params)
+            self.model.calls.clear()
+            with patch.object(stage, "_diffusion_regression", side_effect=AssertionError), \
+                    patch("torch.linspace", side_effect=AssertionError):
+                mse, loss, _ = stage._losses(self.rows, self.decoder, self.model, None, device,
+                                             occupancy_only=True, **kwargs)
+        self.assertEqual(len(self.model.calls), 1)
+        noise, time = self.model.calls[0]
+        self.assertEqual(time.tolist(), [999])
+        self.assertEqual(noise.shape, (4, 128))
+        self.assertGreater(noise.std().item(), .5)
+        torch.testing.assert_close(noise, expected_noise)
+        self.assertEqual(mse.item(), 0.)
+        torch.testing.assert_close(loss, reference)
+        torch.testing.assert_close(torch.autograd.grad(loss, params), expected_gradients)
+
+    def test_g_reuses_frame_noise_for_metrics_and_changes_it_with_seed(self):
+        args = SimpleNamespace(architecture="test", latent_scale=1., validation_steps=1,
+                               occupancy_only=True, zero_latent=False, prediction_type="x0",
+                               exact_in_gate_only=True, ground_reconstruction=RadarReconstruction.ablation("B"))
+        with patch.object(stage, "decode_codes", self.decode):
+            for args.seed, split in [(10, "val"), (10, "test"), (11, "val")]:
+                result = stage._evaluate(
+                    [self.rows], self.decoder, self.model, None, torch.device("cpu"), args,
+                    threshold=.5, split=split, conditioner=self.inputs, include_bce=split == "val")
+                self.assertNotIn("x0_mse", result)
+        first, second, third = self.model.calls
+        torch.testing.assert_close(first[0], second[0])
+        self.assertFalse(torch.equal(first[0], third[0]))

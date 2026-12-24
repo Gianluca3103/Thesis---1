@@ -114,16 +114,17 @@ def build_spconv(args, device):
     t_min = getattr(args, "forward_min_timestep", 0)
     mse_weight, bce_weight = (1., 1.) if getattr(args, "equal_loss_weights", False) else (.5, 1.5)
     zero_latent = getattr(args, "ablation_f", False)
-    if zero_latent:
+    occupancy_only = zero_latent or getattr(args, "ablation_g", False)
+    if occupancy_only:
         mse_weight, bce_weight = 0., 1.
-        # Keep the same state-dict layout. F only needs the 128 -> 256 expander.
+        # Both F and G bypass the clean target compressor and train the expander.
         model.latent_compressor.requires_grad_(False)
     options = SimpleNamespace(
         architecture=FINE_GRID_SPCONV, latent_scale=1., x0_clip=8., prediction_type="x0",
         rollout_steps=1, gradient_steps=1, validation_steps=1, forward_timestep=args.forward_timestep,
         forward_min_timestep=t_min, point_offset_weight=0., mse_weight=mse_weight, bce_weight=bce_weight,
         occupied_weight=getattr(args, "occupied_weight", 1.),
-        zero_latent=zero_latent,
+        zero_latent=zero_latent, occupancy_only=occupancy_only,
         activation_checkpoint=args.activation_checkpoint,
         ground_reconstruction=RadarReconstruction.ablation("B"), exact_in_gate_only=True,
         configuration_id=None, seed=args.seed, batch_size=args.batch_size,
@@ -131,7 +132,7 @@ def build_spconv(args, device):
         benchmark_frames=args.benchmark_frames,
         benchmark_timing=True, mirror_yaw_augmentation=False,
     )
-    alpha = None if zero_latent else cosine_alpha_bars(device=device)
+    alpha = None if occupancy_only else cosine_alpha_bars(device=device)
     identity = {"dataset": manifest_hash, "grid": asdict(GRID),
                 "architecture": FINE_GRID_SPCONV, "widths": [64, 128, 256],
                 "lidar_checkpoint_sha256": clean_hash, "faulty_lidar_checkpoint_sha256": sha256(faulty),
@@ -143,6 +144,9 @@ def build_spconv(args, device):
                              "ground_ablation": "B", "forward_timestep": args.forward_timestep}}
     if zero_latent:
         identity["training"].update(ablation="F", zero_latent=True, input_timestep=999)
+    elif occupancy_only:
+        identity["training"].update(ablation="G", zero_latent=False, input_timestep=999,
+                                    input_noise="gaussian")
     if options.occupied_weight != 1.:
         identity["training"]["occupied_weight"] = options.occupied_weight
     if t_min:
@@ -250,9 +254,13 @@ def train_spconv(args, device):
     if timestep is None:
         timestep = f"uniform [{options.forward_min_timestep},999]"
     bce_name = "wbce" if options.occupied_weight != 1. else "bce"
-    direct = options.zero_latent
-    mode = ("F, one pass, zero 128-channel input, no diffusion, no MSE, " if direct else
-            f"one reverse step, 128-channel x0, forward t={timestep}, {options.mse_weight:g} MSE + ")
+    occupancy_only = options.occupancy_only
+    if options.zero_latent:
+        mode = "F, one pass, zero 128-channel input, no diffusion, no MSE, "
+    elif occupancy_only:
+        mode = "G, one denoising pass, 128-channel Gaussian noise, t=999, no forward noising or MSE, "
+    else:
+        mode = f"one reverse step, 128-channel x0, forward t={timestep}, {options.mse_weight:g} MSE + "
     print(f"Stage II {options.architecture}, 64/128/256 widths, {mode}"
           f"{options.bce_weight:g} {bce_name.upper()} "
           f"(occupied weight {options.occupied_weight:g}) · "
@@ -260,11 +268,11 @@ def train_spconv(args, device):
           f"completed {start - 1}/{args.epochs} epochs")
 
     def mse_text(metrics):
-        return "" if direct else f"x0_mse={metrics['x0_mse']:.5f} "
+        return "" if occupancy_only else f"x0_mse={metrics['x0_mse']:.5f} "
 
     def validate(network, epoch, label):
-        combined = not direct and speed != "original"
-        if not direct and not combined:
+        combined = not occupancy_only and speed != "original"
+        if not occupancy_only and not combined:
             forward = _epoch(val, decoder, network, None, alpha, device, options, epoch,
                              label=f"{label} x0 MSE {epoch:03d}", conditioner=conditioner, batch_total=len(val))
         validation = _evaluate(val, decoder, network, alpha, device, options, threshold=.5,
@@ -274,7 +282,7 @@ def train_spconv(args, device):
             raise RuntimeError("Incomplete validation losses")
         val_bce = validation_bce(validation, options.occupied_weight)
         val_loss = options.bce_weight * val_bce
-        if not direct:
+        if not occupancy_only:
             forward_frames = validation["forward_frames"] if combined else forward["frames"]
             if forward_frames != len(val.dataset):
                 raise RuntimeError("Incomplete validation MSE")
@@ -299,7 +307,7 @@ def train_spconv(args, device):
             extra["raw_validation"] = validation
             summary = (f"raw val IoU={validation['missing_cell_additions']['iou']:.2%} "
                        f"{bce_name}={validation['generated_bce']:.5f} {mse_text(validation)}| EMA ")
-            print("Validating EMA on the same frames" + ("" if direct else " and noise seeds"))
+            print("Validating EMA on the same frames" + ("" if options.zero_latent else " and noise seeds"))
             validation = validate(ema, epoch, "EMA val")
         val_bce, val_loss = validation["generated_bce"], validation["total_loss"]
         score = validation["missing_cell_additions"]["iou"]
@@ -384,8 +392,10 @@ def main():
     forward.add_argument("--forward-min-timestep", type=int, choices=range(1000), default=0, metavar="0–999",
                          help="Sample cosine forward timesteps uniformly from this value through 999")
     parser.add_argument("--equal-loss-weights", action="store_true", help="Use 1 MSE + 1 BCE for SpConv")
-    parser.add_argument("--ablation-f", action="store_true",
-                        help="Zero latent input, one SpConv pass, occupancy loss only")
+    forward.add_argument("--ablation-f", action="store_true",
+                         help="Zero latent input, one SpConv pass, occupancy loss only")
+    forward.add_argument("--ablation-g", action="store_true",
+                         help="Pure Gaussian input, one SpConv pass, occupancy loss only")
     parser.add_argument("--occupied-weight", type=float, default=1.,
                         help="Multiplier for occupied BCE terms, with mean over all eligible voxels")
     parser.add_argument("--report-thresholds", action="store_true",
@@ -396,9 +406,8 @@ def main():
     parser.add_argument("--benchmark-resume", action="store_true")
     parser.add_argument("--best-copy", type=Path)
     args = parser.parse_args()
-    if args.ablation_f and (args.phase != "spconv" or args.equal_loss_weights or
-                            args.forward_timestep is not None or args.forward_min_timestep):
-        parser.error("--ablation-f requires SpConv without diffusion or --equal-loss-weights")
+    if (args.ablation_f or args.ablation_g) and (args.phase != "spconv" or args.equal_loss_weights):
+        parser.error("Ablations F/G require SpConv with only the occupancy loss")
     if not 0 < args.occupied_weight < float("inf") or (args.occupied_weight != 1. and args.phase != "spconv"):
         parser.error("--occupied-weight requires SpConv and a finite positive weight")
     if args.report_thresholds and (args.phase != "spconv" or args.benchmark_frames):

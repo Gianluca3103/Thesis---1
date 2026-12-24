@@ -21,6 +21,7 @@ LABELS = {
     "cosine_t700_999_equal": "t700-999_equal", "t999_B_equal": "B",
     "t999_C_equal_ema": "C_EMA", "t999_C_ema_pos3p5": "C_weighted_EMA",
     "F_zero_wbce_ema_pos3p5": "F_EMA",
+    "G_noise_wbce_ema_pos3p5": "G_EMA",
 }
 
 
@@ -38,7 +39,7 @@ def checkpoints(work):
             paths.insert(0, roots[tag] / "best_in_gate_iou.ckpt")
         path = next((p for p in paths if p.is_file() and p.stat().st_size), None)
         if path is None:
-            if tag in roots or not tag.startswith("cosine_t700"):
+            if tag in roots or not tag.startswith(("cosine_t700", "G_noise")):
                 print(f"{label} | no saved best checkpoint found")
             continue
         digest = sha256(path)
@@ -247,14 +248,19 @@ def run(work, inputs, workers, device):
               f"{row['test_validation_selected_recall']:7.2%} {row['test_pr_auc']:7.4f} "
               f"{row['test_oracle_iou']:7.2%} {row['test_oracle_threshold']:8.3f}")
     print("Oracle and Test thr use test labels for tuning. Use Test@val for the held-out comparison.")
-    if {"F_EMA", "C_weighted_EMA"} <= results.keys():
-        delta = paired_deltas(results["C_weighted_EMA"]["test"]["scene_counts"],
-                              results["F_EMA"]["test"]["scene_counts"])
-        write_json(output / "F_minus_weighted_C.json", delta)
+    for candidate, reference_label, name in (
+            ("F_EMA", "C_weighted_EMA", "F_minus_weighted_C"),
+            ("G_EMA", "F_EMA", "G_minus_F"),
+            ("G_EMA", "C_weighted_EMA", "G_minus_weighted_C")):
+        if not {candidate, reference_label} <= results.keys():
+            continue
+        delta = paired_deltas(results[reference_label]["test"]["scene_counts"],
+                              results[candidate]["test"]["scene_counts"])
+        write_json(output / f"{name}.json", delta)
         for mode, value in delta.items():
             ci = value["ci95_pp"]
             interval = f" | paired scene bootstrap 95% CI [{ci[0]:+.2f}, {ci[1]:+.2f}] pp" if ci else ""
-            print(f"F minus weighted C | {mode} | {value['delta_pp']:+.2f} pp{interval}")
+            print(f"{name.replace('_', ' ')} | {mode} | {value['delta_pp']:+.2f} pp{interval}")
     print(f"Results in {output}")
     if errors:
         raise RuntimeError(f"Failed runs: {', '.join(errors)}. See {output / 'errors.json'}")
