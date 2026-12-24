@@ -6,7 +6,15 @@ WORK="$SSD2/FZI_AURA_AEVA_Stage2"
 OLD="$WORK/aeva20_5_5_100_x0_t999"
 CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 exec 9>"$WORK/.pipeline.lock"
-flock -n 9 || { echo "An AURA job is running"; exit 1; }
+if ! flock -n 9; then
+  if [[ "${1:-}" == "--ablation-f" && "${AURA_WAIT:-0}" == 1 ]]; then
+    echo "$(date -Is) | Waiting for the current AURA job to finish before starting F"
+    flock 9
+  else
+    echo "An AURA job is running"
+    exit 1
+  fi
+fi
 if pgrep -u "$USER" -f '[H]DD_Model.train spconv|[H]DD_Model.train as trainer|[t]rainer.main\(\).*spconv' >/dev/null; then
   echo "Stop the current SpConv training process before resuming"
   exit 1
@@ -25,7 +33,8 @@ if [[ "${1:-}" == "--gradients" ]]; then
   "$STAGE2_PY" -u -m HDD_Model.gradient_probe --work "$WORK" "$@"
   exit 0
 fi
-if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" || "${1:-}" == "--diagnose-bc" || "${1:-}" == "--weighted-c" ]]; then
+if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" || "${1:-}" == "--diagnose-bc" ||
+      "${1:-}" == "--weighted-c" || "${1:-}" == "--ablation-f" ]]; then
   mkdir -p "$TMPDIR" "$SSD2/Gianluca"
   HASH=$(sha256sum "$WORK/cache/manifest.json" | cut -d' ' -f1)
   MODE=$("$STAGE2_PY" -c '
@@ -46,17 +55,23 @@ else:
   fi
   echo "Batch 4 | workers 2 | activation checkpointing off | inputs $MODE"
 fi
-if [[ "${1:-}" == "--weighted-c" ]]; then
-  TAG=t999_C_ema_pos3p5
+if [[ "${1:-}" == "--weighted-c" || "${1:-}" == "--ablation-f" ]]; then
+  if [[ "$1" == "--ablation-f" ]]; then
+    TAG=F_zero_wbce_ema_pos3p5
+    EXTRA=(--ablation-f)
+  else
+    TAG=t999_C_ema_pos3p5
+    EXTRA=(--forward-timestep 999 --equal-loss-weights)
+  fi
   RUN="$WORK/aeva20_5_5_100_x0_$TAG"
   BEST="$SSD2/Gianluca/$TAG.ckpt"
   mkdir -p "$RUN"
-  echo "$(date -Is) | Experiment C | EMA | occupied weight 3.5 | best -> $BEST"
+  echo "$(date -Is) | Experiment $TAG | EMA | occupied weight 3.5 | best -> $BEST"
   "$STAGE2_PY" -u -m HDD_Model.train spconv --cache "$WORK/cache" \
     --ssd-index "$WORK/ssd_index/$HASH" --encoders "$OLD/models/autoencoders" \
     --output "$RUN/models" --batch-size 4 --workers 2 --spconv-speed "$MODE" \
-    --epochs 60 --seed 3103 --lr 0.0001 --forward-timestep 999 --ema-decay 0.999 \
-    --equal-loss-weights --occupied-weight 3.5 --report-thresholds --best-copy "$BEST" \
+    --epochs 60 --seed 3103 --lr 0.0001 --ema-decay 0.999 "${EXTRA[@]}" \
+    --occupied-weight 3.5 --report-thresholds --best-copy "$BEST" \
     2>&1 | tee -a "$RUN/training.log"
   exit 0
 fi

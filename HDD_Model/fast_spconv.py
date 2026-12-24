@@ -113,6 +113,7 @@ class FastInputs:
 def check_equivalence(train, val, decoder, model, alpha, device, args, candidate):
     """Run before the timed trial with the real frozen checkpoints. No optimizer step."""
     from scripts.train_stage2_minkowski_completion import _epoch, _evaluate, _losses, _prepare
+    direct = getattr(args, "zero_latent", False)
 
     def samples(dataset, batch):
         size = min(args.batch_size, len(dataset))
@@ -127,6 +128,7 @@ def check_equivalence(train, val, decoder, model, alpha, device, args, candidate
             deterministic_noise=False, conditioner=encoder, forward_timestep=args.forward_timestep,
             forward_min_timestep=getattr(args, "forward_min_timestep", 0),
             occupied_weight=getattr(args, "occupied_weight", 1.),
+            zero_latent=direct,
             activation_checkpoint=args.activation_checkpoint, prediction_type="x0",
             x0_clip=args.x0_clip, remove_ground=True)
         (args.mse_weight * mse + args.bce_weight * bce).backward()
@@ -141,11 +143,11 @@ def check_equivalence(train, val, decoder, model, alpha, device, args, candidate
     model.train()
     for i in range(2):
         rows = samples(train, i)
-        expected = tuple(v.cpu() for v in _prepare(rows, decoder, device, training_target=True,
-                                                   conditioner=original))
-        actual = _prepare(rows, decoder, device, training_target=True, conditioner=candidate)
+        expected = tuple(v.cpu() if v is not None else None for v in _prepare(
+            rows, decoder, device, training_target=not direct, conditioner=original))
+        actual = _prepare(rows, decoder, device, training_target=not direct, conditioner=candidate)
         for ref, out in zip(expected, actual):
-            close(ref, out.cpu())
+            close(ref, out.cpu() if out is not None else None)
         del actual, expected
         ref_losses, ref_grad = backward(rows, original)
         losses, grad = backward(rows, candidate)
@@ -153,13 +155,15 @@ def check_equivalence(train, val, decoder, model, alpha, device, args, candidate
         close(ref_grad, grad)
 
     batches = [samples(val, i) for i in range(4)]
-    forward = _epoch(batches, decoder, model, None, alpha, device, args, 1,
-                     label="Reference x0", conditioner=original)
+    if not direct:
+        forward = _epoch(batches, decoder, model, None, alpha, device, args, 1,
+                         label="Reference x0", conditioner=original)
     reference = _evaluate(batches, decoder, model, alpha, device, args, threshold=.5, split="val",
                           conditioner=original, include_bce=True)
     joint = _evaluate(batches, decoder, model, alpha, device, args, threshold=.5, split="val",
-                      conditioner=candidate, include_bce=True, include_forward_mse=True)
-    close(forward["x0_mse"], joint["x0_mse"])
+                      conditioner=candidate, include_bce=True, include_forward_mse=not direct)
+    if not direct:
+        close(forward["x0_mse"], joint["x0_mse"])
     for key in ("validation_generated_bce", "validation_occupied_bce", "validation_empty_bce"):
         close(reference[key], joint[key])
     for key in ("missing_cell_additions", "validation_occupied_voxels", "validation_empty_voxels"):

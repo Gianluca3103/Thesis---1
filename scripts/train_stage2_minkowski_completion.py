@@ -300,12 +300,23 @@ def _prepare(rows: list[dict], autoencoder, device: torch.device,
 def _sample(model, parents, faulty, present, radar, alpha_bars,
             frame_ids, *, steps: int, seed: int, gradient_steps: int,
             activation_checkpoint: bool = False, prediction_type: str = "epsilon",
-            x0_clip: float = 2.0, site_counts=None):
-    """Full-noise DDIM; only final gradient_steps retain an autograd graph."""
+            x0_clip: float = 2.0, site_counts=None, zero_latent=False):
+    """Full-noise DDIM, or a single deterministic occupancy pass for AURA F."""
     if prediction_type not in ("epsilon", "x0"):
         raise ValueError(f"Unknown Stage II prediction type: {prediction_type}")
     if steps < 1 or (steps == 1 and prediction_type != "x0"):
         raise ValueError("A single denoising step requires direct x0 prediction")
+    if zero_latent:
+        if steps != 1:
+            raise ValueError("Zero latent requires a single pass")
+        # Retain C's constant time embedding and channel layout without a noise schedule.
+        zeros = faulty.new_zeros((len(parents), model.diffusion_channels))
+        time_tag = parents.new_full((len(frame_ids),), 999, dtype=torch.long)
+        inputs = (parents, zeros, faulty, radar, present, time_tag)
+        with torch.set_grad_enabled(gradient_steps > 0):
+            output = (checkpoint(model, *inputs, use_reentrant=False)
+                      if activation_checkpoint and gradient_steps else model(*inputs))
+            return output.clamp(-x0_clip, x0_clip)
     # A one-step rollout predicts x0 directly from the full-noise endpoint.
     schedule = torch.linspace(999, 0, steps, device=parents.device).round().long()
     if steps > 1 and not bool((schedule[:-1] > schedule[1:]).all()):
@@ -360,23 +371,10 @@ def _occupancy_bce(logits, targets, occupied_weight, reduction):
         logits, targets.float(), pos_weight=positive, reduction=reduction)
 
 
-def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
-            rollout_steps, gradient_steps, seed, generated_bce,
-            deterministic_noise: bool, conditioner=None,
-            forward_timestep: int | None = None, forward_min_timestep: int = 0,
-            occupied_weight: float = 1.,
-            diagnostics: bool = False, activation_checkpoint: bool = False,
-            batch_counts: tuple[int, int, int, int] | None = None, prediction_type: str = "epsilon",
-            x0_clip: float = 2.0, point_offset_weight: float = 0.0,
-            remove_ground: bool = False, ground_penalty_weight: float = 0.0, prepared=None):
-    fast = hasattr(conditioner, "prepare_fine_batch")
-    if prepared is None:
-        prepared = _prepare(rows, autoencoder, device, training_target=True,
-                            conditioner=conditioner)
-    if prepared is None:
-        return None
-    (fine, parents, target, clean_present, faulty, faulty_present, radar,
-     clean_at_gate, observed_at_gate) = prepared
+def _diffusion_regression(rows, model, alpha_bars, device, parents, target, faulty, radar,
+                          faulty_present, *, deterministic_noise, seed, forward_min_timestep,
+                          forward_timestep, latent_scale, activation_checkpoint, prediction_type,
+                          reduction, batch_counts):
     generator = None
     if deterministic_noise:
         digest = hashlib.blake2b(
@@ -404,7 +402,6 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
     predicted = (checkpoint(model, *inputs, use_reentrant=False)
                  if activation_checkpoint and torch.is_grad_enabled()
                  else model(*inputs))
-    reduction = "sum" if batch_counts is not None else "mean"
     expected = clean_latent if prediction_type == "x0" else epsilon
     if prediction_type == "x0":
         # Keep the MSE target in the frozen encoder's space even when the bottleneck is learned.
@@ -412,6 +409,39 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
     mse = F.mse_loss(predicted, expected, reduction=reduction)
     if batch_counts is not None:
         mse = mse / (batch_counts[0] * predicted.shape[1])
+    return mse, predicted, expected, batch_time
+
+
+def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
+            rollout_steps, gradient_steps, seed, generated_bce,
+            deterministic_noise: bool, conditioner=None,
+            forward_timestep: int | None = None, forward_min_timestep: int = 0,
+            occupied_weight: float = 1., zero_latent: bool = False,
+            diagnostics: bool = False, activation_checkpoint: bool = False,
+            batch_counts: tuple[int, int, int, int] | None = None, prediction_type: str = "epsilon",
+            x0_clip: float = 2.0, point_offset_weight: float = 0.0,
+            remove_ground: bool = False, ground_penalty_weight: float = 0.0, prepared=None):
+    fast = hasattr(conditioner, "prepare_fine_batch")
+    if prepared is None:
+        prepared = _prepare(rows, autoencoder, device, training_target=not zero_latent,
+                            conditioner=conditioner)
+    if prepared is None:
+        return None
+    (fine, parents, target, clean_present, faulty, faulty_present, radar,
+     clean_at_gate, observed_at_gate) = prepared
+    reduction = "sum" if batch_counts is not None else "mean"
+    if zero_latent:
+        if not generated_bce or diagnostics or point_offset_weight or ground_penalty_weight:
+            raise ValueError("AURA F requires occupancy-only training")
+        # No clean encoding, no forward corruption, no auxiliary regression.
+        mse = faulty.new_zeros(())
+    else:
+        mse, predicted, expected, batch_time = _diffusion_regression(
+            rows, model, alpha_bars, device, parents, target, faulty, radar, faulty_present,
+            deterministic_noise=deterministic_noise, seed=seed, forward_min_timestep=forward_min_timestep,
+            forward_timestep=forward_timestep, latent_scale=latent_scale,
+            activation_checkpoint=activation_checkpoint, prediction_type=prediction_type,
+            reduction=reduction, batch_counts=batch_counts)
     bce = mse.new_zeros(())
     if generated_bce or point_offset_weight or ground_penalty_weight:
         x0 = _sample(model, parents, faulty / latent_scale, faulty_present,
@@ -420,6 +450,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                      gradient_steps=gradient_steps,
                      activation_checkpoint=activation_checkpoint,
                      prediction_type=prediction_type, x0_clip=x0_clip,
+                     zero_latent=zero_latent,
                      site_counts=[len(row["fine_zyx"]) for row in rows] if fast else None)
     allowed = ~observed_at_gate
     logits_needed = generated_bce or ground_penalty_weight
@@ -427,8 +458,10 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
         decoded = decode_codes(autoencoder, parents, diffusion_to_lidar(model, x0) * latent_scale)
         gate_logits = (decoded.logits if fast and decoded.coordinates is fine else
                        gather_logits(decoded.coordinates, decoded.logits, fine))
+        occupied = conditioner.occupied if fast else _occupied_at_gate
+        if zero_latent:
+            clean_at_gate = occupied(rows, fine, device, _target_name(rows))
         if remove_ground:
-            occupied = conditioner.occupied if fast else _occupied_at_gate
             is_ground = ground_only(clean_at_gate, occupied(rows, fine, device, "full_clean_xyz"))
             bce_allowed = allowed | is_ground
         else:
@@ -438,6 +471,9 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                                  occupied_weight, reduction)
             if batch_counts is not None:
                 bce = bce / max(batch_counts[1], 1)
+        elif zero_latent:
+            # An entirely observed microbatch contributes no gradient.
+            bce = gate_logits.sum() * 0.
     detail = {} if logits_needed and remove_ground else None
     if detail is not None:
         detail["ground_suppression_loss"] = ground_penalty(
@@ -612,6 +648,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         forward_timestep=getattr(args, "forward_timestep", None),
         forward_min_timestep=getattr(args, "forward_min_timestep", 0),
         occupied_weight=getattr(args, "occupied_weight", 1.),
+        zero_latent=getattr(args, "zero_latent", False),
         gradient_steps=args.gradient_steps if optimizer is not None else 0,
         seed=args.seed + epoch if optimizer is not None else args.seed,
         generated_bce=optimizer is not None and args.bce_weight > 0,
@@ -682,9 +719,9 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
             timed_batches += 1
     if frames == 0:
         raise RuntimeError(f"No radar-gated partial-loss frames in {label}")
-    result = {"frames": frames, f"{mse_prefix}_mse": mse_total / max(frames, 1),
-            "generated_bce": bce_total / max(frames, 1),
-            "total_loss": total / max(frames, 1)}
+    result = {"frames": frames, "generated_bce": bce_total / frames, "total_loss": total / frames}
+    if not loss_options["zero_latent"]:
+        result[f"{mse_prefix}_mse"] = mse_total / frames
     if offset_weight:
         result["point_offset_loss"] = offset_total / frames
     if ground_config and ground_config.remove_ground_from_target:
@@ -723,6 +760,9 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
               include_bce: bool = True, tune_iou: bool = False, include_forward_mse=False,
               collect_additions=None) -> dict:
     """Evaluate generated occupancy losses, metrics, or a calibration sweep."""
+    zero_latent = getattr(args, "zero_latent", False)
+    if zero_latent and include_forward_mse:
+        raise ValueError("Forward MSE is disabled for AURA F")
     if loss_only and (threshold is None or compute_chamfer or not include_bce):
         raise ValueError("Loss-only validation requires BCE, a fixed threshold, and no Chamfer scoring")
     if tune_iou and (threshold is None or loss_only or compute_chamfer):
@@ -806,6 +846,7 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                              gradient_steps=0,
                              prediction_type=getattr(args, "prediction_type", "epsilon"),
                              x0_clip=getattr(args, "x0_clip", 2.0),
+                             zero_latent=zero_latent,
                              site_counts=[len(row["fine_zyx"]) for row in rows] if fast else None)
                 if compute_chamfer:
                     torch.cuda.synchronize(device)
