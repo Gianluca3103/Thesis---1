@@ -52,6 +52,7 @@ from models.radar_lidar_stage2.sparse_batch import voxelize_means_batched
 from models.radar_lidar_stage2.sparse_geometry import GRID
 from models.radar_lidar_stage2.sparse_residual import cosine_alpha_bars
 from models.radar_lidar_stage2.stage2_io import sha256
+from scripts import aura_ij
 from models.radar_lidar_stage2.validation_thresholds import ExactValidationThresholdSweep, TunedOccupancyValidation
 from scripts.cache_pointnetpp_stage2_features import (
     RadarFeatureCache, feature_ids_cover_limit)
@@ -310,6 +311,28 @@ def _h_start_steps(frame_ids, seed, minimum=700):
     return steps
 
 
+def _frame_noise(model, parents, faulty, frame_ids, seed, site_counts):
+    channels = getattr(model, "diffusion_channels", faulty.shape[1])
+    noise = faulty.new_empty((len(faulty), channels))
+    start = 0
+    if site_counts is not None and (len(site_counts) != len(frame_ids) or sum(site_counts) != len(parents)):
+        raise ValueError("Frame sizes differ from the fine-grid sites")
+    for batch, frame_id in enumerate(frame_ids):
+        digest = hashlib.blake2b(f"{seed}:{frame_id}".encode(), digest_size=8).digest()
+        generator = torch.Generator(device=faulty.device).manual_seed(
+            int.from_bytes(digest, "little") % 2**63)
+        if site_counts is None:
+            selected = parents[:, 0] == batch
+            count = int(selected.sum())
+        else:
+            # Fine-grid sites are concatenated in frame order.
+            count = site_counts[batch]
+            selected = slice(start, start + count)
+            start += count
+        noise[selected] = torch.randn((count, channels), generator=generator, device=faulty.device)
+    return noise
+
+
 def _sample(model, parents, faulty, present, radar, alpha_bars,
             frame_ids, *, steps: int, seed: int, gradient_steps: int,
             activation_checkpoint: bool = False, prediction_type: str = "epsilon",
@@ -340,26 +363,7 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
                     torch.linspace(999, 0, steps, device=parents.device).round().long())
         if steps > 1 and not bool((schedule[:-1] > schedule[1:]).all()):
             raise ValueError("Sampling steps must be distinct")
-    channels = getattr(model, "diffusion_channels", faulty.shape[1])
-    noise = faulty.new_empty((len(faulty), channels))
-    start = 0
-    if site_counts is not None and (len(site_counts) != len(frame_ids) or sum(site_counts) != len(parents)):
-        raise ValueError("Frame sizes differ from the fine-grid sites")
-    for batch, frame_id in enumerate(frame_ids):
-        digest = hashlib.blake2b(f"{seed}:{frame_id}".encode(),
-                                 digest_size=8).digest()
-        generator = torch.Generator(device=faulty.device).manual_seed(
-            int.from_bytes(digest, "little") % 2**63)
-        if site_counts is None:
-            selected = parents[:, 0] == batch
-            count = int(selected.sum())
-        else:
-            # Fine-grid sites are concatenated in frame order. CPU lengths
-            # avoid a blocking device reduction and a boolean scatter per view.
-            count = site_counts[batch]
-            selected = slice(start, start + count)
-            start += count
-        noise[selected] = torch.randn((count, channels), generator=generator, device=faulty.device)
+    noise = _frame_noise(model, parents, faulty, frame_ids, seed, site_counts)
     xt = noise
     if training_latent is not None:
         # Columns are views. For a pure start these are 999, 666, 333, 0,
@@ -457,7 +461,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             deterministic_noise: bool, conditioner=None,
             forward_timestep: int | None = None, forward_min_timestep: int = 0,
             occupied_weight: float = 1., zero_latent: bool = False, occupancy_only: bool = False,
-            connected: bool = False,
+            connected: bool = False, ij_plan=None,
             diagnostics: bool = False, activation_checkpoint: bool = False,
             batch_counts: tuple[int, int, int, int] | None = None, prediction_type: str = "epsilon",
             x0_clip: float = 2.0, point_offset_weight: float = 0.0,
@@ -472,10 +476,11 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
     (fine, parents, target, clean_present, faulty, faulty_present, radar,
      clean_at_gate, observed_at_gate) = prepared
     reduction = "sum" if batch_counts is not None else "mean"
+    ij = connected and prediction_type in ("epsilon", "velocity")
     if connected:
         if (occupancy_only or not generated_bce or diagnostics or point_offset_weight
                 or ground_penalty_weight or forward_timestep is not None):
-            raise ValueError("AURA H requires mixed starts and joint final x0 and occupancy losses")
+            raise ValueError("Connected AURA training requires both diffusion and occupancy losses")
         expected = target / latent_scale
     elif occupancy_only:
         if (not generated_bce or diagnostics or point_offset_weight or ground_penalty_weight
@@ -490,7 +495,17 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             forward_timestep=forward_timestep, latent_scale=latent_scale,
             activation_checkpoint=activation_checkpoint, prediction_type=prediction_type,
             reduction=reduction, batch_counts=batch_counts)
-    if generated_bce or point_offset_weight or ground_penalty_weight:
+    if ij:
+        if rollout_steps != aura_ij.STEPS or gradient_steps != rollout_steps:
+            raise ValueError("I/J require four differentiable reverse steps")
+        times, sites = ij_plan if ij_plan is not None else aura_ij.training_plan(rows, seed)
+        noise = _frame_noise(model, parents, faulty, [r["frame_id"] for r in rows], seed,
+                             [len(r["fine_zyx"]) for r in rows] if fast else None)
+        x0, mse = aura_ij.rollout(
+            model, parents, faulty / latent_scale, faulty_present, radar, alpha_bars, noise, times,
+            prediction_type=prediction_type, x0_clip=x0_clip, target=expected, supervised_sites=sites,
+            activation_checkpoint=activation_checkpoint)
+    elif generated_bce or point_offset_weight or ground_penalty_weight:
         x0 = _sample(model, parents, faulty / latent_scale, faulty_present,
                      radar, alpha_bars, [row["frame_id"] for row in rows],
                      steps=rollout_steps, seed=seed,
@@ -501,7 +516,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                      training_latent=expected if connected else None,
                      training_min_timestep=forward_min_timestep,
                      site_counts=[len(row["fine_zyx"]) for row in rows] if fast else None)
-    if connected:
+    if connected and not ij:
         # One rollout and one expansion. Both objectives backpropagate through all four calls.
         predicted = diffusion_to_lidar(model, x0)
         mse = F.mse_loss(predicted, expected, reduction=reduction)
@@ -511,7 +526,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
     allowed = ~observed_at_gate
     logits_needed = generated_bce or ground_penalty_weight
     if logits_needed:
-        decoder_latent = predicted if connected else diffusion_to_lidar(model, x0)
+        decoder_latent = predicted if connected and not ij else diffusion_to_lidar(model, x0)
         decoded = decode_codes(autoencoder, parents, decoder_latent * latent_scale)
         gate_logits = (decoded.logits if fast and decoded.coordinates is fine else
                        gather_logits(decoded.coordinates, decoded.logits, fine))
@@ -606,7 +621,12 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
 
     mse_total = bce_total = offset_total = ground_total = 0.0
     processed = False
+    ij = loss_options.get("connected") and loss_options.get("prediction_type") in ("epsilon", "velocity")
+    if ij:
+        times, supervised_sites = aura_ij.training_plan(rows, loss_options["seed"])
     for start in range(0, len(rows), microbatch_size):
+        if ij:
+            loss_options = dict(loss_options, ij_plan=(times[start:start + microbatch_size], supervised_sites))
         result = _losses(rows[start:start + microbatch_size], autoencoder, model, alpha_bars, device,
                          **loss_options, batch_counts=batch_counts)
         if result is None:
@@ -696,7 +716,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     if batch_total is None:
         description += f" {epoch:03d}"
     prediction_type = getattr(args, "prediction_type", "epsilon")
-    mse_prefix = "x0" if prediction_type == "x0" else "noise"
+    mse_prefix = aura_ij.MSE_KEYS[prediction_type].removesuffix("_mse")
     offset_weight = getattr(args, "point_offset_weight", 0.0) if optimizer is not None else 0.0
     ground_config = getattr(args, "ground_reconstruction", None) if optimizer is not None else None
     ground_weight = ground_config.active_penalty if ground_config else 0.0
@@ -821,6 +841,7 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
     """Evaluate generated occupancy losses, metrics, or a calibration sweep."""
     zero_latent = getattr(args, "zero_latent", False)
     connected = getattr(args, "connected", False)
+    ij = connected and args.prediction_type in ("epsilon", "velocity")
     if (zero_latent or getattr(args, "occupancy_only", False)) and include_forward_mse:
         raise ValueError("Forward MSE is disabled for AURA F/G")
     if loss_only and (threshold is None or compute_chamfer or not include_bce):
@@ -830,8 +851,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
     exact_in_gate_only = getattr(args, "exact_in_gate_only", False)
     fast = hasattr(conditioner, "prepare_fine_batch")
     if include_forward_mse and not ((fast or connected) and exact_in_gate_only and include_bce and
-                                    args.prediction_type == "x0" and not loss_only):
-        raise ValueError("Joint loss evaluation requires the fine-grid x0 validation path")
+                                    (args.prediction_type == "x0" or ij) and not loss_only):
+        raise ValueError("Joint loss evaluation requires fine-grid validation")
     mse_sum = 0.0
     mse_frames = 0
     if exact_in_gate_only and (threshold is None or compute_chamfer or tune_iou):
@@ -900,14 +921,21 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                  _, observed_at_gate) = prepared
                 if compute_chamfer:
                     phase_start = time.perf_counter()
-                x0 = _sample(model, parents, faulty / args.latent_scale, present,
-                             radar, alpha_bars, [row["frame_id"] for row in rows],
-                             steps=args.validation_steps, seed=args.seed,
-                             gradient_steps=0,
-                             prediction_type=getattr(args, "prediction_type", "epsilon"),
-                             x0_clip=getattr(args, "x0_clip", 2.0),
-                             zero_latent=zero_latent,
-                             site_counts=[len(row["fine_zyx"]) for row in rows] if fast else None)
+                frame_ids = [row["frame_id"] for row in rows]
+                site_counts = [len(row["fine_zyx"]) for row in rows] if fast else None
+                if ij:
+                    noise = _frame_noise(model, parents, faulty, frame_ids, args.seed, site_counts)
+                    x0, _ = aura_ij.rollout(
+                        model, parents, faulty / args.latent_scale, present, radar, alpha_bars,
+                        noise, [aura_ij.PURE] * len(rows), prediction_type=args.prediction_type,
+                        x0_clip=args.x0_clip)
+                else:
+                    x0 = _sample(model, parents, faulty / args.latent_scale, present,
+                                 radar, alpha_bars, frame_ids, steps=args.validation_steps,
+                                 seed=args.seed, gradient_steps=0,
+                                 prediction_type=getattr(args, "prediction_type", "epsilon"),
+                                 x0_clip=getattr(args, "x0_clip", 2.0),
+                                 zero_latent=zero_latent, site_counts=site_counts)
                 if compute_chamfer:
                     torch.cuda.synchronize(device)
                     sample_seconds += time.perf_counter() - phase_start
@@ -924,7 +952,15 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                     clean = (conditioner.clean_cells(rows, device) if fast else
                              _clouds(rows, _target_name(rows), device))
                     target, clean_at_gate = _clean_target_codes(rows, autoencoder, clean, parents)
-                    if connected:
+                    if ij:
+                        # The pure generation starts above have no diffusion target.
+                        # Measure held-out denoising with fixed t and noise after scoring.
+                        _, mse = aura_ij.rollout(
+                            model, parents, faulty / args.latent_scale, present, radar, alpha_bars,
+                            noise, aura_ij.forward_times(frame_ids, args.seed, mixed=False),
+                            prediction_type=args.prediction_type, x0_clip=args.x0_clip,
+                            target=target / args.latent_scale, supervised_sites=len(parents), mse_only=True)
+                    elif connected:
                         # H scores the very same pure-noise prediction as occupancy and IoU.
                         mse = F.mse_loss(decoder_latent, target / args.latent_scale)
                     else:
@@ -1076,7 +1112,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
     if threshold is not None:
         result = {"split": split, "threshold": threshold}
         if include_forward_mse:
-            result.update(x0_mse=mse_sum / max(mse_frames, 1), forward_frames=mse_frames)
+            result[aura_ij.MSE_KEYS[args.prediction_type]] = mse_sum / max(mse_frames, 1)
+            result["forward_frames"] = mse_frames
         if score_ground:
             result.update(validation_ground_suppression_loss=ground_loss_sum / max(ground_loss_sites, 1),
                           validation_ground_loss_voxels=ground_loss_sites)

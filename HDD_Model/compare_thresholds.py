@@ -23,6 +23,8 @@ LABELS = {
     "F_zero_wbce_ema_pos3p5": "F_EMA",
     "G_noise_wbce_ema_pos3p5": "G_EMA",
     "H_connected4_ema_pos3p5": "H_EMA",
+    "I_epsilon4_ema_pos3p5": "I_EMA",
+    "J_velocity4_ema_pos3p5": "J_EMA",
 }
 
 
@@ -40,7 +42,8 @@ def checkpoints(work):
             paths.insert(0, roots[tag] / "best_in_gate_iou.ckpt")
         path = next((p for p in paths if p.is_file() and p.stat().st_size), None)
         if path is None:
-            if tag in roots or not tag.startswith(("cosine_t700", "G_noise", "H_connected")):
+            if tag in roots or not tag.startswith(("cosine_t700", "G_noise", "H_connected",
+                                                   "I_epsilon", "J_velocity")):
                 print(f"{label} | no saved best checkpoint found")
             continue
         digest = sha256(path)
@@ -255,7 +258,10 @@ def run(work, inputs, workers, device):
             ("G_EMA", "C_weighted_EMA", "G_minus_weighted_C"),
             ("H_EMA", "G_EMA", "H_minus_G"),
             ("H_EMA", "F_EMA", "H_minus_F"),
-            ("H_EMA", "C_weighted_EMA", "H_minus_weighted_C")):
+            ("H_EMA", "C_weighted_EMA", "H_minus_weighted_C"),
+            ("I_EMA", "H_EMA", "I_minus_H"),
+            ("J_EMA", "H_EMA", "J_minus_H"),
+            ("J_EMA", "I_EMA", "J_minus_I")):
         if not {candidate, reference_label} <= results.keys():
             continue
         delta = paired_deltas(results[reference_label]["test"]["scene_counts"],

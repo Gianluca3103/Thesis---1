@@ -7,7 +7,7 @@ OLD="$WORK/aeva20_5_5_100_x0_t999"
 CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 exec 9>"$WORK/.pipeline.lock"
 if ! flock -n 9; then
-  if [[ ( "${1:-}" == --ablation-[fgh] || "${1:-}" == "--compare-thresholds" ) && "${AURA_WAIT:-0}" == 1 ]]; then
+  if [[ ( "${1:-}" == --ablation-[fghij] || "${1:-}" == "--overnight-ij" || "${1:-}" == "--compare-thresholds" ) && "${AURA_WAIT:-0}" == 1 ]]; then
     echo "$(date -Is) | Waiting for the current AURA job to finish before starting $1"
     flock 9
   else
@@ -35,7 +35,7 @@ if [[ "${1:-}" == "--gradients" ]]; then
 fi
 if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" || "${1:-}" == "--diagnose-bc" ||
       "${1:-}" == "--compare-thresholds" ||
-      "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fgh] ]]; then
+      "${1:-}" == "--weighted-c" || "${1:-}" == "--overnight-ij" || "${1:-}" == --ablation-[fghij] ]]; then
   mkdir -p "$TMPDIR" "$SSD2/Gianluca"
   HASH=$(sha256sum "$WORK/cache/manifest.json" | cut -d' ' -f1)
   MODE=$("$STAGE2_PY" -c '
@@ -59,8 +59,30 @@ else:
     exit 0
   fi
   CHECKPOINTING=off
-  if [[ "$1" == "--ablation-h" ]]; then CHECKPOINTING=on; fi
+  if [[ "$1" == --ablation-[hij] || "$1" == "--overnight-ij" ]]; then CHECKPOINTING=on; fi
   echo "Batch 4 | workers 2 | activation checkpointing $CHECKPOINTING | inputs $MODE"
+fi
+if [[ "${1:-}" == "--overnight-ij" || "${1:-}" == --ablation-[ij] ]]; then
+  for EXP in i j; do
+    if [[ "$1" != "--overnight-ij" && "$1" != "--ablation-$EXP" ]]; then continue; fi
+    if [[ "$EXP" == i ]]; then
+      TAG=I_epsilon4_ema_pos3p5
+    else
+      TAG=J_velocity4_ema_pos3p5
+    fi
+    RUN="$WORK/aeva20_5_5_100_x0_$TAG"
+    BEST="$SSD2/Gianluca/$TAG.ckpt"
+    mkdir -p "$RUN"
+    echo "$(date -Is) | Starting $TAG | 40 epochs maximum | EMA validation WBCE patience 10"
+    "$STAGE2_PY" -u -m HDD_Model.train spconv --cache "$WORK/cache" \
+      --ssd-index "$WORK/ssd_index/$HASH" --encoders "$OLD/models/autoencoders" \
+      --output "$RUN/models" --batch-size 4 --workers 2 --spconv-speed "$MODE" \
+      --epochs 40 --seed 3103 --lr 0.0001 --ema-decay 0.999 "--ablation-$EXP" \
+      --equal-loss-weights --activation-checkpoint --occupied-weight 3.5 \
+      --report-thresholds --best-copy "$BEST" 2>&1 | tee -a "$RUN/training.log"
+    echo "$(date -Is) | Finished $TAG | best in-gate checkpoint $BEST"
+  done
+  exit 0
 fi
 if [[ "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fgh] ]]; then
   if [[ "$1" == "--ablation-f" ]]; then

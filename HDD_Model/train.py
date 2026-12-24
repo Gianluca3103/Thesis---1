@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import os
 import shutil
 import time
@@ -14,6 +15,21 @@ from types import SimpleNamespace
 import torch
 
 from .shards import make_loader, write_json
+
+
+IJ_MAX_EPOCHS = 40
+IJ_PATIENCE = 10
+
+
+def update_wbce_stop(previous, epoch, wbce):
+    """A strict new minimum resets patience. A tie consumes one epoch."""
+    if not math.isfinite(wbce):
+        raise RuntimeError(f"Nonfinite validation WBCE at epoch {epoch}")
+    improved = previous is None or wbce < previous["best_wbce"]
+    best_epoch = epoch if improved else previous["best_epoch"]
+    return {"best_wbce": wbce if improved else previous["best_wbce"], "best_epoch": best_epoch,
+            "stale_epochs": epoch - best_epoch, "patience": IJ_PATIENCE,
+            "stopped": epoch - best_epoch >= IJ_PATIENCE}
 
 
 def sha256(path):
@@ -40,10 +56,14 @@ def write_history(folder, record):
                                 ("ema_val", record["validation"] if "raw_validation" in record else None)):
             if metrics is None:
                 continue
-            for key in ("x0_mse", "wbce", "total_loss"):
+            for key in ("x0_mse", "noise_mse", "velocity_mse", "wbce", "total_loss"):
+                if key not in metrics:
+                    continue
                 row[f"{prefix}_{key}"] = metrics[key]
             if prefix != "train":
                 row[f"{prefix}_iou_at_0.5"] = metrics["missing_cell_additions"]["iou"]
+        if "early_stop" in record:
+            row.update(record["early_stop"])
         with (folder / "losses.csv").open("a", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=row.keys())
             if stream.tell() == 0:
@@ -128,19 +148,22 @@ def build_spconv(args, device):
         expected_decoder_sha256=clean_hash,
     )
     model = new_denoiser(device)
-    connected = getattr(args, "ablation_h", False)
+    prediction = ("epsilon" if getattr(args, "ablation_i", False) else
+                  "velocity" if getattr(args, "ablation_j", False) else "x0")
+    ij = prediction != "x0"
+    connected = ij or getattr(args, "ablation_h", False)
     steps = 4 if connected else 1
-    t_min = 700 if connected else getattr(args, "forward_min_timestep", 0)
+    t_min = 0 if ij else 700 if connected else getattr(args, "forward_min_timestep", 0)
     mse_weight, bce_weight = (1., 1.) if connected or getattr(args, "equal_loss_weights", False) else (.5, 1.5)
     zero_latent = getattr(args, "ablation_f", False)
     occupancy_only = zero_latent or getattr(args, "ablation_g", False)
     if occupancy_only:
         mse_weight, bce_weight = 0., 1.
     if occupancy_only or connected:
-        # F/G bypass the compressor. H keeps the training corruption projection fixed.
+        # F/G bypass the compressor. H/I/J keep the training corruption projection fixed.
         model.latent_compressor.requires_grad_(False)
     options = SimpleNamespace(
-        architecture=FINE_GRID_SPCONV, latent_scale=1., x0_clip=8., prediction_type="x0",
+        architecture=FINE_GRID_SPCONV, latent_scale=1., x0_clip=8., prediction_type=prediction,
         rollout_steps=steps, gradient_steps=steps, validation_steps=steps, forward_timestep=args.forward_timestep,
         forward_min_timestep=t_min, point_offset_weight=0., mse_weight=mse_weight, bce_weight=bce_weight,
         occupied_weight=getattr(args, "occupied_weight", 3.5 if connected else 1.),
@@ -159,7 +182,7 @@ def build_spconv(args, device):
                 "radar_checkpoint_sha256": sha256(radar), "diffusion_channels": 128,
                 "lr": args.lr, "buffer_mib": args.buffer_mib,
                 "training": {"seed": args.seed, "batch_size": args.batch_size, "threshold": .5,
-                             "rollout_steps": steps, "prediction_type": "x0", "mse_weight": mse_weight,
+                             "rollout_steps": steps, "prediction_type": prediction, "mse_weight": mse_weight,
                              "bce_weight": bce_weight, "latent_scale": 1., "x0_clip": 8.,
                              "ground_ablation": "B", "forward_timestep": args.forward_timestep}}
     if zero_latent:
@@ -167,6 +190,14 @@ def build_spconv(args, device):
     elif occupancy_only:
         identity["training"].update(ablation="G", zero_latent=False, input_timestep=999,
                                     input_noise="gaussian")
+    elif ij:
+        identity["training"].update(
+            ablation="I" if prediction == "epsilon" else "J", gradient_steps=steps, validation_steps=steps,
+            schedule="cosine", forward_min_timestep=0, forward_max_timestep=998,
+            pure_noise_fraction=.5, inference_timesteps=[998, 665, 333, 0],
+            target_projection="frozen", loss_on="first_corruption_and_final_occupancy",
+            max_epochs=IJ_MAX_EPOCHS, early_stop_metric="ema_val_wbce" if getattr(args, "ema_decay", None)
+            is not None else "val_wbce", patience=IJ_PATIENCE)
     elif connected:
         identity["training"].update(ablation="H", gradient_steps=steps, validation_steps=steps,
                                     schedule="cosine", pure_noise_probability=.5,
@@ -195,9 +226,14 @@ def validation_bce(validation, occupied_weight):
 
 
 def train_spconv(args, device):
+    from scripts.aura_ij import MSE_KEYS
     from scripts.train_stage2_minkowski_completion import _benchmark_training, _epoch, _evaluate
 
     decoder, conditioner, model, options, alpha, identity = build_spconv(args, device)
+    mse_key = MSE_KEYS[options.prediction_type]
+    ij = options.prediction_type != "x0"
+    epochs = min(args.epochs, IJ_MAX_EPOCHS) if ij else args.epochs
+    stopping = None
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
     ema = None
     if getattr(args, "ema_decay", None) is not None:
@@ -231,6 +267,8 @@ def train_spconv(args, device):
             ema.load_state_dict(saved["ema_model"])
         optimizer.load_state_dict(saved["optimizer"])
         start, best = saved["epoch"] + 1, saved["best_val_iou"]
+        if ij:
+            stopping = saved["early_stop"]
         best_epoch = saved["iou_selection"]["epoch"]
         best_path = folder / "best_in_gate_iou.ckpt"
         if saved["epoch"] == saved["iou_selection"]["epoch"]:
@@ -283,6 +321,9 @@ def train_spconv(args, device):
         mode = "F, one pass, zero 128-channel input, no diffusion, no MSE, "
     elif occupancy_only:
         mode = "G, one denoising pass, 128-channel Gaussian noise, t=999, no forward noising or MSE, "
+    elif ij:
+        mode = (f"{identity['training']['ablation']}, 4 DDIM steps, 50% pure noise / "
+                f"50% uniform cosine t=0–998, 1 {mse_key} + ")
     elif options.connected:
         mode = ("H, 4 DDIM steps with gradients, 128-channel x0, 50% pure noise / "
                 "50% cosine t=700–998, final latent 1 MSE + ")
@@ -292,10 +333,16 @@ def train_spconv(args, device):
           f"{options.bce_weight:g} {bce_name.upper()} "
           f"(occupied weight {options.occupied_weight:g}) · "
           f"{len(train.dataset):,} train / {len(val.dataset):,} val examples · "
-          f"completed {start - 1}/{args.epochs} epochs")
+          f"completed {start - 1}/{epochs} epochs")
+    if ij:
+        print(f"Early stop after {IJ_PATIENCE} epochs without a lower "
+              f"{identity['training']['early_stop_metric']}. Best checkpoint by exact in-gate IoU @0.5.")
+        if stopping and stopping["stopped"]:
+            print(f"Already stopped for WBCE at epoch {start - 1}. Skipping training.")
+            epochs = start - 1
 
     def mse_text(metrics):
-        return "" if occupancy_only else f"x0_mse={metrics['x0_mse']:.5f} "
+        return "" if occupancy_only else f"{mse_key}={metrics[mse_key]:.5f} "
 
     def validate(network, epoch, label):
         combined = not occupancy_only and (options.connected or speed != "original")
@@ -314,8 +361,8 @@ def train_spconv(args, device):
             if forward_frames != len(val.dataset):
                 raise RuntimeError("Incomplete validation MSE")
             if not combined:
-                validation["x0_mse"] = forward["x0_mse"]
-            val_loss += options.mse_weight * validation["x0_mse"]
+                validation[mse_key] = forward[mse_key]
+            val_loss += options.mse_weight * validation[mse_key]
         validation.update(generated_bce=val_bce, total_loss=val_loss)
         if options.connected:
             validation["wbce"] = val_bce
@@ -323,7 +370,7 @@ def train_spconv(args, device):
             raise RuntimeError("Incomplete validation IoU")
         return validation
 
-    for epoch in range(start, args.epochs + 1):
+    for epoch in range(start, epochs + 1):
         train.dataset.set_epoch(epoch)
         torch.manual_seed(args.seed + epoch)
         begin = time.perf_counter()
@@ -353,7 +400,15 @@ def train_spconv(args, device):
         if ema is not None:
             payload["ema_model"] = ema.state_dict()
             selection["weights"] = "ema"
+        progress = ""
+        if ij:
+            stopping = update_wbce_stop(stopping, epoch, val_bce)
+            payload["early_stop"] = extra["early_stop"] = stopping
+            progress = (f" | best WBCE={stopping['best_wbce']:.6f} (epoch {stopping['best_epoch']})"
+                        f" | patience {stopping['stale_epochs']}/{IJ_PATIENCE}")
         atomic_checkpoint(latest, payload)
+        if ij and stopping["best_epoch"] == epoch:
+            atomic_checkpoint(folder / "best_val_wbce.ckpt", selected_checkpoint(payload))
         if epoch == best_epoch:
             atomic_checkpoint(folder / "best_in_gate_iou.ckpt", selected_checkpoint(payload))
             publish_best(folder / "best_in_gate_iou.ckpt", copy_to)
@@ -364,7 +419,11 @@ def train_spconv(args, device):
         print(f"Epoch {epoch:03d} | train loss={training['total_loss']:.5f} "
               f"{mse_text(training)}{bce_name}={training['generated_bce']:.5f} "
               f"| {summary}val loss={val_loss:.5f} {mse_text(validation)}{bce_name}={val_bce:.5f} {plain}"
-              f"| val exact in-gate @0.5={score:.2%} | best={best:.2%} (epoch {best_epoch}) | {elapsed:.1f}s")
+              f"| val exact in-gate @0.5={score:.2%} | best={best:.2%} (epoch {best_epoch})"
+              f"{progress} | {elapsed:.1f}s")
+        if ij and stopping["stopped"]:
+            print(f"Early stop at epoch {epoch}. Validation WBCE last improved at epoch {stopping['best_epoch']}.")
+            break
 
     best_path = folder / "best_in_gate_iou.ckpt"
     manifest = json.loads((args.cache / "manifest.json").read_text(encoding="utf-8"))
@@ -429,6 +488,8 @@ def main():
                          help="Pure Gaussian input, one SpConv pass, occupancy loss only")
     forward.add_argument("--ablation-h", action="store_true",
                          help="Four connected DDIM steps with equal final latent MSE and WBCE weights")
+    forward.add_argument("--ablation-i", action="store_true", help="Cosine noise prediction and final WBCE")
+    forward.add_argument("--ablation-j", action="store_true", help="Cosine velocity prediction and final WBCE")
     parser.add_argument("--occupied-weight", type=float,
                         help="Multiplier for occupied BCE terms, with mean over all eligible voxels")
     parser.add_argument("--report-thresholds", action="store_true",
@@ -439,10 +500,11 @@ def main():
     parser.add_argument("--benchmark-resume", action="store_true")
     parser.add_argument("--best-copy", type=Path)
     args = parser.parse_args()
-    if args.ablation_h and args.phase != "spconv":
-        parser.error("Ablation H requires the SpConv phase")
+    connected = args.ablation_h or args.ablation_i or args.ablation_j
+    if connected and args.phase != "spconv":
+        parser.error("Ablations H/I/J require the SpConv phase")
     if args.occupied_weight is None:
-        args.occupied_weight = 3.5 if args.ablation_h else 1.
+        args.occupied_weight = 3.5 if connected else 1.
     if (args.ablation_f or args.ablation_g) and (args.phase != "spconv" or args.equal_loss_weights):
         parser.error("Ablations F/G require SpConv with only the occupancy loss")
     if not 0 < args.occupied_weight < float("inf") or (args.occupied_weight != 1. and args.phase != "spconv"):

@@ -113,6 +113,7 @@ class FastInputs:
 def check_equivalence(train, val, decoder, model, alpha, device, args, candidate):
     """Run before the timed trial with the real frozen checkpoints. No optimizer step."""
     from scripts.train_stage2_minkowski_completion import _epoch, _evaluate, _losses, _prepare
+    from scripts.aura_ij import MSE_KEYS
     zero_latent = getattr(args, "zero_latent", False)
     occupancy_only = zero_latent or getattr(args, "occupancy_only", False)
     connected = getattr(args, "connected", False)
@@ -132,7 +133,7 @@ def check_equivalence(train, val, decoder, model, alpha, device, args, candidate
             forward_min_timestep=getattr(args, "forward_min_timestep", 0),
             occupied_weight=getattr(args, "occupied_weight", 1.),
             zero_latent=zero_latent, occupancy_only=occupancy_only,
-            activation_checkpoint=args.activation_checkpoint, prediction_type="x0",
+            activation_checkpoint=args.activation_checkpoint, prediction_type=args.prediction_type,
             x0_clip=args.x0_clip, remove_ground=True)
         (args.mse_weight * mse + args.bce_weight * bce).backward()
         grads = {k: p.grad.detach().cpu().clone() for k, p in model.named_parameters() if p.grad is not None}
@@ -166,7 +167,8 @@ def check_equivalence(train, val, decoder, model, alpha, device, args, candidate
     joint = _evaluate(batches, decoder, model, alpha, device, args, threshold=.5, split="val",
                       conditioner=candidate, include_bce=True, include_forward_mse=not occupancy_only)
     if not occupancy_only:
-        close((reference if connected else forward)["x0_mse"], joint["x0_mse"])
+        key = MSE_KEYS[args.prediction_type]
+        close((reference if connected else forward)[key], joint[key])
     for key in ("validation_generated_bce", "validation_occupied_bce", "validation_empty_bce"):
         close(reference[key], joint[key])
     for key in ("missing_cell_additions", "validation_occupied_voxels", "validation_empty_voxels"):
