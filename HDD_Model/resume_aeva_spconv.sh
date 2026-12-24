@@ -7,7 +7,7 @@ OLD="$WORK/aeva20_5_5_100_x0_t999"
 CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 exec 9>"$WORK/.pipeline.lock"
 if ! flock -n 9; then
-  if [[ ( "${1:-}" == --ablation-[fg] || "${1:-}" == "--compare-thresholds" ) && "${AURA_WAIT:-0}" == 1 ]]; then
+  if [[ ( "${1:-}" == --ablation-[fgh] || "${1:-}" == "--compare-thresholds" ) && "${AURA_WAIT:-0}" == 1 ]]; then
     echo "$(date -Is) | Waiting for the current AURA job to finish before starting $1"
     flock 9
   else
@@ -35,7 +35,7 @@ if [[ "${1:-}" == "--gradients" ]]; then
 fi
 if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" || "${1:-}" == "--diagnose-bc" ||
       "${1:-}" == "--compare-thresholds" ||
-      "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fg] ]]; then
+      "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fgh] ]]; then
   mkdir -p "$TMPDIR" "$SSD2/Gianluca"
   HASH=$(sha256sum "$WORK/cache/manifest.json" | cut -d' ' -f1)
   MODE=$("$STAGE2_PY" -c '
@@ -58,15 +58,20 @@ else:
     "$STAGE2_PY" -u -m HDD_Model.compare_thresholds --work "$WORK" --inputs "$MODE"
     exit 0
   fi
-  echo "Batch 4 | workers 2 | activation checkpointing off | inputs $MODE"
+  CHECKPOINTING=off
+  if [[ "$1" == "--ablation-h" ]]; then CHECKPOINTING=on; fi
+  echo "Batch 4 | workers 2 | activation checkpointing $CHECKPOINTING | inputs $MODE"
 fi
-if [[ "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fg] ]]; then
+if [[ "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fgh] ]]; then
   if [[ "$1" == "--ablation-f" ]]; then
     TAG=F_zero_wbce_ema_pos3p5
     EXTRA=(--ablation-f)
   elif [[ "$1" == "--ablation-g" ]]; then
     TAG=G_noise_wbce_ema_pos3p5
     EXTRA=(--ablation-g)
+  elif [[ "$1" == "--ablation-h" ]]; then
+    TAG=H_connected4_ema_pos3p5
+    EXTRA=(--ablation-h --equal-loss-weights --activation-checkpoint)
   else
     TAG=t999_C_ema_pos3p5
     EXTRA=(--forward-timestep 999 --equal-loss-weights)

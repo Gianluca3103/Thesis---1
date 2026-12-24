@@ -115,6 +115,7 @@ def check_equivalence(train, val, decoder, model, alpha, device, args, candidate
     from scripts.train_stage2_minkowski_completion import _epoch, _evaluate, _losses, _prepare
     zero_latent = getattr(args, "zero_latent", False)
     occupancy_only = zero_latent or getattr(args, "occupancy_only", False)
+    connected = getattr(args, "connected", False)
 
     def samples(dataset, batch):
         size = min(args.batch_size, len(dataset))
@@ -125,7 +126,8 @@ def check_equivalence(train, val, decoder, model, alpha, device, args, candidate
         torch.manual_seed(args.seed)
         mse, bce, _ = _losses(
             rows, decoder, model, alpha, device, latent_scale=args.latent_scale,
-            rollout_steps=1, gradient_steps=1, seed=args.seed + 1, generated_bce=True,
+            rollout_steps=args.rollout_steps, gradient_steps=args.gradient_steps,
+            connected=connected, seed=args.seed + 1, generated_bce=True,
             deterministic_noise=False, conditioner=encoder, forward_timestep=args.forward_timestep,
             forward_min_timestep=getattr(args, "forward_min_timestep", 0),
             occupied_weight=getattr(args, "occupied_weight", 1.),
@@ -156,15 +158,15 @@ def check_equivalence(train, val, decoder, model, alpha, device, args, candidate
         close(ref_grad, grad)
 
     batches = [samples(val, i) for i in range(4)]
-    if not occupancy_only:
+    if not occupancy_only and not connected:
         forward = _epoch(batches, decoder, model, None, alpha, device, args, 1,
                          label="Reference x0", conditioner=original)
     reference = _evaluate(batches, decoder, model, alpha, device, args, threshold=.5, split="val",
-                          conditioner=original, include_bce=True)
+                          conditioner=original, include_bce=True, include_forward_mse=connected)
     joint = _evaluate(batches, decoder, model, alpha, device, args, threshold=.5, split="val",
                       conditioner=candidate, include_bce=True, include_forward_mse=not occupancy_only)
     if not occupancy_only:
-        close(forward["x0_mse"], joint["x0_mse"])
+        close((reference if connected else forward)["x0_mse"], joint["x0_mse"])
     for key in ("validation_generated_bce", "validation_occupied_bce", "validation_empty_bce"):
         close(reference[key], joint[key])
     for key in ("missing_cell_additions", "validation_occupied_voxels", "validation_empty_voxels"):

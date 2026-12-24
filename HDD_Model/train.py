@@ -1,6 +1,7 @@
 """Train the existing 64/128/256 SpConv radar head from AURA shards."""
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -32,6 +33,22 @@ def atomic_checkpoint(path, payload):
 def write_history(folder, record):
     with (folder / "history.jsonl").open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(record) + "\n")
+    if "wbce" in record["train"]:
+        row = {"epoch": record["epoch"]}
+        for prefix, metrics in (("train", record["train"]),
+                                ("raw_val", record.get("raw_validation", record["validation"])),
+                                ("ema_val", record["validation"] if "raw_validation" in record else None)):
+            if metrics is None:
+                continue
+            for key in ("x0_mse", "wbce", "total_loss"):
+                row[f"{prefix}_{key}"] = metrics[key]
+            if prefix != "train":
+                row[f"{prefix}_iou_at_0.5"] = metrics["missing_cell_additions"]["iou"]
+        with (folder / "losses.csv").open("a", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=row.keys())
+            if stream.tell() == 0:
+                writer.writeheader()
+            writer.writerow(row)
 
 
 def publish_best(source, destination):
@@ -111,20 +128,23 @@ def build_spconv(args, device):
         expected_decoder_sha256=clean_hash,
     )
     model = new_denoiser(device)
-    t_min = getattr(args, "forward_min_timestep", 0)
-    mse_weight, bce_weight = (1., 1.) if getattr(args, "equal_loss_weights", False) else (.5, 1.5)
+    connected = getattr(args, "ablation_h", False)
+    steps = 4 if connected else 1
+    t_min = 700 if connected else getattr(args, "forward_min_timestep", 0)
+    mse_weight, bce_weight = (1., 1.) if connected or getattr(args, "equal_loss_weights", False) else (.5, 1.5)
     zero_latent = getattr(args, "ablation_f", False)
     occupancy_only = zero_latent or getattr(args, "ablation_g", False)
     if occupancy_only:
         mse_weight, bce_weight = 0., 1.
-        # Both F and G bypass the clean target compressor and train the expander.
+    if occupancy_only or connected:
+        # F/G bypass the compressor. H keeps the training corruption projection fixed.
         model.latent_compressor.requires_grad_(False)
     options = SimpleNamespace(
         architecture=FINE_GRID_SPCONV, latent_scale=1., x0_clip=8., prediction_type="x0",
-        rollout_steps=1, gradient_steps=1, validation_steps=1, forward_timestep=args.forward_timestep,
+        rollout_steps=steps, gradient_steps=steps, validation_steps=steps, forward_timestep=args.forward_timestep,
         forward_min_timestep=t_min, point_offset_weight=0., mse_weight=mse_weight, bce_weight=bce_weight,
-        occupied_weight=getattr(args, "occupied_weight", 1.),
-        zero_latent=zero_latent, occupancy_only=occupancy_only,
+        occupied_weight=getattr(args, "occupied_weight", 3.5 if connected else 1.),
+        zero_latent=zero_latent, occupancy_only=occupancy_only, connected=connected,
         activation_checkpoint=args.activation_checkpoint,
         ground_reconstruction=RadarReconstruction.ablation("B"), exact_in_gate_only=True,
         configuration_id=None, seed=args.seed, batch_size=args.batch_size,
@@ -139,7 +159,7 @@ def build_spconv(args, device):
                 "radar_checkpoint_sha256": sha256(radar), "diffusion_channels": 128,
                 "lr": args.lr, "buffer_mib": args.buffer_mib,
                 "training": {"seed": args.seed, "batch_size": args.batch_size, "threshold": .5,
-                             "rollout_steps": 1, "prediction_type": "x0", "mse_weight": mse_weight,
+                             "rollout_steps": steps, "prediction_type": "x0", "mse_weight": mse_weight,
                              "bce_weight": bce_weight, "latent_scale": 1., "x0_clip": 8.,
                              "ground_ablation": "B", "forward_timestep": args.forward_timestep}}
     if zero_latent:
@@ -147,6 +167,10 @@ def build_spconv(args, device):
     elif occupancy_only:
         identity["training"].update(ablation="G", zero_latent=False, input_timestep=999,
                                     input_noise="gaussian")
+    elif connected:
+        identity["training"].update(ablation="H", gradient_steps=steps, validation_steps=steps,
+                                    schedule="cosine", pure_noise_probability=.5,
+                                    target_projection="frozen", loss_on="final_x0")
     if options.occupied_weight != 1.:
         identity["training"]["occupied_weight"] = options.occupied_weight
     if t_min:
@@ -259,6 +283,9 @@ def train_spconv(args, device):
         mode = "F, one pass, zero 128-channel input, no diffusion, no MSE, "
     elif occupancy_only:
         mode = "G, one denoising pass, 128-channel Gaussian noise, t=999, no forward noising or MSE, "
+    elif options.connected:
+        mode = ("H, 4 DDIM steps with gradients, 128-channel x0, 50% pure noise / "
+                "50% cosine t=700–998, final latent 1 MSE + ")
     else:
         mode = f"one reverse step, 128-channel x0, forward t={timestep}, {options.mse_weight:g} MSE + "
     print(f"Stage II {options.architecture}, 64/128/256 widths, {mode}"
@@ -271,7 +298,7 @@ def train_spconv(args, device):
         return "" if occupancy_only else f"x0_mse={metrics['x0_mse']:.5f} "
 
     def validate(network, epoch, label):
-        combined = not occupancy_only and speed != "original"
+        combined = not occupancy_only and (options.connected or speed != "original")
         if not occupancy_only and not combined:
             forward = _epoch(val, decoder, network, None, alpha, device, options, epoch,
                              label=f"{label} x0 MSE {epoch:03d}", conditioner=conditioner, batch_total=len(val))
@@ -290,6 +317,8 @@ def train_spconv(args, device):
                 validation["x0_mse"] = forward["x0_mse"]
             val_loss += options.mse_weight * validation["x0_mse"]
         validation.update(generated_bce=val_bce, total_loss=val_loss)
+        if options.connected:
+            validation["wbce"] = val_bce
         if validation["missing_cell_additions"]["frames"] != len(val.dataset):
             raise RuntimeError("Incomplete validation IoU")
         return validation
@@ -301,6 +330,8 @@ def train_spconv(args, device):
         training = _epoch(train, decoder, model, optimizer, alpha, device, options, epoch,
                           label=f"train {epoch:03d}", conditioner=conditioner, batch_total=len(train),
                           timing_limit=24 if epoch == start else 0)
+        if options.connected:
+            training["wbce"] = training["generated_bce"]
         validation = validate(model, epoch, "val")
         extra, summary = {}, ""
         if ema is not None:
@@ -396,7 +427,9 @@ def main():
                          help="Zero latent input, one SpConv pass, occupancy loss only")
     forward.add_argument("--ablation-g", action="store_true",
                          help="Pure Gaussian input, one SpConv pass, occupancy loss only")
-    parser.add_argument("--occupied-weight", type=float, default=1.,
+    forward.add_argument("--ablation-h", action="store_true",
+                         help="Four connected DDIM steps with equal final latent MSE and WBCE weights")
+    parser.add_argument("--occupied-weight", type=float,
                         help="Multiplier for occupied BCE terms, with mean over all eligible voxels")
     parser.add_argument("--report-thresholds", action="store_true",
                         help="After training, evaluate 0.5 and the validation-selected threshold on test")
@@ -406,6 +439,10 @@ def main():
     parser.add_argument("--benchmark-resume", action="store_true")
     parser.add_argument("--best-copy", type=Path)
     args = parser.parse_args()
+    if args.ablation_h and args.phase != "spconv":
+        parser.error("Ablation H requires the SpConv phase")
+    if args.occupied_weight is None:
+        args.occupied_weight = 3.5 if args.ablation_h else 1.
     if (args.ablation_f or args.ablation_g) and (args.phase != "spconv" or args.equal_loss_weights):
         parser.error("Ablations F/G require SpConv with only the occupancy loss")
     if not 0 < args.occupied_weight < float("inf") or (args.occupied_weight != 1. and args.phase != "spconv"):

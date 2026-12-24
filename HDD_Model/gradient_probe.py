@@ -72,6 +72,7 @@ def checkpoint_settings(work, identity):
         occupied_weight=t.get("occupied_weight", 1.),
         ablation_f=t.get("zero_latent", False),
         ablation_g=t.get("ablation") == "G",
+        ablation_h=t.get("ablation") == "H",
         activation_checkpoint=t["activation_checkpoint"], batch_size=t["batch_size"],
         lr=identity["lr"], seed=t["seed"], buffer_mib=identity["buffer_mib"], benchmark_frames=0,
         ema_decay=t.get("ema_decay"))
@@ -99,10 +100,9 @@ def probe(work, checkpoint, batches, device):
     print(f"Epoch {epoch} | {checkpoint} | {wm:g} x0 MSE + {wb:g} BCE "
           f"(occupied weight {args.occupied_weight:g}) | batch {args.batch_size}")
     show_validation(checkpoint.parent / "history.jsonl")
-    # All three ranges consume a randint call, including the singleton [999,999].
-    # Restore the same RNG state for paired Gaussian draws. BCE is independent
-    # of this timestep, so only differentiate the generated pass once per batch.
-    results = {0: [], 700: [], 999: []}
+    # H uses one shared graph. Only the earlier independent passes allow reusing
+    # the same BCE gradient across different forward timestep ranges.
+    results = {700: []} if args.ablation_h else {0: [], 700: [], 999: []}
     for i, rows in enumerate(tqdm(islice(data, batches), total=min(len(data), batches),
                                   desc="Gradient check", unit="batch")):
         prepared = _prepare(rows, decoder, device, training_target=True, conditioner=conditioner)
@@ -112,17 +112,17 @@ def probe(work, checkpoint, batches, device):
             torch.manual_seed(args.seed + 10000 + i)
             mse, bce, _ = _losses(
                 rows, decoder, model, alpha, device, latent_scale=options.latent_scale,
-                rollout_steps=1, gradient_steps=1, seed=args.seed + epoch + 1,
-                generated_bce=low == 0, deterministic_noise=False, conditioner=conditioner,
+                rollout_steps=options.rollout_steps, gradient_steps=options.gradient_steps,
+                connected=args.ablation_h, seed=args.seed + epoch + 1,
+                generated_bce=low == 0 or args.ablation_h, deterministic_noise=False, conditioner=conditioner,
                 forward_min_timestep=low, activation_checkpoint=args.activation_checkpoint,
                 occupied_weight=args.occupied_weight,
                 prediction_type="x0", x0_clip=options.x0_clip, prepared=prepared,
                 remove_ground=options.ground_reconstruction.remove_ground_from_target)
-            if low == 0:
-                # The two forward passes share parameter leaves only.
+            if low == 0 or args.ablation_h:
                 if not bce.requires_grad:
                     raise RuntimeError("No eligible BCE sites in batch")
-                bg = torch.autograd.grad(bce, params, allow_unused=True)
+                bg = torch.autograd.grad(bce, params, allow_unused=True, retain_graph=args.ablation_h)
             mg = torch.autograd.grad(mse, params, allow_unused=True)
             values.append(norm_stats(mg, bg, wm, wb))
             del mse, bce, mg
@@ -134,7 +134,8 @@ def probe(work, checkpoint, batches, device):
             raise RuntimeError("No training batches")
         mn, bn, mw, bw, ratio, equal, cosine, _ = map(median, zip(*values))
         clips = sum(row[-1] > 1 for row in values)
-        print(f"{low:3d}-999    {mn:9.3g}  {bn:9.3g}  {mw:9.3g}  {bw:9.3g}  "
+        label = "H mixed" if args.ablation_h else f"{low:3d}-999"
+        print(f"{label}    {mn:9.3g}  {bn:9.3g}  {mw:9.3g}  {bw:9.3g}  "
               f"{ratio:10.3g}  {equal:10.3g}  {cosine:+7.3f}   {clips}/{len(values)}")
     return results
 
