@@ -710,7 +710,8 @@ def _to_bzyx(coords: torch.Tensor) -> torch.Tensor:
 def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
               *, threshold: float | None, split: str, conditioner=None,
               compute_chamfer: bool = False, loss_only: bool = False,
-              include_bce: bool = True, tune_iou: bool = False, include_forward_mse=False) -> dict:
+              include_bce: bool = True, tune_iou: bool = False, include_forward_mse=False,
+              collect_additions=None) -> dict:
     """Evaluate generated occupancy losses, metrics, or a calibration sweep."""
     if loss_only and (threshold is None or compute_chamfer or not include_bce):
         raise ValueError("Loss-only validation requires BCE, a fixed threshold, and no Chamfer scoring")
@@ -884,6 +885,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                 continue
             if exact_in_gate_only:
                 eligible = ~observed_at_gate
+                if collect_additions is not None:
+                    collect_additions(probability[eligible], clean_at_gate[eligible])
                 predicted = (probability >= threshold) & eligible
                 target = clean_at_gate & eligible
                 exact_counts += torch.stack((predicted.sum(), target.sum(), (predicted & target).sum()))

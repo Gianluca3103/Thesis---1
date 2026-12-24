@@ -60,15 +60,11 @@ def norm_stats(mse_grads, bce_grads, wm, wb):
     return (mn, bn, wm * mn, wb * bn, ratio * wb / wm, ratio, cosine, combined)
 
 
-def probe(work, checkpoint, batches, device):
-    from scripts.train_stage2_minkowski_completion import _losses, _prepare
-
-    snapshot = torch.load(checkpoint, map_location="cpu", weights_only=False)
-    identity = snapshot["identity"]
+def checkpoint_settings(work, identity):
+    """Rebuild the AURA options from a saved experiment without entering training."""
     t = identity["training"]
-    epoch = snapshot["epoch"]
     cache = work / "cache"
-    args = SimpleNamespace(
+    return SimpleNamespace(
         encoders=work / "aeva20_5_5_100_x0_t999/models/autoencoders",
         cache=cache, ssd_index=work / "ssd_index" / sha256(cache / "manifest.json"),
         forward_timestep=t["forward_timestep"], forward_min_timestep=t.get("forward_min_timestep", 0),
@@ -76,6 +72,15 @@ def probe(work, checkpoint, batches, device):
         activation_checkpoint=t["activation_checkpoint"], batch_size=t["batch_size"],
         lr=identity["lr"], seed=t["seed"], buffer_mib=identity["buffer_mib"], benchmark_frames=0,
         ema_decay=t.get("ema_decay"))
+
+
+def probe(work, checkpoint, batches, device):
+    from scripts.train_stage2_minkowski_completion import _losses, _prepare
+
+    snapshot = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    identity = snapshot["identity"]
+    epoch = snapshot["epoch"]
+    args = checkpoint_settings(work, identity)
     decoder, conditioner, model, options, alpha, expected = build_spconv(args, device)
     if expected != identity:
         raise ValueError("AURA cache, frozen encoders or model settings differ from checkpoint")
@@ -83,7 +88,7 @@ def probe(work, checkpoint, batches, device):
     del snapshot
     model.train()
     params = [p for p in model.parameters() if p.requires_grad]
-    data = make_loader(cache, "train", args.batch_size, workers=0, seed=args.seed, index=args.ssd_index)
+    data = make_loader(args.cache, "train", args.batch_size, workers=0, seed=args.seed, index=args.ssd_index)
     data.dataset.set_epoch(epoch + 1)
     wm, wb = options.mse_weight, options.bce_weight
     print(f"Epoch {epoch} | {checkpoint} | {wm:g} x0 MSE + {wb:g} BCE | batch {args.batch_size}")

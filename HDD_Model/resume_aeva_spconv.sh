@@ -25,7 +25,7 @@ if [[ "${1:-}" == "--gradients" ]]; then
   "$STAGE2_PY" -u -m HDD_Model.gradient_probe --work "$WORK" "$@"
   exit 0
 fi
-if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" ]]; then
+if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" || "${1:-}" == "--diagnose-bc" ]]; then
   mkdir -p "$TMPDIR" "$SSD2/Gianluca"
   HASH=$(sha256sum "$WORK/cache/manifest.json" | cut -d' ' -f1)
   MODE=$("$STAGE2_PY" -c '
@@ -40,6 +40,10 @@ for path in sorted(reports, key=lambda p: p.stat().st_mtime, reverse=True):
 else:
     print("original")
 ' "$WORK/aeva20_5_5_100_x0_cosine/benchmarks")
+  if [[ "${1:-}" == "--diagnose-bc" ]]; then
+    "$STAGE2_PY" -u -m HDD_Model.occupancy_diagnostics --work "$WORK" --inputs "$MODE"
+    exit 0
+  fi
   echo "Batch 4 | workers 2 | activation checkpointing off | inputs $MODE"
 fi
 if [[ "${1:-}" == "--overnight-bc" ]]; then
