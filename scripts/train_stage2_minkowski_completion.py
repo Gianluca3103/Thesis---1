@@ -380,13 +380,25 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
             # The cosine endpoint still has a tiny clean component. Exclude it entirely.
             xt = torch.where((starts == 999)[view, None], noise, mixed)
             del projected, mixed, a
+    reuse = training_latent is not None and getattr(model, "k_reuse", False)
+    recompute = getattr(model, "k_recompute", steps) if training_latent is not None else steps
+    if reuse:
+        times, static, compact = model.prepare_radar_rollout(
+            parents, xt, faulty, radar, present, schedule)
     for index, step in enumerate(schedule):
         retain_grad = index >= steps - gradient_steps
         with torch.set_grad_enabled(retain_grad):
-            inputs = (parents, xt, faulty, radar, present,
-                      step.expand(len(frame_ids)))
-            prediction = (checkpoint(model, *inputs, use_reentrant=False)
-                          if retain_grad and activation_checkpoint else model(*inputs))
+            if reuse:
+                denoise = model.radar_step
+                inputs = (parents, xt, view, times[index], static, compact)
+            else:
+                denoise = model
+                inputs = (parents, xt, faulty, radar, present, step.expand(len(frame_ids)))
+            # Retain all four gradients. Only the storage of intermediate activations varies.
+            if retain_grad and activation_checkpoint and index < recompute:
+                prediction = checkpoint(denoise, *inputs, use_reentrant=False)
+            else:
+                prediction = denoise(*inputs)
             if steps == 1:
                 return prediction.clamp(-x0_clip, x0_clip)
             alpha = alpha_bars[step]
@@ -675,7 +687,8 @@ def _train_batch(rows, autoencoder, model, optimizer, alpha_bars, device, args, 
             message_text = str(error).lower()
             cuda_oom = isinstance(error, torch.cuda.OutOfMemoryError) or (
                 "cuda" in message_text and "out of memory" in message_text)
-            if configured_size is None or size == 1 or not cuda_oom:
+            faster_k = getattr(model, "k_reuse", False) or getattr(model, "k_recompute", 4) < 4
+            if configured_size is None or (size == 1 and not faster_k) or not cuda_oom:
                 raise
         else:
             break
@@ -683,6 +696,11 @@ def _train_batch(rows, autoencoder, model, optimizer, alpha_bars, device, args, 
         optimizer.zero_grad(set_to_none=True)
         gc.collect()
         torch.cuda.empty_cache()
+        if faster_k:
+            model.k_reuse, model.k_recompute = False, 4
+            print("CUDA memory limit reached. Retrying this batch with standard K checkpointing.",
+                  flush=True)
+            continue
         size = max(1, size // 2)
         print(f"CUDA memory allocation failed for batch starting {rows[0]['frame_id']}. "
               f"Retrying with at most {size} frames at a time.", flush=True)

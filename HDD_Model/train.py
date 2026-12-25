@@ -155,6 +155,10 @@ def build_spconv(args, device):
         # Match H's initialization RNG, then discard the unused frozen LiDAR conditioner.
         conditioner.lidar_model = None
         model.fusion.use_radar_pair()
+        if args.activation_checkpoint:
+            # Runtime storage choices only. Old K checkpoints can resume with any of them.
+            model.k_reuse = getattr(args, "k_reuse", False)
+            model.k_recompute = getattr(args, "k_recompute", 4)
     prediction = ("epsilon" if getattr(args, "ablation_i", False) else
                   "velocity" if getattr(args, "ablation_j", False) else "x0")
     ij = prediction != "x0"
@@ -245,6 +249,9 @@ def train_spconv(args, device):
     epochs = min(args.epochs, IJ_MAX_EPOCHS) if ij else args.epochs
     stopping = None
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
+    if hasattr(model, "k_recompute"):
+        print(f"K training | reuse radar inputs={model.k_reuse} | "
+              f"recompute {model.k_recompute}/4 steps in backward")
     ema = None
     if getattr(args, "ema_decay", None) is not None:
         ema = track_ema(model, optimizer, device, args.ema_decay)
@@ -266,6 +273,8 @@ def train_spconv(args, device):
         if trial["identity"] != expected:
             raise ValueError(f"Different training settings at {latest}")
         model.load_state_dict(trial["model"])
+        if ema is not None:
+            ema.load_state_dict(trial["ema_model"])
         optimizer.load_state_dict(trial["optimizer"])
         del trial
     if latest.is_file() and not args.benchmark_frames:
@@ -295,13 +304,14 @@ def train_spconv(args, device):
 
     train = loader("train")
     if speed != "original":
-        from .fast_spconv import FastInputs, check_equivalence
+        from .fast_spconv import FastInputs
         conditioner = FastInputs(conditioner, batched=speed == "batched")
-        if args.benchmark_frames:
-            check_equivalence(train.dataset, loader("val").dataset, decoder, model, alpha,
-                              device, options, conditioner)
-            torch.cuda.empty_cache()
         print(f"Optimized fine-grid inputs ({speed}), joint validation")
+    if args.benchmark_frames and (speed != "original" or hasattr(model, "k_recompute")):
+        from .fast_spconv import check_equivalence
+        check_equivalence(train.dataset, loader("val").dataset, decoder, model, alpha,
+                          device, options, conditioner)
+        torch.cuda.empty_cache()
     if args.benchmark_frames and args.ssd_index:
         from .benchmark import measure
 
@@ -424,6 +434,8 @@ def train_spconv(args, device):
             atomic_checkpoint(folder / "best_in_gate_iou.ckpt", selected_checkpoint(payload))
             publish_best(folder / "best_in_gate_iou.ckpt", copy_to)
         elapsed = time.perf_counter() - begin
+        if hasattr(model, "k_recompute"):
+            extra.update(k_recompute=model.k_recompute, k_reuse=model.k_reuse)
         write_history(folder, {"epoch": epoch, "train": training, "validation": validation,
                                "seconds": elapsed, "best": selection, **extra})
         plain = f"plain_bce={validation['validation_generated_bce']:.5f} " if options.occupied_weight != 1. else ""
@@ -484,6 +496,9 @@ def main():
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--ssd-index", type=Path)
     parser.add_argument("--activation-checkpoint", action="store_true")
+    parser.add_argument("--k-recompute", type=int, choices=range(5), default=4,
+                        help="How many of K's four steps to checkpoint during training")
+    parser.add_argument("--k-reuse", action="store_true", help="Share K's radar inputs within each rollout")
     parser.add_argument("--benchmark-report", type=Path)
     parser.add_argument("--buffer-mib", type=int, default=256)
     parser.add_argument("--lr", type=float, default=2e-4)
@@ -523,7 +538,10 @@ def main():
         parser.error("--occupied-weight requires SpConv and a finite positive weight")
     if args.report_thresholds and (args.phase != "spconv" or args.benchmark_frames):
         parser.error("--report-thresholds requires SpConv training")
-    if args.ema_decay is not None and (not 0 < args.ema_decay < 1 or args.phase != "spconv" or args.benchmark_frames):
+    if (args.k_reuse or args.k_recompute != 4) and not (args.ablation_k and args.activation_checkpoint):
+        parser.error("K execution options require --ablation-k --activation-checkpoint")
+    if args.ema_decay is not None and (not 0 < args.ema_decay < 1 or args.phase != "spconv" or
+                                       (args.benchmark_frames and not (args.ablation_k and args.ssd_index))):
         parser.error("--ema-decay requires SpConv training and a decay strictly between 0 and 1")
     if args.benchmark_resume and not (args.ssd_index and args.benchmark_frames and args.phase == "spconv"):
         parser.error("--benchmark-resume requires a SpConv SSD benchmark")

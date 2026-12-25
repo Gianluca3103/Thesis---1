@@ -5,6 +5,11 @@ mountpoint -q "$SSD2" || exit 1
 WORK="$SSD2/FZI_AURA_AEVA_Stage2"
 OLD="$WORK/aeva20_5_5_100_x0_t999"
 CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+K_ACTION=""
+if [[ "${1:-}" == "--benchmark-k" || "${1:-}" == "--fast-k" ]]; then
+  K_ACTION=$1
+  set -- --ablation-k
+fi
 exec 9>"$WORK/.pipeline.lock"
 if ! flock -n 9; then
   if [[ ( "${1:-}" == --ablation-[fghijk] || "${1:-}" == "--overnight-ij" || "${1:-}" == "--compare-thresholds" ) && "${AURA_WAIT:-0}" == 1 ]]; then
@@ -105,12 +110,19 @@ if [[ "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fghk] ]]; then
   BEST="$SSD2/Gianluca/$TAG.ckpt"
   mkdir -p "$RUN"
   echo "$(date -Is) | Experiment $TAG | EMA | occupied weight 3.5 | best -> $BEST"
-  "$STAGE2_PY" -u -m HDD_Model.train spconv --cache "$WORK/cache" \
+  RUNNER=()
+  LOG="$RUN/training.log"
+  if [[ -n "$K_ACTION" ]]; then
+    RUNNER=("$STAGE2_PY" -u -m HDD_Model.k_speed "$K_ACTION" --)
+    if [[ "$K_ACTION" == "--benchmark-k" ]]; then LOG="$RUN/benchmark.log"; fi
+  fi
+  "${RUNNER[@]}" "$STAGE2_PY" -u -m HDD_Model.train spconv --cache "$WORK/cache" \
     --ssd-index "$WORK/ssd_index/$HASH" --encoders "$OLD/models/autoencoders" \
     --output "$RUN/models" --batch-size 4 --workers 2 --spconv-speed "$MODE" \
     --epochs 60 --seed 3103 --lr 0.0001 --ema-decay 0.999 "${EXTRA[@]}" \
     --occupied-weight 3.5 --report-thresholds --best-copy "$BEST" \
-    2>&1 | tee -a "$RUN/training.log"
+    2>&1 | tee -a "$LOG"
+  if [[ "$K_ACTION" == "--benchmark-k" ]]; then exit 0; fi
   if [[ "$1" == "--ablation-k" ]]; then
     "$STAGE2_PY" -u -m HDD_Model.compare_thresholds --work "$WORK" --inputs "$MODE" --hk-only
   fi

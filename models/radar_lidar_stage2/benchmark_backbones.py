@@ -77,6 +77,17 @@ class CommonFusion(nn.Module):
         self.extra_radar_adapter = self.lidar_adapter
         self.lidar_adapter = None
 
+    @staticmethod
+    def time_features(timestep, noisy):
+        phase = timestep.to(noisy.dtype) / 999.0
+        frequencies = 2.0 ** torch.arange(8, device=noisy.device, dtype=noisy.dtype)
+        angles = phase[..., None] * frequencies * math.pi
+        return torch.cat((angles.sin(), angles.cos()), -1)
+
+    def position_features(self, parents, noisy):
+        return ((parents[:, 1:].to(noisy.dtype) + self.latent_stride / 2) /
+                noisy.new_tensor(GRID.shape_zyx[::-1]) * 2 - 1)
+
     def forward(self, parents, noisy, faulty, radar, present, timestep):
         _validate(parents, noisy, faulty, radar, present, timestep,
                   self.radar_channels, self.diffusion_channels, self.latent_stride,
@@ -84,13 +95,8 @@ class CommonFusion(nn.Module):
         if not len(parents):
             return noisy.new_empty((0, self.input.out_features))
         batch = parents[:, 0].long()
-        phase = timestep[batch].to(noisy.dtype) / 999.0
-        frequencies = 2.0 ** torch.arange(8, device=noisy.device,
-                                          dtype=noisy.dtype)
-        angles = phase[:, None] * frequencies[None] * math.pi
-        time = torch.cat((angles.sin(), angles.cos()), 1)
-        position = ((parents[:, 1:].to(noisy.dtype) + self.latent_stride / 2) /
-                    noisy.new_tensor(GRID.shape_zyx[::-1]) * 2 - 1)
+        time = self.time_features(timestep[batch], noisy)
+        position = self.position_features(parents, noisy)
         if self.extra_radar_adapter is not None:
             latents = (noisy, self.extra_radar_adapter(radar))
             # Missing radar sites have zero codes. Never expose measured LiDAR presence.
@@ -215,10 +221,12 @@ class SpConvGridUNet(nn.Module):
         self.decoder_norm = nn.ModuleList(nn.LayerNorm(width) for width in self.widths[:-1])
         self.head = nn.Linear(self.widths[0], output_channels)
 
-    def forward_sites(self, parents, features, batch_size):
+    def forward_sites(self, parents, features, batch_size, *, compact=None):
         if not len(parents):
             return features.new_empty((0, self.head.out_features))
-        compact = torch.cat((parents[:, :1], parents[:, [3, 2, 1]] // self.latent_stride), 1)
+        reuse = compact is not None
+        if compact is None:
+            compact = torch.cat((parents[:, :1], parents[:, [3, 2, 1]] // self.latent_stride), 1)
         spatial_shape = tuple(size // self.latent_stride for size in GRID.shape_zyx)
         sparse = self.spconv.SparseConvTensor(
             features, compact.int(), spatial_shape, batch_size=batch_size)
@@ -234,7 +242,8 @@ class SpConvGridUNet(nn.Module):
             skip = skips[level]
             raised = self.up[level](sparse)
             values = raised.features
-            if not torch.equal(raised.indices, skip.indices):
+            if not (reuse and raised.indices.is_set_to(skip.indices)) and not torch.equal(
+                    raised.indices, skip.indices):
                 values = _aligned(raised.indices[:, [0, 3, 2, 1]], values,
                                   skip.indices[:, [0, 3, 2, 1]])
             merged = skip.replace_feature(F.silu(self.skip_norm[level](values + skip.features)))
@@ -242,6 +251,8 @@ class SpConvGridUNet(nn.Module):
             sparse = refined.replace_feature(
                 F.silu(self.decoder_norm[level](refined.features + merged.features)))
 
+        if reuse and sparse.indices.is_set_to(compact):
+            return self.head(sparse.features)
         output_sites = torch.cat((sparse.indices[:, :1],
                                   sparse.indices[:, [3, 2, 1]] * self.latent_stride), 1)
         return _aligned(output_sites, self.head(sparse.features), parents)
@@ -270,6 +281,25 @@ class SharedGridSpConvUNet(SpConvGridUNet):
             nn.init.orthogonal_(self.latent_compressor.weight)
             with torch.no_grad():
                 self.latent_expander.weight.copy_(self.latent_compressor.weight.T)
+
+    def prepare_radar_rollout(self, parents, noisy, faulty, radar, present, schedule):
+        """K only. Keep both adapters on the graph, local to this one rollout."""
+        f = self.fusion
+        if f.extra_radar_adapter is None or f.latent_stride != 1:
+            raise ValueError("Radar reuse requires K's native-grid radar pair")
+        _validate(parents, noisy, faulty, radar, present, schedule[0],
+                  f.radar_channels, f.diffusion_channels, f.latent_stride, f.latent_channels)
+        static = torch.cat((f.extra_radar_adapter(radar), f.radar_adapter(radar),
+                            radar.ne(0).any(dim=1, keepdim=True).to(noisy.dtype),
+                            f.position_features(parents, noisy)), 1)
+        compact = parents[:, [0, 3, 2, 1]].int().contiguous()
+        return f.time_features(schedule, noisy), static, compact
+
+    def radar_step(self, parents, noisy, batch, time, static, compact):
+        if not len(parents):
+            return noisy
+        features = F.silu(self.fusion.input(torch.cat((noisy, static, time[batch]), 1)))
+        return self.forward_sites(parents, features, len(time), compact=compact)
 
     def forward(self, parents, noisy, faulty, radar, present, timestep):
         features = self.fusion(parents, noisy, faulty, radar, present, timestep)

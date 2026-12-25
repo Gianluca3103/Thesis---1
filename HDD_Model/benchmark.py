@@ -39,14 +39,28 @@ def measure(args, loader, model, optimizer, run):
     largest = sorted(range(len(costs)), key=costs.__getitem__, reverse=True)[:batch]
     dense = loader.collate_fn([loader.dataset[i] for i in largest])
     torch.cuda.empty_cache()
-    run([dense], optimizer, "Dense batch")
-    torch.cuda.synchronize()
+    dense_ok = True
+    try:
+        run([dense], optimizer, "Dense batch")
+        torch.cuda.synchronize()
+    except RuntimeError as error:
+        # A synthetic worst case can exceed even the reference K configuration.
+        # Preserve its timed control measurement, but never qualify a failed candidate.
+        message = str(error).lower()
+        if not (getattr(args, "ablation_k", False) and
+                (isinstance(error, torch.cuda.OutOfMemoryError) or
+                 ("cuda" in message and "out of memory" in message))):
+            raise
+        dense_ok = False
+        optimizer.zero_grad(set_to_none=True)
+        print("Dense batch exceeded available CUDA memory")
     steps = max((int(state["step"]) for state in optimizer.state.values()), default=0) - initial
-    if steps != warmup + timed + 1 or not all(torch.isfinite(p).all() for p in model.parameters()):
+    if steps != warmup + timed + int(dense_ok) or not all(torch.isfinite(p).all() for p in model.parameters()):
         raise FloatingPointError("Incomplete or nonfinite optimizer updates")
     write_json(args.benchmark_report, {
         "gpu": torch.cuda.get_device_name(), "measured_frames": result["frames"],
         "seconds": seconds, "frames_per_second": result["frames"] / seconds,
         "available_bytes": available, "timed_peak_bytes": peak,
         "peak_reserved_bytes": torch.cuda.max_memory_reserved(), "optimizer_steps": steps,
+        "dense_ok": dense_ok,
     })

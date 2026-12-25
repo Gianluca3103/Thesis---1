@@ -144,8 +144,24 @@ def check_equivalence(train, val, decoder, model, alpha, device, args, candidate
     def close(a, b):
         torch.testing.assert_close(a, b, atol=2e-5, rtol=1e-4)
 
-    original = candidate.encoder
     model.train()
+    if hasattr(model, "k_recompute"):
+        # Isolate the rollout optimization. Use exactly the same frozen inputs on both sides.
+        policy = model.k_reuse, model.k_recompute
+        for i in range(2):
+            rows = samples(train, i)
+            try:
+                model.k_reuse, model.k_recompute = False, 4
+                ref_losses, ref_grad = backward(rows, candidate)
+            finally:
+                model.k_reuse, model.k_recompute = policy
+            losses, grad = backward(rows, candidate)
+            close(ref_losses, losses)
+            close(ref_grad, grad)
+        print("Matched sampled K losses and parameter gradients against full recomputation")
+        return
+
+    original = candidate.encoder
     for i in range(2):
         rows = samples(train, i)
         expected = tuple(v.cpu() if v is not None else None for v in _prepare(
