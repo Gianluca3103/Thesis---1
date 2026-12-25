@@ -44,7 +44,8 @@ class FastInputs:
 
     def __init__(self, conditioner, *, batched=False):
         if not (conditioner.fine_grid and conditioner.shared_grid and
-                conditioner.lidar_model.fine_grid and conditioner.radar_model.grid == FINE_GRID):
+                (conditioner.lidar_model is None or conditioner.lidar_model.fine_grid)
+                and conditioner.radar_model.grid == FINE_GRID):
             raise ValueError("Fast inputs require the native-grid AURA encoders")
         self.encoder = conditioner
         self.batched = batched
@@ -87,7 +88,7 @@ class FastInputs:
         radar = self._radar(rows, parents)
         # FineVoxelEncoder never adds sites. With zero overlap gather_codes
         # necessarily returns only zero features and false presence flags.
-        if observed.any():
+        if self.encoder.lidar_model is not None and observed.any():
             source, codes = self.encoder.lidar_model(_cells(faulty))
             lidar, present = gather_codes(source, codes, parents)
         else:

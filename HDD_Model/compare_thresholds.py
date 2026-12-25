@@ -25,10 +25,11 @@ LABELS = {
     "H_connected4_ema_pos3p5": "H_EMA",
     "I_epsilon4_ema_pos3p5": "I_EMA",
     "J_velocity4_ema_pos3p5": "J_EMA",
+    "K_radar128_ema_pos3p5": "K_EMA",
 }
 
 
-def checkpoints(work):
+def checkpoints(work, hk_only=False):
     """Prefer each run's selected checkpoint, then its known exported copy."""
     roots = {p.parents[1].name.removeprefix(PREFIX): p for p in
              sorted(work.glob(PREFIX + "*/models/spconv")) if p.is_dir()}
@@ -36,14 +37,20 @@ def checkpoints(work):
     seen = set()
     for tag in dict.fromkeys([*LABELS, *roots]):
         label = LABELS.get(tag, tag)
+        if hk_only and label not in ("H_EMA", "K_EMA"):
+            continue
         name = {"cosine": "cosineschedulerrun", "t999": "t999run"}.get(tag, tag)
         paths = [exports / (name + ".ckpt"), exports / name]
         if tag in roots:
             paths.insert(0, roots[tag] / "best_in_gate_iou.ckpt")
-        path = next((p for p in paths if p.is_file() and p.stat().st_size), None)
+        available = [p for p in paths if p.is_file() and p.stat().st_size]
+        if hk_only and label == "H_EMA":
+            available = [p for p in available if torch.load(
+                p, map_location="meta", weights_only=True)["epoch"] == 29]
+        path = next(iter(available), None)
         if path is None:
             if tag in roots or not tag.startswith(("cosine_t700", "G_noise", "H_connected",
-                                                   "I_epsilon", "J_velocity")):
+                                                   "I_epsilon", "J_velocity", "K_radar")):
                 print(f"{label} | no saved best checkpoint found")
             continue
         digest = sha256(path)
@@ -211,11 +218,13 @@ def summary(report):
     return row
 
 
-def run(work, inputs, workers, device):
+def run(work, inputs, workers, device, hk_only=False):
     base = work / "diagnostics"
     base.mkdir(exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="compare-thresholds-", dir=base))
-    jobs = list(checkpoints(work))
+    jobs = list(checkpoints(work, hk_only=hk_only))
+    if hk_only and len(jobs) != 2:
+        raise FileNotFoundError("Comparison needs H epoch 29 and K best EMA. Training outputs are preserved.")
     if not jobs:
         raise FileNotFoundError(f"No AURA best checkpoints in {work} or the Gianluca folder")
     print(f"{len(jobs)} checkpoints | inputs {inputs} | results in {output}")
@@ -225,6 +234,8 @@ def run(work, inputs, workers, device):
         label = job[0]
         try:
             report = evaluate(work, job, output / label, inputs, workers, device)
+            if hk_only and report["identity"]["training"]["ablation"] != label[0]:
+                raise ValueError(f"Unexpected model in {label}")
             signature = (report["identity"]["dataset"], report["identity"]["training"]["seed"],
                          [(report[k]["views"], report[k]["eligible_voxels"], report[k]["positives"])
                           for k in ("val", "test")],
@@ -261,7 +272,8 @@ def run(work, inputs, workers, device):
             ("H_EMA", "C_weighted_EMA", "H_minus_weighted_C"),
             ("I_EMA", "H_EMA", "I_minus_H"),
             ("J_EMA", "H_EMA", "J_minus_H"),
-            ("J_EMA", "I_EMA", "J_minus_I")):
+            ("J_EMA", "I_EMA", "J_minus_I"),
+            ("K_EMA", "H_EMA", "K_minus_H")):
         if not {candidate, reference_label} <= results.keys():
             continue
         delta = paired_deltas(results[reference_label]["test"]["scene_counts"],
@@ -282,5 +294,6 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--inputs", choices=("original", "serial", "batched"), default="batched")
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--hk-only", action="store_true", help="Compare best K to H epoch 29")
     args = parser.parse_args()
-    run(args.work, args.inputs, args.workers, torch.device("cuda"))
+    run(args.work, args.inputs, args.workers, torch.device("cuda"), hk_only=args.hk_only)

@@ -93,6 +93,8 @@ def track_ema(model, optimizer, device, decay):
     # Construct a second denoiser because the SpConv model holds a module
     # reference that cannot be deep-copied. Both models share frozen inputs.
     average = new_denoiser(device).eval().requires_grad_(False)
+    if getattr(getattr(model, "fusion", None), "extra_radar_adapter", None) is not None:
+        average.fusion.use_radar_pair()
     average.load_state_dict(model.state_dict())
     source, target = list(model.parameters()), list(average.parameters())
 
@@ -148,10 +150,15 @@ def build_spconv(args, device):
         expected_decoder_sha256=clean_hash,
     )
     model = new_denoiser(device)
+    radar_pair = getattr(args, "ablation_k", False)
+    if radar_pair:
+        # Match H's initialization RNG, then discard the unused frozen LiDAR conditioner.
+        conditioner.lidar_model = None
+        model.fusion.use_radar_pair()
     prediction = ("epsilon" if getattr(args, "ablation_i", False) else
                   "velocity" if getattr(args, "ablation_j", False) else "x0")
     ij = prediction != "x0"
-    connected = ij or getattr(args, "ablation_h", False)
+    connected = ij or radar_pair or getattr(args, "ablation_h", False)
     steps = 4 if connected else 1
     t_min = 0 if ij else 700 if connected else getattr(args, "forward_min_timestep", 0)
     mse_weight, bce_weight = (1., 1.) if connected or getattr(args, "equal_loss_weights", False) else (.5, 1.5)
@@ -202,6 +209,9 @@ def build_spconv(args, device):
         identity["training"].update(ablation="H", gradient_steps=steps, validation_steps=steps,
                                     schedule="cosine", pure_noise_probability=.5,
                                     target_projection="frozen", loss_on="final_x0")
+        if radar_pair:
+            identity["training"].update(ablation="K", conditioning="radar_only",
+                                        radar_adapter_widths=[64, 64], presence="radar_nonzero")
     if options.occupied_weight != 1.:
         identity["training"]["occupied_weight"] = options.occupied_weight
     if t_min:
@@ -325,7 +335,8 @@ def train_spconv(args, device):
         mode = (f"{identity['training']['ablation']}, 4 DDIM steps, 50% pure noise / "
                 f"50% uniform cosine t=0–998, 1 {mse_key} + ")
     elif options.connected:
-        mode = ("H, 4 DDIM steps with gradients, 128-channel x0, 50% pure noise / "
+        name = "K, radar only (2 x 64)" if identity["training"]["ablation"] == "K" else "H"
+        mode = (f"{name}, 4 DDIM steps with gradients, 128-channel x0, 50% pure noise / "
                 "50% cosine t=700–998, final latent 1 MSE + ")
     else:
         mode = f"one reverse step, 128-channel x0, forward t={timestep}, {options.mse_weight:g} MSE + "
@@ -490,6 +501,7 @@ def main():
                          help="Four connected DDIM steps with equal final latent MSE and WBCE weights")
     forward.add_argument("--ablation-i", action="store_true", help="Cosine noise prediction and final WBCE")
     forward.add_argument("--ablation-j", action="store_true", help="Cosine velocity prediction and final WBCE")
+    forward.add_argument("--ablation-k", action="store_true", help="H with both sensor adapters fed by radar")
     parser.add_argument("--occupied-weight", type=float,
                         help="Multiplier for occupied BCE terms, with mean over all eligible voxels")
     parser.add_argument("--report-thresholds", action="store_true",
@@ -500,9 +512,9 @@ def main():
     parser.add_argument("--benchmark-resume", action="store_true")
     parser.add_argument("--best-copy", type=Path)
     args = parser.parse_args()
-    connected = args.ablation_h or args.ablation_i or args.ablation_j
+    connected = args.ablation_h or args.ablation_i or args.ablation_j or args.ablation_k
     if connected and args.phase != "spconv":
-        parser.error("Ablations H/I/J require the SpConv phase")
+        parser.error("Ablations H/I/J/K require the SpConv phase")
     if args.occupied_weight is None:
         args.occupied_weight = 3.5 if connected else 1.
     if (args.ablation_f or args.ablation_g) and (args.phase != "spconv" or args.equal_loss_weights):

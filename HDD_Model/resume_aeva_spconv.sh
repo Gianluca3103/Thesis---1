@@ -7,7 +7,7 @@ OLD="$WORK/aeva20_5_5_100_x0_t999"
 CODE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 exec 9>"$WORK/.pipeline.lock"
 if ! flock -n 9; then
-  if [[ ( "${1:-}" == --ablation-[fghij] || "${1:-}" == "--overnight-ij" || "${1:-}" == "--compare-thresholds" ) && "${AURA_WAIT:-0}" == 1 ]]; then
+  if [[ ( "${1:-}" == --ablation-[fghijk] || "${1:-}" == "--overnight-ij" || "${1:-}" == "--compare-thresholds" ) && "${AURA_WAIT:-0}" == 1 ]]; then
     echo "$(date -Is) | Waiting for the current AURA job to finish before starting $1"
     flock 9
   else
@@ -35,7 +35,7 @@ if [[ "${1:-}" == "--gradients" ]]; then
 fi
 if [[ "${1:-}" == "--high-noise" || "${1:-}" == "--overnight-bc" || "${1:-}" == "--diagnose-bc" ||
       "${1:-}" == "--compare-thresholds" ||
-      "${1:-}" == "--weighted-c" || "${1:-}" == "--overnight-ij" || "${1:-}" == --ablation-[fghij] ]]; then
+      "${1:-}" == "--weighted-c" || "${1:-}" == "--overnight-ij" || "${1:-}" == --ablation-[fghijk] ]]; then
   mkdir -p "$TMPDIR" "$SSD2/Gianluca"
   HASH=$(sha256sum "$WORK/cache/manifest.json" | cut -d' ' -f1)
   MODE=$("$STAGE2_PY" -c '
@@ -59,7 +59,7 @@ else:
     exit 0
   fi
   CHECKPOINTING=off
-  if [[ "$1" == --ablation-[hij] || "$1" == "--overnight-ij" ]]; then CHECKPOINTING=on; fi
+  if [[ "$1" == --ablation-[hijk] || "$1" == "--overnight-ij" ]]; then CHECKPOINTING=on; fi
   echo "Batch 4 | workers 2 | activation checkpointing $CHECKPOINTING | inputs $MODE"
 fi
 if [[ "${1:-}" == "--overnight-ij" || "${1:-}" == --ablation-[ij] ]]; then
@@ -84,7 +84,7 @@ if [[ "${1:-}" == "--overnight-ij" || "${1:-}" == --ablation-[ij] ]]; then
   done
   exit 0
 fi
-if [[ "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fgh] ]]; then
+if [[ "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fghk] ]]; then
   if [[ "$1" == "--ablation-f" ]]; then
     TAG=F_zero_wbce_ema_pos3p5
     EXTRA=(--ablation-f)
@@ -94,6 +94,9 @@ if [[ "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fgh] ]]; then
   elif [[ "$1" == "--ablation-h" ]]; then
     TAG=H_connected4_ema_pos3p5
     EXTRA=(--ablation-h --equal-loss-weights --activation-checkpoint)
+  elif [[ "$1" == "--ablation-k" ]]; then
+    TAG=K_radar128_ema_pos3p5
+    EXTRA=(--ablation-k --equal-loss-weights --activation-checkpoint)
   else
     TAG=t999_C_ema_pos3p5
     EXTRA=(--forward-timestep 999 --equal-loss-weights)
@@ -108,6 +111,9 @@ if [[ "${1:-}" == "--weighted-c" || "${1:-}" == --ablation-[fgh] ]]; then
     --epochs 60 --seed 3103 --lr 0.0001 --ema-decay 0.999 "${EXTRA[@]}" \
     --occupied-weight 3.5 --report-thresholds --best-copy "$BEST" \
     2>&1 | tee -a "$RUN/training.log"
+  if [[ "$1" == "--ablation-k" ]]; then
+    "$STAGE2_PY" -u -m HDD_Model.compare_thresholds --work "$WORK" --inputs "$MODE" --hk-only
+  fi
   exit 0
 fi
 if [[ "${1:-}" == "--overnight-bc" ]]; then

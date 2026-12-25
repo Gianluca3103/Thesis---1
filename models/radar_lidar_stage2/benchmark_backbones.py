@@ -61,6 +61,7 @@ class CommonFusion(nn.Module):
         self.diffusion_channels = diffusion_channels or latent_channels
         self.latent_stride = latent_stride
         self.radar_only = radar_only
+        self.extra_radar_adapter = None
         self.radar_adapter = nn.Sequential(
             nn.LayerNorm(radar_channels), nn.Linear(radar_channels, 64), nn.SiLU())
         self.lidar_adapter = (nn.Sequential(nn.LayerNorm(latent_channels),
@@ -68,6 +69,13 @@ class CommonFusion(nn.Module):
                               if lidar_adapter else None)
         lidar_channels = 0 if radar_only else (64 if lidar_adapter else latent_channels)
         self.input = nn.Linear(self.diffusion_channels + lidar_channels + 64 + 1 + 3 + 16, output_channels)
+
+    def use_radar_pair(self):
+        """K repurposes H's second 64-channel adapter without changing initialization."""
+        if self.lidar_adapter is None or self.latent_channels != self.radar_channels:
+            raise ValueError("Radar pair requires the two equal-width sensor adapters")
+        self.extra_radar_adapter = self.lidar_adapter
+        self.lidar_adapter = None
 
     def forward(self, parents, noisy, faulty, radar, present, timestep):
         _validate(parents, noisy, faulty, radar, present, timestep,
@@ -83,9 +91,14 @@ class CommonFusion(nn.Module):
         time = torch.cat((angles.sin(), angles.cos()), 1)
         position = ((parents[:, 1:].to(noisy.dtype) + self.latent_stride / 2) /
                     noisy.new_tensor(GRID.shape_zyx[::-1]) * 2 - 1)
-        if self.lidar_adapter is not None:
-            faulty = self.lidar_adapter(faulty)
-        latents = (noisy,) if self.radar_only else (noisy, faulty)
+        if self.extra_radar_adapter is not None:
+            latents = (noisy, self.extra_radar_adapter(radar))
+            # Missing radar sites have zero codes. Never expose measured LiDAR presence.
+            present = radar.ne(0).any(dim=1)
+        else:
+            if self.lidar_adapter is not None:
+                faulty = self.lidar_adapter(faulty)
+            latents = (noisy,) if self.radar_only else (noisy, faulty)
         features = torch.cat((*latents, self.radar_adapter(radar),
                               present[:, None].to(noisy.dtype), position,
                               time), 1)
