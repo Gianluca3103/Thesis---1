@@ -26,6 +26,7 @@ LABELS = {
     "I_epsilon4_ema_pos3p5": "I_EMA",
     "J_velocity4_ema_pos3p5": "J_EMA",
     "K_radar128_ema_pos3p5": "K_EMA",
+    "Context_B": "Context_B_EMA", "Context_C": "Context_C_EMA",
 }
 
 
@@ -49,7 +50,7 @@ def checkpoints(work, hk_only=False):
                 p, map_location="meta", weights_only=True)["epoch"] == 29]
         path = next(iter(available), None)
         if path is None:
-            if tag in roots or not tag.startswith(("cosine_t700", "G_noise", "H_connected",
+            if tag in roots or not tag.startswith(("Context_", "cosine_t700", "G_noise", "H_connected",
                                                    "I_epsilon", "J_velocity", "K_radar")):
                 print(f"{label} | no saved best checkpoint found")
             continue
@@ -159,6 +160,8 @@ def evaluate(work, job, folder, inputs, workers, device):
     # selected_checkpoint() stores already-averaged weights under "model" for EMA runs.
     model.load_state_dict(snapshot["model"])
     del snapshot
+    if getattr(args, "scene_context", None) and inputs == "original":
+        inputs = "serial"
     if inputs != "original":
         from .fast_spconv import FastInputs
         conditioner = FastInputs(conditioner, batched=inputs == "batched")
@@ -273,7 +276,10 @@ def run(work, inputs, workers, device, hk_only=False):
             ("I_EMA", "H_EMA", "I_minus_H"),
             ("J_EMA", "H_EMA", "J_minus_H"),
             ("J_EMA", "I_EMA", "J_minus_I"),
-            ("K_EMA", "H_EMA", "K_minus_H")):
+            ("K_EMA", "H_EMA", "K_minus_H"),
+            ("Context_B_EMA", "K_EMA", "Context_B_minus_K"),
+            ("Context_C_EMA", "K_EMA", "Context_C_minus_K"),
+            ("Context_C_EMA", "Context_B_EMA", "Context_C_minus_B")):
         if not {candidate, reference_label} <= results.keys():
             continue
         delta = paired_deltas(results[reference_label]["test"]["scene_counts"],

@@ -221,7 +221,7 @@ class SpConvGridUNet(nn.Module):
         self.decoder_norm = nn.ModuleList(nn.LayerNorm(width) for width in self.widths[:-1])
         self.head = nn.Linear(self.widths[0], output_channels)
 
-    def forward_sites(self, parents, features, batch_size, *, compact=None):
+    def forward_sites(self, parents, features, batch_size, *, compact=None, scene_maps=None):
         if not len(parents):
             return features.new_empty((0, self.head.out_features))
         reuse = compact is not None
@@ -234,6 +234,11 @@ class SpConvGridUNet(nn.Module):
         for level, (block, norm) in enumerate(zip(self.encoder, self.encoder_norm)):
             if level:
                 sparse = self.down[level - 1](sparse)
+            if scene_maps is not None:
+                # Sample the frozen full-scene features in the actual SpConv row
+                # order. Context never adds coordinates to the active graph.
+                sparse = sparse.replace_feature(self.scene_residuals(
+                    level, sparse.indices, scene_maps, sparse.features))
             encoded = block(sparse)
             sparse = encoded.replace_feature(F.silu(norm(encoded.features + sparse.features)))
             skips.append(sparse)
@@ -295,17 +300,21 @@ class SharedGridSpConvUNet(SpConvGridUNet):
         compact = parents[:, [0, 3, 2, 1]].int().contiguous()
         return f.time_features(schedule, noisy), static, compact
 
-    def radar_step(self, parents, noisy, batch, time, static, compact):
+    def radar_step(self, parents, noisy, batch, time, static, compact, scene_maps=None):
         if not len(parents):
             return noisy
         features = F.silu(self.fusion.input(torch.cat((noisy, static, time[batch]), 1)))
-        return self.forward_sites(parents, features, len(time), compact=compact)
+        if scene_maps is None:
+            return self.forward_sites(parents, features, len(time), compact=compact)
+        return self.forward_sites(parents, features, len(time), compact=compact, scene_maps=scene_maps)
 
-    def forward(self, parents, noisy, faulty, radar, present, timestep):
+    def forward(self, parents, noisy, faulty, radar, present, timestep, scene_maps=None):
         features = self.fusion(parents, noisy, faulty, radar, present, timestep)
         if not len(parents):
             return noisy
-        return self.forward_sites(parents, features, len(timestep))
+        if scene_maps is None:
+            return self.forward_sites(parents, features, len(timestep))
+        return self.forward_sites(parents, features, len(timestep), scene_maps=scene_maps)
 
 
 def _window_pack(coords: torch.Tensor, values: torch.Tensor, side: int = 4):

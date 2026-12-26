@@ -76,6 +76,7 @@ def checkpoint_settings(work, identity):
         ablation_i=t.get("ablation") == "I",
         ablation_j=t.get("ablation") == "J",
         ablation_k=t.get("ablation") == "K",
+        scene_context=t.get("scene_context"),
         activation_checkpoint=t["activation_checkpoint"], batch_size=t["batch_size"],
         lr=identity["lr"], seed=t["seed"], buffer_mib=identity["buffer_mib"], benchmark_frames=0,
         ema_decay=t.get("ema_decay"))
@@ -91,6 +92,9 @@ def probe(work, checkpoint, batches, device):
     if args.ablation_f or args.ablation_g:
         raise ValueError("Ablations F/G have no MSE gradient or forward timesteps to compare")
     decoder, conditioner, model, options, alpha, expected = build_spconv(args, device)
+    if getattr(args, "scene_context", None):
+        from .fast_spconv import FastInputs
+        conditioner = FastInputs(conditioner, batched=True)
     if expected != identity:
         raise ValueError("AURA cache, frozen encoders or model settings differ from checkpoint")
     model.load_state_dict(snapshot["model"])

@@ -333,12 +333,20 @@ def _frame_noise(model, parents, faulty, frame_ids, seed, site_counts):
     return noise
 
 
+def _scene_maps(model, conditioner, rows, device):
+    if not hasattr(model, "scene_residuals"):
+        return None
+    return conditioner.scene_maps(rows, device)
+
+
 def _sample(model, parents, faulty, present, radar, alpha_bars,
             frame_ids, *, steps: int, seed: int, gradient_steps: int,
             activation_checkpoint: bool = False, prediction_type: str = "epsilon",
             x0_clip: float = 2.0, site_counts=None, zero_latent=False,
-            training_latent=None, training_min_timestep=700):
+            training_latent=None, training_min_timestep=700, scene_maps=None):
     """DDIM with optional mixed training starts for H, or zero input for F."""
+    if hasattr(model, "scene_residuals") != (scene_maps is not None):
+        raise ValueError("Full-scene model and context must be used together")
     if training_latent is not None and (steps != 4 or gradient_steps != 4 or
                                         prediction_type != "x0" or zero_latent):
         raise ValueError("H requires four differentiable x0 predictions")
@@ -394,6 +402,8 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
             else:
                 denoise = model
                 inputs = (parents, xt, faulty, radar, present, step.expand(len(frame_ids)))
+            if scene_maps is not None:
+                inputs += (scene_maps,)
             # Retain all four gradients. Only the storage of intermediate activations varies.
             if retain_grad and activation_checkpoint and index < recompute:
                 prediction = checkpoint(denoise, *inputs, use_reentrant=False)
@@ -527,6 +537,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                      zero_latent=zero_latent,
                      training_latent=expected if connected else None,
                      training_min_timestep=forward_min_timestep,
+                     scene_maps=_scene_maps(model, conditioner, rows, device),
                      site_counts=[len(row["fine_zyx"]) for row in rows] if fast else None)
     if connected and not ij:
         # One rollout and one expansion. Both objectives backpropagate through all four calls.
@@ -953,6 +964,7 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                                  seed=args.seed, gradient_steps=0,
                                  prediction_type=getattr(args, "prediction_type", "epsilon"),
                                  x0_clip=getattr(args, "x0_clip", 2.0),
+                                 scene_maps=_scene_maps(model, conditioner, rows, device),
                                  zero_latent=zero_latent, site_counts=site_counts)
                 if compute_chamfer:
                     torch.cuda.synchronize(device)

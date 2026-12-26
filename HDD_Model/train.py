@@ -95,6 +95,9 @@ def track_ema(model, optimizer, device, decay):
     average = new_denoiser(device).eval().requires_grad_(False)
     if getattr(getattr(model, "fusion", None), "extra_radar_adapter", None) is not None:
         average.fusion.use_radar_pair()
+    if hasattr(model, "scene_residuals"):
+        from .scene_context import SceneResiduals
+        average.scene_residuals = SceneResiduals(model.scene_residuals.variant, model.widths).to(device)
     average.load_state_dict(model.state_dict())
     source, target = list(model.parameters()), list(average.parameters())
 
@@ -150,11 +153,17 @@ def build_spconv(args, device):
         expected_decoder_sha256=clean_hash,
     )
     model = new_denoiser(device)
-    radar_pair = getattr(args, "ablation_k", False)
+    scene = getattr(args, "scene_context", None)
+    radar_pair = getattr(args, "ablation_k", False) or bool(scene)
     if radar_pair:
-        # Match H's initialization RNG, then discard the unused frozen LiDAR conditioner.
-        conditioner.lidar_model = None
         model.fusion.use_radar_pair()
+        if scene:
+            from .scene_context import TAG, SceneResiduals, load_context
+            codec_path = args.cache.parent / TAG / "best.ckpt"
+            conditioner.scene_codec = load_context(codec_path, manifest_hash, sha256(faulty), device)
+            model.scene_residuals = SceneResiduals(scene, model.widths).to(device)
+        else:
+            conditioner.lidar_model = None
         if args.activation_checkpoint:
             # Runtime storage choices only. Old K checkpoints can resume with any of them.
             model.k_reuse = getattr(args, "k_reuse", False)
@@ -216,6 +225,9 @@ def build_spconv(args, device):
         if radar_pair:
             identity["training"].update(ablation="K", conditioning="radar_only",
                                         radar_adapter_widths=[64, 64], presence="radar_nonzero")
+        if scene:
+            identity["training"].update(ablation="Context_"+scene, conditioning="radar_and_full_faulty_view",
+                                        scene_context=scene, scene_sha256=sha256(codec_path))
     if options.occupied_weight != 1.:
         identity["training"]["occupied_weight"] = options.occupied_weight
     if t_min:
@@ -346,6 +358,8 @@ def train_spconv(args, device):
                 f"50% uniform cosine t=0–998, 1 {mse_key} + ")
     elif options.connected:
         name = "K, radar only (2 x 64)" if identity["training"]["ablation"] == "K" else "H"
+        if hasattr(model, "scene_residuals"):
+            name = f"Context {model.scene_residuals.variant}, full faulty LiDAR view + radar (2 x 64)"
         mode = (f"{name}, 4 DDIM steps with gradients, 128-channel x0, 50% pure noise / "
                 "50% cosine t=700–998, final latent 1 MSE + ")
     else:
@@ -459,6 +473,20 @@ def train_spconv(args, device):
             raise RuntimeError("The selected checkpoint does not match this run")
         model.load_state_dict(selected["model"])
         collector = None
+        baseline = None
+        if hasattr(model, "scene_residuals"):
+            # Keep the identical EMA weights, gates, radar, and per-frame noise.
+            # Removing the residual modules turns the forward pass into K's.
+            adapters = model.scene_residuals
+            del model.scene_residuals
+            try:
+                masked = _evaluate(val, decoder, model, alpha, device, options, threshold=.5,
+                                   split="val", conditioner=conditioner, include_bce=False)
+            finally:
+                model.scene_residuals = adapters
+            baseline = masked["missing_cell_additions"]
+            if baseline["frames"] != len(val.dataset):
+                raise RuntimeError("Incomplete context-disabled validation")
         if report:
             from .occupancy_diagnostics import Scores, TransferredThreshold, report_thresholds
             print(f"Selecting threshold on validation only for best epoch {best_epoch}")
@@ -474,6 +502,16 @@ def train_spconv(args, device):
             threshold = stats["best_grid"]["threshold"]
             print(f"Scoring test at 0.500 and validation-selected {threshold:.3f}")
             collector = TransferredThreshold(threshold, device)
+        if baseline is not None:
+            if report and baseline["eligible_target"] != reference["missing_cell_additions"]["eligible_target"]:
+                raise RuntimeError("The evaluation targets changed when context was disabled")
+            enabled = stats["fixed"]["iou"] if report else best
+            delta = 100 * (enabled - baseline["iou"])
+            print(f"Same selected epoch {best_epoch} | val @0.5 with context {enabled:.3%} "
+                  f"disabled {baseline['iou']:.3%} | difference {delta:+.3f} pp")
+            write_json(folder / "context_ablation.json", dict(
+                checkpoint_epoch=best_epoch, threshold=.5, with_context=enabled,
+                without_context=baseline, delta_pp=delta))
         result = _evaluate(loader("test"), decoder, model, alpha, device, options, threshold=.5,
                            split="test", conditioner=conditioner, include_bce=False, collect_additions=collector)
         if result["missing_cell_additions"]["frames"] != sum(s["count"] for s in manifest["splits"]["test"]):
@@ -517,6 +555,8 @@ def main():
     forward.add_argument("--ablation-i", action="store_true", help="Cosine noise prediction and final WBCE")
     forward.add_argument("--ablation-j", action="store_true", help="Cosine velocity prediction and final WBCE")
     forward.add_argument("--ablation-k", action="store_true", help="H with both sensor adapters fed by radar")
+    forward.add_argument("--scene-context", choices=("B", "C"),
+                         help="K plus frozen full-view LiDAR at the bottleneck (B) or all scales (C)")
     parser.add_argument("--occupied-weight", type=float,
                         help="Multiplier for occupied BCE terms, with mean over all eligible voxels")
     parser.add_argument("--report-thresholds", action="store_true",
@@ -527,7 +567,12 @@ def main():
     parser.add_argument("--benchmark-resume", action="store_true")
     parser.add_argument("--best-copy", type=Path)
     args = parser.parse_args()
-    connected = args.ablation_h or args.ablation_i or args.ablation_j or args.ablation_k
+    pair = args.ablation_k or bool(args.scene_context)
+    connected = args.ablation_h or args.ablation_i or args.ablation_j or pair
+    if args.scene_context and (not args.ssd_index or args.spconv_speed == "original"):
+        parser.error("Use --ssd-index and --spconv-speed batched or serial for scene context")
+    if args.scene_context and args.benchmark_frames and not args.activation_checkpoint:
+        parser.error("Use --activation-checkpoint for the K rollout benchmark")
     if connected and args.phase != "spconv":
         parser.error("Ablations H/I/J/K require the SpConv phase")
     if args.occupied_weight is None:
@@ -538,10 +583,10 @@ def main():
         parser.error("--occupied-weight requires SpConv and a finite positive weight")
     if args.report_thresholds and (args.phase != "spconv" or args.benchmark_frames):
         parser.error("--report-thresholds requires SpConv training")
-    if (args.k_reuse or args.k_recompute != 4) and not (args.ablation_k and args.activation_checkpoint):
-        parser.error("K execution options require --ablation-k --activation-checkpoint")
+    if (args.k_reuse or args.k_recompute != 4) and not (pair and args.activation_checkpoint):
+        parser.error("K execution options require the radar pair with --activation-checkpoint")
     if args.ema_decay is not None and (not 0 < args.ema_decay < 1 or args.phase != "spconv" or
-                                       (args.benchmark_frames and not (args.ablation_k and args.ssd_index))):
+                                       (args.benchmark_frames and not (pair and args.ssd_index))):
         parser.error("--ema-decay requires SpConv training and a decay strictly between 0 and 1")
     if args.benchmark_resume and not (args.ssd_index and args.benchmark_frames and args.phase == "spconv"):
         parser.error("--benchmark-resume requires a SpConv SSD benchmark")

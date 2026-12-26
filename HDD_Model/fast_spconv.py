@@ -50,6 +50,13 @@ class FastInputs:
         self.encoder = conditioner
         self.batched = batched
 
+    @torch.no_grad()
+    def scene_maps(self, rows, device):
+        # No clean points, gate coordinates or labels enter the context codec.
+        cells = _cells(_point_keys(rows, "faulty_xyz", device))
+        coords, latent = self.encoder.lidar_model(cells)
+        return self.encoder.scene_codec.encode(coords, latent, len(rows))
+
     def _radar(self, rows, parents):
         clouds = [row["filtered_radar"].to(parents.device, non_blocking=True) for row in rows]
         encode = self.encoder.radar_model.encoder
@@ -88,7 +95,8 @@ class FastInputs:
         radar = self._radar(rows, parents)
         # FineVoxelEncoder never adds sites. With zero overlap gather_codes
         # necessarily returns only zero features and false presence flags.
-        if self.encoder.lidar_model is not None and observed.any():
+        if (self.encoder.lidar_model is not None and not hasattr(self.encoder, "scene_codec")
+                and observed.any()):
             source, codes = self.encoder.lidar_model(_cells(faulty))
             lidar, present = gather_codes(source, codes, parents)
         else:
