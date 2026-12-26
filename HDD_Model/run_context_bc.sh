@@ -27,6 +27,7 @@ export TMPDIR="$WORK/tmp" TEMP="$WORK/tmp" TMP="$WORK/tmp"
 export BASE=/mnt/3D10B36523559581/Gianluca
 if [[ -r "$SSD2/stage2-clean/env.sh" ]]; then export BASE="$SSD2"; fi
 source "$BASE/stage2-clean/env.sh"
+set -euo pipefail
 cd "$SRC"
 export STAGE2_CODE="$SRC" PYTHONPATH="$SRC${PYTHONPATH:+:$PYTHONPATH}" PYTHONDONTWRITEBYTECODE=1
 export TMPDIR="$WORK/tmp" TEMP="$WORK/tmp" TMP="$WORK/tmp"
@@ -47,7 +48,9 @@ fi
 exec 9>>"$WORK/.pipeline.lock"
 if ! flock -n 9; then
   [[ "$ACTION" == finish-b ]] || { echo "Another AURA job holds the pipeline lock"; exit 1; }
-  "$STAGE2_PY" -u -m HDD_Model.context_handoff "$WORK"
+  "$STAGE2_PY" -u -m HDD_Model.context_handoff "$WORK" || {
+    echo "Handoff failed. No replacement trainer started."; exit 1;
+  }
   flock -w 120 9 || { echo "Pipeline still locked. No new trainer started."; exit 1; }
 fi
 if [[ "$ACTION" == encoder || "$ACTION" == all ]]; then

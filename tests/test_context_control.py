@@ -1,4 +1,5 @@
 """Context run controls, using simulated Linux processes and no real signals."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,21 @@ class ContextControls(unittest.TestCase):
             (folder / "history.jsonl").write_bytes(b'{"epoch": 50}\n{"epoch": 51')
             self.assertEqual(transition.completed(folder), 50)
 
+    def test_unsupported_pidfd_kernel(self):
+        with patch.object(transition.os, "pidfd_open", side_effect=OSError(errno.ENOSYS, "unsupported"),
+                          create=True), patch.object(transition.signal, "pidfd_send_signal", create=True):
+            self.assertIsNone(transition.open_pidfd(11))
+
     def test_wait_for_checkpoint_and_exclude_workers(self):
+        self.simulate(pidfd=True)
+
+    def test_python_without_pidfd(self):
+        self.simulate(pidfd=False)
+
+    def test_pid_reuse_during_wait(self):
+        self.simulate(pidfd=False, replace_pid=True)
+
+    def simulate(self, pidfd, replace_pid=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             work = root / "work"
@@ -53,9 +68,15 @@ class ContextControls(unittest.TestCase):
             args = ["python", "-u", "-m", "HDD_Model.train", "spconv", "--scene-context", "B",
                     "--epochs", "60", "--output", str(models), "--cache", str(work / "cache")]
             trainer = process(11, 10, args)
+            stat = trainer / "stat"
+            stat.write_bytes(b"11 (python (trainer) 1) S " + b"0 " * 18 + b"2345 0 0\n")
+            self.assertEqual(transition.start_ticks(trainer), 2345)
             process(12, 11, args)
             def wait(_r, _w, _e, seconds):
                 if seconds:
+                    if replace_pid:
+                        stat.write_bytes(stat.read_bytes().replace(b"2345", b"6789"))
+                        return [], [], []
                     for name in ("last.ckpt", "best_in_gate_iou.ckpt"):
                         (folder / name).write_bytes(b"saved")
                     saved(51)
@@ -65,12 +86,28 @@ class ContextControls(unittest.TestCase):
                     patch.object(transition.os, "pidfd_open", return_value=42, create=True) as opened, \
                     patch.object(transition.os, "close"), \
                     patch.object(transition.select, "select", side_effect=wait), \
+                    patch.object(transition.time, "sleep", side_effect=lambda n: wait([], [], [], n)), \
+                    patch.object(transition.os, "kill") as kill, \
                     patch.object(transition.signal, "pidfd_send_signal", create=True) as send:
+                if not pidfd:
+                    transition.os.pidfd_open = None
+                if replace_pid:
+                    with self.assertRaises(SystemExit):
+                        transition.handoff(work, root)
+                    kill.assert_not_called()
+                    send.assert_not_called()
+                    return
                 transition.handoff(work, root)
-                opened.assert_called_once_with(11)
-                send.assert_called_once_with(42, transition.signal.SIGTERM)
+                if pidfd:
+                    opened.assert_called_once_with(11)
+                    send.assert_called_once_with(42, transition.signal.SIGTERM)
+                    kill.assert_not_called()
+                else:
+                    opened.assert_not_called()
+                    send.assert_not_called()
+                    kill.assert_called_once_with(11, transition.signal.SIGTERM)
                 self.assertEqual(transition.completed(folder), 51)
                 (parent / "cmdline").write_bytes(b"bash\0other.sh\0both\0")
                 with self.assertRaises(SystemExit):
                     transition.handoff(work, root)
-                self.assertEqual(send.call_count, 1)
+                self.assertEqual(send.call_count + kill.call_count, 1)
