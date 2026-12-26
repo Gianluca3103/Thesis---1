@@ -32,6 +32,14 @@ def update_wbce_stop(previous, epoch, wbce):
             "stopped": epoch - best_epoch >= IJ_PATIENCE}
 
 
+def iou_stop(epoch, best_epoch, patience):
+    """Use the exact checkpoint selection epoch, including across restarts."""
+    if not 1 <= best_epoch <= epoch or patience < 1:
+        raise ValueError("Invalid IoU selection epoch or patience")
+    return {"best_epoch": best_epoch, "stale_epochs": epoch - best_epoch,
+            "patience": patience, "stopped": epoch - best_epoch >= patience}
+
+
 def sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -259,6 +267,8 @@ def train_spconv(args, device):
     mse_key = MSE_KEYS[options.prediction_type]
     ij = options.prediction_type != "x0"
     epochs = min(args.epochs, IJ_MAX_EPOCHS) if ij else args.epochs
+    evaluate_only = getattr(args, "evaluate_only", False)
+    patience = getattr(args, "iou_patience", 0)
     stopping = None
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
     if hasattr(model, "k_recompute"):
@@ -273,6 +283,8 @@ def train_spconv(args, device):
     if not args.benchmark_frames:
         folder.mkdir(parents=True, exist_ok=True)
     latest = folder / "last.ckpt"
+    if evaluate_only and not latest.is_file():
+        raise FileNotFoundError(f"Evaluation requires an existing run at {latest}")
     speed = getattr(args, "spconv_speed", "original")
     copy_to = getattr(args, "best_copy", None)
     if getattr(args, "benchmark_resume", False):
@@ -369,6 +381,14 @@ def train_spconv(args, device):
           f"(occupied weight {options.occupied_weight:g}) · "
           f"{len(train.dataset):,} train / {len(val.dataset):,} val examples · "
           f"completed {start - 1}/{epochs} epochs")
+    if evaluate_only:
+        print(f"Evaluation only | last completed epoch {start - 1} | best epoch {best_epoch} ({best:.3%})")
+        epochs = start - 1
+    if patience:
+        print(f"Stopping after {patience} epochs without higher EMA validation exact in-gate IoU @0.5")
+        if start > 1 and iou_stop(start - 1, best_epoch, patience)["stopped"]:
+            print(f"Patience already reached at resume. Evaluating best epoch {best_epoch}.")
+            epochs = start - 1
     if ij:
         print(f"Early stop after {IJ_PATIENCE} epochs without a lower "
               f"{identity['training']['early_stop_metric']}. Best checkpoint by exact in-gate IoU @0.5.")
@@ -424,6 +444,8 @@ def train_spconv(args, device):
             validation = validate(ema, epoch, "EMA val")
         val_bce, val_loss = validation["generated_bce"], validation["total_loss"]
         score = validation["missing_cell_additions"]["iou"]
+        if patience and not math.isfinite(score):
+            raise RuntimeError(f"Nonfinite EMA validation IoU at epoch {epoch}")
         if training["frames"] != len(train.dataset):
             raise RuntimeError("Incomplete SpConv epoch")
         if score > best:
@@ -436,6 +458,10 @@ def train_spconv(args, device):
             payload["ema_model"] = ema.state_dict()
             selection["weights"] = "ema"
         progress = ""
+        if patience:
+            stopping = iou_stop(epoch, best_epoch, patience)
+            payload["iou_stop"] = extra["iou_stop"] = stopping
+            progress = f" | IoU patience {stopping['stale_epochs']}/{patience}"
         if ij:
             stopping = update_wbce_stop(stopping, epoch, val_bce)
             payload["early_stop"] = extra["early_stop"] = stopping
@@ -458,6 +484,9 @@ def train_spconv(args, device):
               f"| {summary}val loss={val_loss:.5f} {mse_text(validation)}{bce_name}={val_bce:.5f} {plain}"
               f"| val exact in-gate @0.5={score:.2%} | best={best:.2%} (epoch {best_epoch})"
               f"{progress} | {elapsed:.1f}s")
+        if patience and stopping["stopped"]:
+            print(f"Early stop at epoch {epoch}. EMA validation IoU last improved at epoch {best_epoch}.")
+            break
         if ij and stopping["stopped"]:
             print(f"Early stop at epoch {epoch}. Validation WBCE last improved at epoch {stopping['best_epoch']}.")
             break
@@ -557,6 +586,11 @@ def main():
     forward.add_argument("--ablation-k", action="store_true", help="H with both sensor adapters fed by radar")
     forward.add_argument("--scene-context", choices=("B", "C"),
                          help="K plus frozen full-view LiDAR at the bottleneck (B) or all scales (C)")
+    control = parser.add_mutually_exclusive_group()
+    control.add_argument("--evaluate-only", action="store_true",
+                         help="Skip training and score the selected context checkpoint")
+    control.add_argument("--iou-patience", type=int, default=0,
+                         help="Stop context training after N epochs without improving EMA validation IoU")
     parser.add_argument("--occupied-weight", type=float,
                         help="Multiplier for occupied BCE terms, with mean over all eligible voxels")
     parser.add_argument("--report-thresholds", action="store_true",
@@ -567,6 +601,11 @@ def main():
     parser.add_argument("--benchmark-resume", action="store_true")
     parser.add_argument("--best-copy", type=Path)
     args = parser.parse_args()
+    if args.iou_patience < 0:
+        parser.error("--iou-patience must be nonnegative")
+    if (args.evaluate_only or args.iou_patience) and (
+            not args.scene_context or not args.ema_decay or args.benchmark_frames):
+        parser.error("Context run controls require --scene-context and --ema-decay without benchmarking")
     pair = args.ablation_k or bool(args.scene_context)
     connected = args.ablation_h or args.ablation_i or args.ablation_j or pair
     if args.scene_context and (not args.ssd_index or args.spconv_speed == "original"):
