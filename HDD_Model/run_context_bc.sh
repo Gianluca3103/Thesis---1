@@ -4,8 +4,8 @@ set -euo pipefail
 
 ACTION=${1:-encoder}
 case "$ACTION" in
-  encoder|B|C|both|all|finish-b) ;;
-  *) echo "Usage: bash run_context_bc.sh [encoder|B|C|both|all|finish-b]"; exit 2 ;;
+  encoder|B|C|both|all|finish-b|tolerance) ;;
+  *) echo "Usage: bash run_context_bc.sh [encoder|B|C|both|all|finish-b|tolerance]"; exit 2 ;;
 esac
 SSD2=${AURA_DRIVE:-/media/arrubuntu20/SSD_2}
 mountpoint -q "$SSD2" || { echo "SSD2 is not mounted at $SSD2"; exit 1; }
@@ -52,6 +52,10 @@ if ! flock -n 9; then
     echo "Handoff failed. No replacement trainer started."; exit 1;
   }
   flock -w 120 9 || { echo "Pipeline still locked. No new trainer started."; exit 1; }
+fi
+if [[ "$ACTION" == tolerance ]]; then
+  shift
+  exec "$STAGE2_PY" -u -m HDD_Model.context_tolerance --work "$WORK" "$@"
 fi
 if [[ "$ACTION" == encoder || "$ACTION" == all ]]; then
   echo "Training the full-view context encoder and decoder on measured LiDAR"
