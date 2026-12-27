@@ -443,7 +443,7 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
 
 def _per_step_mse(model, intermediate_x0, final_latent, target, batch_counts=None,
                   activation_checkpoint=False):
-    """Context E shares the 128->256 projection. Only the last code goes through the decoder."""
+    """Context E shares the 128->256 projection for all four latent targets."""
     if len(intermediate_x0) != 3:
         raise ValueError("Expected three intermediate estimates and one final prediction")
 
@@ -577,7 +577,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                      scene_maps=_scene_maps(model, conditioner, rows, device),
                      site_counts=[len(row["fine_zyx"]) for row in rows] if fast else None)
     if connected and not ij:
-        # Reuse the final expansion for both losses. Auxiliary predictions never enter the decoder.
+        # Reuse the final expansion for both losses.
         predicted = diffusion_to_lidar(model, x0)
         if intermediate is not None:
             step_mse = _per_step_mse(model, intermediate, predicted, expected, batch_counts,
@@ -611,6 +611,28 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
         elif occupancy_only:
             # An entirely observed microbatch contributes no gradient.
             bce = gate_logits.sum() * 0.
+    step_wbce = None
+    if getattr(model, "progressive_wbce", False):
+        from HDD_Model.context_e_losses import PROGRESSIVE
+        if intermediate is None or not generated_bce:
+            raise ValueError("Progressive occupancy requires all four Context E estimates")
+
+        def auxiliary(estimate):
+            latent = diffusion_to_lidar(model, estimate)
+            output = decode_codes(autoencoder, parents, latent * latent_scale)
+            scores = (output.logits if fast and output.coordinates is fine else
+                      gather_logits(output.coordinates, output.logits, fine))
+            loss = _occupancy_bce(scores[bce_allowed], clean_at_gate[bce_allowed],
+                                  occupied_weight, reduction)
+            return loss if batch_counts is None else loss / max(batch_counts[1], 1)
+
+        if bool(bce_allowed.any()):
+            aux = [checkpoint(auxiliary, x, use_reentrant=False) if activation_checkpoint
+                   else auxiliary(x) for x in intermediate[1:]]
+            step_wbce = torch.stack([*aux, bce])
+            bce = step_wbce @ step_wbce.new_tensor(PROGRESSIVE[1:])
+        else:
+            step_wbce = bce.new_zeros(3)
     detail = {} if logits_needed and remove_ground else None
     if detail is not None:
         detail["ground_suppression_loss"] = ground_penalty(
@@ -649,11 +671,13 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
         detail["point_offset_loss"] = offset_loss
     if intermediate is not None:
         detail = dict(detail or {}, x0_mse_steps=step_mse.detach())
+    if step_wbce is not None:
+        detail["wbce_steps_234"] = step_wbce.detach()
     return mse, bce, detail
 
 
 def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
-                    mse_weight, bce_weight, microbatch_size, loss_options):
+                    mse_weight, bce_weight, microbatch_size, loss_options, gradnorm=None):
     offset_weight = loss_options.get("point_offset_weight", 0.0)
     ground_weight = loss_options.get("ground_penalty_weight", 0.0)
     ground_active = loss_options.get("remove_ground", False) and (
@@ -688,6 +712,7 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
 
     mse_total = bce_total = offset_total = ground_total = 0.0
     step_totals = None
+    occupancy_totals = None
     processed = False
     ij = loss_options.get("connected") and loss_options.get("prediction_type") in ("epsilon", "velocity")
     if ij:
@@ -704,6 +729,9 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
         if detail is not None and "x0_mse_steps" in detail:
             steps = detail["x0_mse_steps"]
             step_totals = steps if step_totals is None else step_totals + steps
+        if detail is not None and "wbce_steps_234" in detail:
+            parts = detail["wbce_steps_234"]
+            occupancy_totals = parts if occupancy_totals is None else occupancy_totals + parts
         if offset_weight:
             offset = detail["point_offset_loss"]
             loss = loss + offset_weight * offset
@@ -717,6 +745,8 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
             del ground
         if not torch.isfinite(loss):
             raise RuntimeError(f"Nonfinite Stage II loss on {rows[start]['frame_id']}")
+        if gradnorm is not None:
+            gradnorm.collect(model.latent_expander.weight, mse, bce)
         loss.backward()
         processed = True
         mse_total += float(mse.detach())
@@ -727,6 +757,8 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
     metrics = {}
     if step_totals is not None:
         metrics["x0_mse_steps"] = step_totals
+    if occupancy_totals is not None:
+        metrics["wbce_steps_234"] = occupancy_totals
     if offset_weight:
         metrics["point_offset_loss"] = offset_total
     if ground_active:
@@ -736,14 +768,16 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
 
 def _train_batch(rows, autoencoder, model, optimizer, alpha_bars, device, args, loss_options):
     configured_size = args.train_microbatch_size
+    gradnorm = getattr(args, "loss_balancer", None)
     size = min(configured_size or len(rows), len(rows))
     while True:
         optimizer.zero_grad(set_to_none=True)
+        weights = gradnorm.begin() if gradnorm is not None else (args.mse_weight, args.bce_weight)
         try:
             result = _backward_batch(rows, autoencoder, model, alpha_bars, device,
-                                     mse_weight=args.mse_weight, bce_weight=args.bce_weight,
+                                     mse_weight=weights[0], bce_weight=weights[1],
                                      microbatch_size=size,
-                                     loss_options=loss_options)
+                                     loss_options=loss_options, gradnorm=gradnorm)
         except (MemoryError, RuntimeError) as error:
             message_text = str(error).lower()
             cuda_oom = isinstance(error, torch.cuda.OutOfMemoryError) or (
@@ -766,7 +800,10 @@ def _train_batch(rows, autoencoder, model, optimizer, alpha_bars, device, args, 
         print(f"CUDA memory allocation failed for batch starting {rows[0]['frame_id']}. "
               f"Retrying with at most {size} frames at a time.", flush=True)
     if result is not None:
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=gradnorm is not None)
+        if gradnorm is not None:
+            gradnorm.advance(result[0], result[1])
+            result[2]["task_weights"] = weights
         optimizer.step()
     return result
 
@@ -781,6 +818,8 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         loader.generator.manual_seed(args.seed + epoch)
     total = mse_total = bce_total = offset_total = ground_total = frames = 0
     step_sum = None
+    occupancy_sum = None
+    task_totals = [0., 0.]
     detail_total = {"timestep_error": [0.0] * 5,
                     "timestep_sites": [0] * 5,
                     "occupied_error": 0.0, "occupied_sites": 0,
@@ -849,7 +888,13 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
         if detail is not None and "x0_mse_steps" in detail:
             weighted = detail["x0_mse_steps"].double() * len(rows)
             step_sum = weighted if step_sum is None else step_sum + weighted
-        loss = args.mse_weight * mse + args.bce_weight * bce
+        if detail is not None and "wbce_steps_234" in detail:
+            weighted = detail["wbce_steps_234"].double() * len(rows)
+            occupancy_sum = weighted if occupancy_sum is None else occupancy_sum + weighted
+        wm, wb = (detail or {}).get("task_weights", (args.mse_weight, args.bce_weight))
+        task_totals[0] += wm * len(rows)
+        task_totals[1] += wb * len(rows)
+        loss = wm * mse + wb * bce
         if offset_weight:
             offset = detail["point_offset_loss"]
             loss += offset_weight * offset
@@ -884,6 +929,10 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     result = {"frames": frames, "generated_bce": bce_total / frames, "total_loss": total / frames}
     if step_sum is not None:
         result["x0_mse_steps"] = (step_sum / frames).tolist()
+    if occupancy_sum is not None:
+        result["wbce_steps_234"] = (occupancy_sum / frames).tolist()
+    if getattr(args, "loss_balancer", None) is not None:
+        result["task_weights"] = [v / frames for v in task_totals]
     if not (loss_options["occupancy_only"] or loss_options["zero_latent"]):
         result[f"{mse_prefix}_mse"] = mse_total / frames
     if offset_weight:

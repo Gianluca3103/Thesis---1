@@ -76,7 +76,7 @@ def checkpoint_settings(work, identity):
         ablation_i=t.get("ablation") == "I",
         ablation_j=t.get("ablation") == "J",
         ablation_k=t.get("ablation") == "K",
-        scene_context=t.get("scene_context"),
+        scene_context=t.get("scene_context"), loss_trial=t.get("loss_trial"),
         activation_checkpoint=t["activation_checkpoint"], batch_size=t["batch_size"],
         lr=identity["lr"], seed=t["seed"], buffer_mib=identity["buffer_mib"], benchmark_frames=0,
         ema_decay=t.get("ema_decay"))

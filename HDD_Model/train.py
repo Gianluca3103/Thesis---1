@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import torch
 
 from .shards import make_loader, write_json
+from .context_e_losses import GradNorm, VARIANTS, configure
 
 
 IJ_MAX_EPOCHS = 40
@@ -71,6 +72,10 @@ def write_history(folder, record):
                 row[f"{prefix}_{key}"] = metrics[key]
             for step, value in enumerate(metrics.get("x0_mse_steps", ()), 1):
                 row[f"{prefix}_x0_mse_step{step}"] = value
+            for step, value in enumerate(metrics.get("wbce_steps_234", ()), 2):
+                row[f"{prefix}_wbce_step{step}"] = value
+            if "task_weights" in metrics:
+                row[f"{prefix}_mse_weight"], row[f"{prefix}_wbce_weight"] = metrics["task_weights"]
             if prefix != "train":
                 row[f"{prefix}_iou_at_0.5"] = metrics["missing_cell_additions"]["iou"]
         if "early_stop" in record:
@@ -130,7 +135,7 @@ def selected_checkpoint(payload):
     if "ema_model" not in payload:
         return payload
     # Keep raw parameters and their optimizer together in last.ckpt only.
-    return {**{k: v for k, v in payload.items() if k not in ("optimizer", "ema_model")},
+    return {**{k: v for k, v in payload.items() if k not in ("optimizer", "ema_model", "gradnorm_state")},
             "model": payload["ema_model"], "weights": "ema"}
 
 
@@ -267,6 +272,8 @@ def build_spconv(args, device):
     if args.ssd_index:
         identity["storage"] = "aura_ssd_index_v1"
         identity["training"]["activation_checkpoint"] = args.activation_checkpoint
+    if getattr(args, "loss_trial", None):
+        configure(args.loss_trial, model, options, identity)
     return decoder, conditioner, model, options, alpha, identity
 
 
@@ -292,6 +299,9 @@ def train_spconv(args, device):
     evaluate_only = getattr(args, "evaluate_only", False)
     patience = getattr(args, "iou_patience", 0)
     stopping = None
+    trial_name = getattr(args, "loss_trial", None)
+    if getattr(options, "gradnorm", False):
+        options.loss_balancer = GradNorm()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
     if hasattr(model, "k_recompute") and options.connected:
         print(f"K training | reuse radar inputs={model.k_reuse} | "
@@ -331,6 +341,8 @@ def train_spconv(args, device):
         if ema is not None:
             ema.load_state_dict(saved["ema_model"])
         optimizer.load_state_dict(saved["optimizer"])
+        if getattr(options, "gradnorm", False):
+            options.loss_balancer.load_state_dict(saved["gradnorm_state"])
         start, best = saved["epoch"] + 1, saved["best_val_iou"]
         if ij:
             stopping = saved["early_stop"]
@@ -402,7 +414,7 @@ def train_spconv(args, device):
         objective = "final latent 1 MSE"
         if scene == "E":
             name = "Context E, Context C full-view LiDAR + radar (2 x 64)"
-            objective = "1 mean x0 MSE over four steps"
+            objective = f"{options.mse_weight:g} mean x0 MSE over four steps"
         mode = (f"{name}, 4 DDIM steps with gradients, 128-channel x0, 50% pure noise / "
                 f"50% cosine t=700–998, {objective} + ")
     else:
@@ -412,6 +424,11 @@ def train_spconv(args, device):
           f"(occupied weight {options.occupied_weight:g}) · "
           f"{len(train.dataset):,} train / {len(val.dataset):,} val examples · "
           f"completed {start - 1}/{epochs} epochs")
+    if trial_name:
+        settings = identity["training"]
+        print(f"Loss trial {trial_name} | MSE {settings['x0_mse_step_weights']} | "
+              f"WBCE {settings['wbce_step_weights']} | GradNorm {settings.get('gradnorm', 'off')}")
+        print("Validation always reports mean four-step MSE + final WBCE for comparison")
     if evaluate_only:
         print(f"Evaluation only | last completed epoch {start - 1} | best epoch {best_epoch} ({best:.3%})")
         epochs = start - 1
@@ -449,6 +466,8 @@ def train_spconv(args, device):
             if not combined:
                 validation[mse_key] = forward[mse_key]
             val_loss += options.mse_weight * validation[mse_key]
+        if trial_name:
+            val_loss = validation[mse_key] + val_bce
         validation.update(generated_bce=val_bce, total_loss=val_loss)
         if options.connected or scene:
             validation["wbce"] = val_bce
@@ -465,6 +484,11 @@ def train_spconv(args, device):
                           timing_limit=24 if epoch == start else 0)
         if options.connected or scene:
             training["wbce"] = training["generated_bce"]
+        if trial_name:
+            training.setdefault("task_weights", [options.mse_weight, options.bce_weight])
+            wm, wb = training["task_weights"]
+            last_wbce = training.get("wbce_steps_234", [training["wbce"]])[-1]
+            print(f"Mean loss weights | MSE {wm:.5f} WBCE {wb:.5f} | final train WBCE {last_wbce:.5f}")
         validation = validate(model, epoch, "val")
         extra, summary = {}, ""
         if ema is not None:
@@ -489,6 +513,8 @@ def train_spconv(args, device):
         if ema is not None:
             payload["ema_model"] = ema.state_dict()
             selection["weights"] = "ema"
+        if getattr(options, "gradnorm", False):
+            payload["gradnorm_state"] = options.loss_balancer.state_dict()
         progress = ""
         if patience:
             stopping = iou_stop(epoch, best_epoch, patience)
@@ -511,8 +537,9 @@ def train_spconv(args, device):
         write_history(folder, {"epoch": epoch, "train": training, "validation": validation,
                                "seconds": elapsed, "best": selection, **extra})
         plain = f"plain_bce={validation['validation_generated_bce']:.5f} " if options.occupied_weight != 1. else ""
+        train_name = "progressive_wbce" if getattr(model, "progressive_wbce", False) else bce_name
         print(f"Epoch {epoch:03d} | train loss={training['total_loss']:.5f} "
-              f"{mse_text(training)}{bce_name}={training['generated_bce']:.5f} "
+              f"{mse_text(training)}{train_name}={training['generated_bce']:.5f} "
               f"| {summary}val loss={val_loss:.5f} {mse_text(validation)}{bce_name}={val_bce:.5f} {plain}"
               f"| val exact in-gate @0.5={score:.2%} | best={best:.2%} (epoch {best_epoch})"
               f"{progress} | {elapsed:.1f}s")
@@ -540,7 +567,7 @@ def train_spconv(args, device):
         model.load_state_dict(selected["model"])
         collector = None
         baseline = None
-        if hasattr(model, "scene_residuals"):
+        if hasattr(model, "scene_residuals") and not trial_name:
             # Hold EMA weights, gates, radar and initial state fixed while disabling LiDAR context.
             adapters = model.scene_residuals
             del model.scene_residuals
@@ -638,7 +665,11 @@ def main():
     parser.add_argument("--spconv-speed", choices=("original", "serial", "batched"), default="original")
     parser.add_argument("--benchmark-resume", action="store_true")
     parser.add_argument("--best-copy", type=Path)
+    parser.add_argument("--loss-trial", choices=VARIANTS)
     args = parser.parse_args()
+    if args.loss_trial and (args.scene_context != "E" or args.benchmark_frames
+                            or args.benchmark_resume or not args.ema_decay):
+        parser.error("--loss-trial requires Context E training with EMA")
     if args.iou_patience < 0:
         parser.error("--iou-patience must be nonnegative")
     if (args.evaluate_only or args.iou_patience) and (
