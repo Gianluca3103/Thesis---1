@@ -173,13 +173,15 @@ def evaluate(work, variant, epoch, device, workers=2, matchers=4, expect_cutoff=
     return out
 
 
-def compare_controls(work, device, workers=2, matchers=4):
+def compare_controls(work, device, workers=2, matchers=4, *, compare_e=False):
     """Score the three saved EMA checkpoints with no fitting on the test split."""
     base = work / "diagnostics"
     base.mkdir(exist_ok=True)
-    out = Path(tempfile.mkdtemp(prefix="Context_C_no_diffusion-", dir=base))
+    prefix = "Context_E_vs_C-" if compare_e else "Context_C_no_diffusion-"
+    out = Path(tempfile.mkdtemp(prefix=prefix, dir=base))
     reports = {}
-    for variant in ("C", *CONTEXT_CONTROLS):
+    variants = ("C", "E") if compare_e else ("C", *CONTEXT_CONTROLS)
+    for variant in variants:
         folder = evaluate(work, variant, None, device, workers, matchers, output=out)
         reports[variant] = read(folder / "test_iou.json")
     print("Test exact in-gate IoU | per-model validation cutoff for all, front and rear")
@@ -190,13 +192,14 @@ def compare_controls(work, device, workers=2, matchers=4):
               f"{report['cutoff_from_validation']:7.3f}" +
               "".join(f"{scores[side]['exact']['iou']:9.2%}" for side in ("all", "front", "rear")))
     comparisons = {}
-    for variant in CONTEXT_CONTROLS:
-        delta = paired_deltas(reports[variant]["scene_counts"], reports["C"]["scene_counts"])
-        comparisons[f"C_minus_{variant}"] = delta
+    pairs = [("E", "C")] if compare_e else [("C", variant) for variant in CONTEXT_CONTROLS]
+    for candidate, reference in pairs:
+        delta = paired_deltas(reports[reference]["scene_counts"], reports[candidate]["scene_counts"])
+        comparisons[f"{candidate}_minus_{reference}"] = delta
         for key, result in delta.items():
             ci = result["ci95_pp"]
             interval = f" | paired scene bootstrap 95% CI [{ci[0]:+.2f}, {ci[1]:+.2f}] pp" if ci else ""
-            print(f"C minus {variant} | {key} | {result['delta_pp']:+.2f} pp{interval}")
+            print(f"{candidate} minus {reference} | {key} | {result['delta_pp']:+.2f} pp{interval}")
     write_json(out / "comparison.json", dict(runs=reports, differences=comparisons))
     print(f"Comparison saved to {out / 'comparison.json'}")
     return out
@@ -205,10 +208,11 @@ def compare_controls(work, device, workers=2, matchers=4):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--variant", choices=("B", "C", *CONTEXT_CONTROLS), default="C")
+    parser.add_argument("--variant", choices=("B", "C", "E", *CONTEXT_CONTROLS), default="C")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--epoch", type=int)
     mode.add_argument("--compare-controls", action="store_true")
+    mode.add_argument("--compare-e", action="store_true")
     parser.add_argument("--expect-cutoff", type=float)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--matchers", type=int, default=4)
@@ -217,8 +221,8 @@ if __name__ == "__main__":
         parser.error("Use nonnegative workers and at least one matcher")
     if not torch.cuda.is_available():
         parser.error("Use the Stage II CUDA environment")
-    if args.compare_controls:
-        compare_controls(args.work, torch.device("cuda"), args.workers, args.matchers)
+    if args.compare_controls or args.compare_e:
+        compare_controls(args.work, torch.device("cuda"), args.workers, args.matchers, compare_e=args.compare_e)
     else:
         evaluate(args.work, args.variant, args.epoch, torch.device("cuda"),
                  args.workers, args.matchers, args.expect_cutoff)

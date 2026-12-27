@@ -69,6 +69,8 @@ def write_history(folder, record):
                 if key not in metrics:
                     continue
                 row[f"{prefix}_{key}"] = metrics[key]
+            for step, value in enumerate(metrics.get("x0_mse_steps", ()), 1):
+                row[f"{prefix}_x0_mse_step{step}"] = value
             if prefix != "train":
                 row[f"{prefix}_iou_at_0.5"] = metrics["missing_cell_additions"]["iou"]
         if "early_stop" in record:
@@ -109,6 +111,8 @@ def track_ema(model, optimizer, device, decay):
         average.scene_residuals = SceneResiduals(model.scene_residuals.variant, model.widths).to(device)
     if getattr(model, "deterministic_refinement", False):
         average.deterministic_refinement = True
+    if getattr(model, "supervise_each_x0", False):
+        average.supervise_each_x0 = True
     average.load_state_dict(model.state_dict())
     source, target = list(model.parameters()), list(average.parameters())
 
@@ -173,8 +177,10 @@ def build_spconv(args, device):
             from .scene_context import TAG, SceneResiduals, load_context
             codec_path = args.cache.parent / TAG / "best.ckpt"
             conditioner.scene_codec = load_context(codec_path, manifest_hash, sha256(faulty), device)
-            variant = "C" if scene in CONTEXT_CONTROLS else scene
+            variant = "C" if scene in CONTEXT_CONTROLS or scene == "E" else scene
             model.scene_residuals = SceneResiduals(variant, model.widths).to(device)
+            if scene == "E":
+                model.supervise_each_x0 = True
             if refine:
                 model.deterministic_refinement = True
         else:
@@ -249,6 +255,9 @@ def build_spconv(args, device):
     if scene:
         identity["training"].update(ablation="Context_"+scene, conditioning="radar_and_full_faulty_view",
                                     scene_context=scene, scene_sha256=sha256(codec_path))
+        if scene == "E":
+            identity["training"].update(loss_on="mean_x0_all_steps_final_wbce",
+                                        x0_mse_step_weights=[.25] * 4)
     if options.occupied_weight != 1.:
         identity["training"]["occupied_weight"] = options.occupied_weight
     if t_min:
@@ -390,8 +399,12 @@ def train_spconv(args, device):
         name = "K, radar only (2 x 64)" if identity["training"]["ablation"] == "K" else "H"
         if hasattr(model, "scene_residuals"):
             name = f"Context {model.scene_residuals.variant}, full faulty LiDAR view + radar (2 x 64)"
+        objective = "final latent 1 MSE"
+        if scene == "E":
+            name = "Context E, Context C full-view LiDAR + radar (2 x 64)"
+            objective = "1 mean x0 MSE over four steps"
         mode = (f"{name}, 4 DDIM steps with gradients, 128-channel x0, 50% pure noise / "
-                "50% cosine t=700–998, final latent 1 MSE + ")
+                f"50% cosine t=700–998, {objective} + ")
     else:
         mode = f"one reverse step, 128-channel x0, forward t={timestep}, {options.mse_weight:g} MSE + "
     print(f"Stage II {options.architecture}, 64/128/256 widths, {mode}"
@@ -503,6 +516,11 @@ def train_spconv(args, device):
               f"| {summary}val loss={val_loss:.5f} {mse_text(validation)}{bce_name}={val_bce:.5f} {plain}"
               f"| val exact in-gate @0.5={score:.2%} | best={best:.2%} (epoch {best_epoch})"
               f"{progress} | {elapsed:.1f}s")
+        if scene == "E":
+            def steps(metrics):
+                return " / ".join(f"{value:.6f}" for value in metrics["x0_mse_steps"])
+            print(f"x0 MSE steps 1–4 | train {steps(training)} | "
+                  f"{'EMA ' if ema is not None else ''}val {steps(validation)}")
         if patience and stopping["stopped"]:
             print(f"Early stop at epoch {epoch}. EMA validation IoU last improved at epoch {best_epoch}.")
             break
@@ -602,8 +620,9 @@ def main():
     forward.add_argument("--ablation-i", action="store_true", help="Cosine noise prediction and final WBCE")
     forward.add_argument("--ablation-j", action="store_true", help="Cosine velocity prediction and final WBCE")
     forward.add_argument("--ablation-k", action="store_true", help="H with both sensor adapters fed by radar")
-    forward.add_argument("--scene-context", choices=("B", "C", *CONTEXT_CONTROLS),
+    forward.add_argument("--scene-context", choices=("B", "C", "E", *CONTEXT_CONTROLS),
                          help="Full-view LiDAR at the bottleneck (B) or all scales (C). "
+                              "E adds x0 supervision at each of C's four DDIM steps. "
                               "C_direct and C_refine4 start from zeros without diffusion.")
     control = parser.add_mutually_exclusive_group()
     control.add_argument("--evaluate-only", action="store_true",

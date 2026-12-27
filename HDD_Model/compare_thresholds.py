@@ -27,6 +27,7 @@ LABELS = {
     "J_velocity4_ema_pos3p5": "J_EMA",
     "K_radar128_ema_pos3p5": "K_EMA",
     "Context_B": "Context_B_EMA", "Context_C": "Context_C_EMA",
+    "Context_E": "Context_E_EMA",
     "Context_C_direct": "Context_C_direct_EMA", "Context_C_refine4": "Context_C_refine4_EMA",
 }
 
@@ -281,6 +282,7 @@ def run(work, inputs, workers, device, hk_only=False):
             ("Context_B_EMA", "K_EMA", "Context_B_minus_K"),
             ("Context_C_EMA", "K_EMA", "Context_C_minus_K"),
             ("Context_C_EMA", "Context_B_EMA", "Context_C_minus_B"),
+            ("Context_E_EMA", "Context_C_EMA", "Context_E_minus_C"),
             ("Context_C_EMA", "Context_C_direct_EMA", "Context_C_minus_direct"),
             ("Context_C_EMA", "Context_C_refine4_EMA", "Context_C_minus_refine4")):
         if not {candidate, reference_label} <= results.keys():

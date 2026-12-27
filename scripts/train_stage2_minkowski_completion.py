@@ -343,9 +343,11 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
             frame_ids, *, steps: int, seed: int, gradient_steps: int,
             activation_checkpoint: bool = False, prediction_type: str = "epsilon",
             x0_clip: float = 2.0, site_counts=None, zero_latent=False,
-            training_latent=None, training_min_timestep=700, scene_maps=None):
+            training_latent=None, training_min_timestep=700, scene_maps=None, intermediate_x0=None):
     """DDIM, direct occupancy, or repeated zero-start refinement with shared weights."""
     refine = getattr(model, "deterministic_refinement", False)
+    if intermediate_x0 is not None and (steps != 4 or prediction_type != "x0" or refine or zero_latent):
+        raise ValueError("Per-step x0 supervision requires four DDIM x0 predictions")
     if refine and (steps != 4 or prediction_type != "x0" or zero_latent or training_latent is not None):
         raise ValueError("Deterministic refinement requires four x0 passes without a clean input")
     if hasattr(model, "scene_residuals") != (scene_maps is not None):
@@ -427,6 +429,9 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
                 x0 = ((xt - (1 - alpha).sqrt() * prediction) / alpha.sqrt()).clamp(-x0_clip, x0_clip)
             if index + 1 == steps:
                 return x0
+            if intermediate_x0 is not None:
+                # The clamped clean estimate, before the next DDIM update. Keep its graph.
+                intermediate_x0.append(x0)
             epsilon = ((xt - alpha.sqrt() * x0) / (1 - alpha).sqrt()
                        if prediction_type == "x0" else prediction)
             next_alpha = alpha_bars[schedule[index + 1]]
@@ -434,6 +439,26 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
                 next_alpha = next_alpha[view, None]
             xt = next_alpha.sqrt() * x0 + (1 - next_alpha).sqrt() * epsilon
     raise AssertionError("Empty sampling schedule")
+
+
+def _per_step_mse(model, intermediate_x0, final_latent, target, batch_counts=None,
+                  activation_checkpoint=False):
+    """Context E shares the 128->256 projection. Only the last code goes through the decoder."""
+    if len(intermediate_x0) != 3:
+        raise ValueError("Expected three intermediate estimates and one final prediction")
+
+    def intermediate_loss(estimate):
+        return F.mse_loss(diffusion_to_lidar(model, estimate), target)
+
+    # Keep only the 128-channel estimates between forward and backward when checkpointing.
+    losses = [checkpoint(intermediate_loss, estimate, use_reentrant=False)
+              if activation_checkpoint else intermediate_loss(estimate) for estimate in intermediate_x0]
+    losses.append(F.mse_loss(final_latent, target))
+    values = torch.stack(losses)
+    if batch_counts is not None:
+        # A microbatch contributes its fraction of the full batch's latent sites.
+        values = values * (len(target) / batch_counts[0])
+    return values
 
 
 def _occupancy_bce(logits, targets, occupied_weight, reduction):
@@ -506,6 +531,9 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
      clean_at_gate, observed_at_gate) = prepared
     reduction = "sum" if batch_counts is not None else "mean"
     ij = connected and prediction_type in ("epsilon", "velocity")
+    intermediate = [] if getattr(model, "supervise_each_x0", False) else None
+    if intermediate is not None and (not connected or ij or gradient_steps != 4):
+        raise ValueError("Context E needs gradients on four connected x0 predictions")
     if connected:
         if (occupancy_only or not generated_bce or diagnostics or point_offset_weight
                 or ground_penalty_weight or forward_timestep is not None):
@@ -543,16 +571,22 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                      activation_checkpoint=activation_checkpoint,
                      prediction_type=prediction_type, x0_clip=x0_clip,
                      zero_latent=zero_latent,
+                     intermediate_x0=intermediate,
                      training_latent=expected if corrupt_target else None,
                      training_min_timestep=forward_min_timestep,
                      scene_maps=_scene_maps(model, conditioner, rows, device),
                      site_counts=[len(row["fine_zyx"]) for row in rows] if fast else None)
     if connected and not ij:
-        # One rollout and one expansion. Both objectives backpropagate through all four calls.
+        # Reuse the final expansion for both losses. Auxiliary predictions never enter the decoder.
         predicted = diffusion_to_lidar(model, x0)
-        mse = F.mse_loss(predicted, expected, reduction=reduction)
-        if batch_counts is not None:
-            mse = mse / (batch_counts[0] * predicted.shape[1])
+        if intermediate is not None:
+            step_mse = _per_step_mse(model, intermediate, predicted, expected, batch_counts,
+                                     activation_checkpoint)
+            mse = step_mse.mean()
+        else:
+            mse = F.mse_loss(predicted, expected, reduction=reduction)
+            if batch_counts is not None:
+                mse = mse / (batch_counts[0] * predicted.shape[1])
     bce = mse.new_zeros(())
     allowed = ~observed_at_gate
     logits_needed = generated_bce or ground_penalty_weight
@@ -613,6 +647,8 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
         if detail is None:
             detail = {}
         detail["point_offset_loss"] = offset_loss
+    if intermediate is not None:
+        detail = dict(detail or {}, x0_mse_steps=step_mse.detach())
     return mse, bce, detail
 
 
@@ -651,6 +687,7 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
         del fine, parents
 
     mse_total = bce_total = offset_total = ground_total = 0.0
+    step_totals = None
     processed = False
     ij = loss_options.get("connected") and loss_options.get("prediction_type") in ("epsilon", "velocity")
     if ij:
@@ -664,6 +701,9 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
             continue
         mse, bce, detail = result
         loss = mse_weight * mse + bce_weight * bce
+        if detail is not None and "x0_mse_steps" in detail:
+            steps = detail["x0_mse_steps"]
+            step_totals = steps if step_totals is None else step_totals + steps
         if offset_weight:
             offset = detail["point_offset_loss"]
             loss = loss + offset_weight * offset
@@ -685,6 +725,8 @@ def _backward_batch(rows, autoencoder, model, alpha_bars, device, *,
     if not processed:
         return None
     metrics = {}
+    if step_totals is not None:
+        metrics["x0_mse_steps"] = step_totals
     if offset_weight:
         metrics["point_offset_loss"] = offset_total
     if ground_active:
@@ -738,6 +780,7 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     if args.configuration_id is not None and optimizer is not None:
         loader.generator.manual_seed(args.seed + epoch)
     total = mse_total = bce_total = offset_total = ground_total = frames = 0
+    step_sum = None
     detail_total = {"timestep_error": [0.0] * 5,
                     "timestep_sites": [0] * 5,
                     "occupied_error": 0.0, "occupied_sites": 0,
@@ -803,6 +846,9 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
             continue
         mse, bce, detail = result
         mse, bce = float(mse), float(bce)
+        if detail is not None and "x0_mse_steps" in detail:
+            weighted = detail["x0_mse_steps"].double() * len(rows)
+            step_sum = weighted if step_sum is None else step_sum + weighted
         loss = args.mse_weight * mse + args.bce_weight * bce
         if offset_weight:
             offset = detail["point_offset_loss"]
@@ -836,6 +882,8 @@ def _epoch(loader, autoencoder, model, optimizer, alpha_bars, device, args,
     if frames == 0:
         raise RuntimeError(f"No radar-gated partial-loss frames in {label}")
     result = {"frames": frames, "generated_bce": bce_total / frames, "total_loss": total / frames}
+    if step_sum is not None:
+        result["x0_mse_steps"] = (step_sum / frames).tolist()
     if not (loss_options["occupancy_only"] or loss_options["zero_latent"]):
         result[f"{mse_prefix}_mse"] = mse_total / frames
     if offset_weight:
@@ -892,6 +940,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
         raise ValueError("Joint loss evaluation requires fine-grid validation")
     mse_sum = 0.0
     mse_frames = 0
+    step_sum = None
+    score_steps = include_forward_mse and getattr(model, "supervise_each_x0", False)
     if exact_in_gate_only and (threshold is None or compute_chamfer or tune_iou):
         raise ValueError("Exact in-gate validation requires a fixed occupancy threshold")
     validation = TunedOccupancyValidation() if tune_iou else None
@@ -960,6 +1010,7 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                     phase_start = time.perf_counter()
                 frame_ids = [row["frame_id"] for row in rows]
                 site_counts = [len(row["fine_zyx"]) for row in rows] if fast else None
+                intermediate = [] if score_steps else None
                 if ij:
                     noise = _frame_noise(model, parents, faulty, frame_ids, args.seed, site_counts)
                     x0, _ = aura_ij.rollout(
@@ -973,6 +1024,7 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                                  prediction_type=getattr(args, "prediction_type", "epsilon"),
                                  x0_clip=getattr(args, "x0_clip", 2.0),
                                  scene_maps=_scene_maps(model, conditioner, rows, device),
+                                 intermediate_x0=intermediate,
                                  zero_latent=zero_latent, site_counts=site_counts)
                 if compute_chamfer:
                     torch.cuda.synchronize(device)
@@ -998,6 +1050,11 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                             noise, aura_ij.forward_times(frame_ids, args.seed, mixed=False),
                             prediction_type=args.prediction_type, x0_clip=args.x0_clip,
                             target=target / args.latent_scale, supervised_sites=len(parents), mse_only=True)
+                    elif score_steps:
+                        step_mse = _per_step_mse(model, intermediate, decoder_latent, target / args.latent_scale)
+                        mse = step_mse.mean()
+                        weighted = step_mse.double() * len(rows)
+                        step_sum = weighted if step_sum is None else step_sum + weighted
                     elif connected:
                         # Score the same final latent used for occupancy and IoU.
                         mse = F.mse_loss(decoder_latent, target / args.latent_scale)
@@ -1152,6 +1209,8 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
         if include_forward_mse:
             result[aura_ij.MSE_KEYS[args.prediction_type]] = mse_sum / max(mse_frames, 1)
             result["forward_frames"] = mse_frames
+            if step_sum is not None:
+                result["x0_mse_steps"] = (step_sum / mse_frames).tolist()
         if score_ground:
             result.update(validation_ground_suppression_loss=ground_loss_sum / max(ground_loss_sites, 1),
                           validation_ground_loss_voxels=ground_loss_sites)

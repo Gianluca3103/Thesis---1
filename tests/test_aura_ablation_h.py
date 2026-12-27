@@ -117,6 +117,70 @@ class ConnectedTest(unittest.TestCase):
         self.assertIsNone(self.model.latent_compressor.weight.grad)
         self.assertGreater(self.model.latent_expander.weight.grad.norm(), 0.)
 
+    def test_context_e_averages_clean_estimates_and_only_decodes_the_last(self):
+        self.model.supervise_each_x0 = True
+        with patch.object(stage, "decode_codes", self.decode):
+            mse, wbce, detail = stage._losses(
+                self.rows, self.decoder, self.model, self.alpha, torch.device("cpu"),
+                latent_scale=1., rollout_steps=4, gradient_steps=4, connected=True,
+                forward_min_timestep=700, seed=3, generated_bce=True, deterministic_noise=False,
+                conditioner=self, prediction_type="x0", remove_ground=True, occupied_weight=3.5)
+        self.assertEqual(len(self.model.calls), 4)
+        self.assertEqual(len(self.decoded), 1)
+        codes = [self.model.latent_expander(call[2].clamp(-2, 2)) for call in self.model.calls]
+        errors = torch.stack([F.mse_loss(code, self.target) for code in codes])
+        torch.testing.assert_close(detail["x0_mse_steps"], errors.detach())
+        self.assertFalse(detail["x0_mse_steps"].requires_grad)
+        torch.testing.assert_close(mse, errors.mean())
+        torch.testing.assert_close(self.decoded[0], codes[-1])
+        torch.testing.assert_close(wbce, F.binary_cross_entropy_with_logits(
+            codes[-1][:3, 0], self.present[:3].float(), pos_weight=torch.tensor(3.5)))
+        # Verify direct as well as recurrent gradient paths against an explicit loss.
+        outputs = [c[2] for c in self.model.calls] + [self.model.latent_expander.weight]
+        actual = torch.autograd.grad(mse, outputs, retain_graph=True)
+        expected = torch.autograd.grad(errors.mean(), outputs)
+        for got, want in zip(actual, expected):
+            torch.testing.assert_close(got, want)
+
+    def test_context_e_uneven_microbatches_and_checkpointing(self):
+        estimates = [torch.randn(4, 128, requires_grad=True) for _ in range(4)]
+        expand = self.model.latent_expander
+        full = stage._per_step_mse(self.model, estimates[:3], expand(estimates[3]), self.target)
+        parts = []
+        for sl in (slice(0, 1), slice(1, 4)):
+            parts.append(stage._per_step_mse(
+                self.model, [x[sl] for x in estimates[:3]], expand(estimates[-1][sl]), self.target[sl],
+                batch_counts=(4, 3, 0, 0), activation_checkpoint=True))
+        combined = sum(parts)
+        torch.testing.assert_close(combined, full)
+        parameters = [*estimates, expand.weight]
+        for got, want in zip(torch.autograd.grad(combined.mean(), parameters),
+                             torch.autograd.grad(full.mean(), parameters)):
+            torch.testing.assert_close(got, want)
+
+    def test_context_e_validation_preserves_context_c_scores(self):
+        args = SimpleNamespace(architecture="test", latent_scale=1., validation_steps=4,
+                               connected=True, prediction_type="x0", exact_in_gate_only=True,
+                               seed=3, ground_reconstruction=RadarReconstruction.ablation("B"))
+        results = []
+        for supervise in (False, True):
+            self.model.supervise_each_x0 = supervise
+            self.model.calls.clear()
+            self.decoded.clear()
+            with patch.object(stage, "decode_codes", self.decode), \
+                    patch.object(stage, "_clean_target_codes", return_value=(self.target, self.present)), \
+                    patch.object(stage, "_h_start_steps", side_effect=AssertionError):
+                results.append(stage._evaluate(
+                    [self.rows], self.decoder, self.model, self.alpha, torch.device("cpu"), args,
+                    threshold=.5, split="val", conditioner=self, include_bce=True, include_forward_mse=True))
+        original, modified = results
+        self.assertNotIn("x0_mse_steps", original)
+        self.assertEqual(len(modified["x0_mse_steps"]), 4)
+        self.assertAlmostEqual(modified["x0_mse_steps"][-1], original["x0_mse"])
+        self.assertAlmostEqual(modified["x0_mse"], sum(modified["x0_mse_steps"]) / 4)
+        self.assertEqual(modified["validation_generated_bce"], original["validation_generated_bce"])
+        self.assertEqual(modified["missing_cell_additions"], original["missing_cell_additions"])
+
     def test_validation_scores_pure_noise_before_reading_target(self):
         args = SimpleNamespace(architecture="test", latent_scale=1., validation_steps=4,
                                connected=True, prediction_type="x0", exact_in_gate_only=True,

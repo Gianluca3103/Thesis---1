@@ -4,8 +4,8 @@ set -euo pipefail
 
 ACTION=${1:-encoder}
 case "$ACTION" in
-  encoder|B|C|both|all|finish-b|tolerance|no-diffusion|compare-controls) ;;
-  *) echo "Usage: bash run_context_bc.sh [encoder|B|C|both|all|finish-b|tolerance|no-diffusion|compare-controls]"; exit 2 ;;
+  encoder|B|C|E|both|all|finish-b|tolerance|no-diffusion|compare-controls|compare-e) ;;
+  *) echo "Usage: bash run_context_bc.sh [encoder|B|C|E|both|all|finish-b|tolerance|no-diffusion|compare-controls|compare-e]"; exit 2 ;;
 esac
 SSD2=${AURA_DRIVE:-/media/arrubuntu20/SSD_2}
 mountpoint -q "$SSD2" || { echo "SSD2 is not mounted at $SSD2"; exit 1; }
@@ -68,8 +68,8 @@ test -s "$CODEC/best.ckpt" || { echo "Run the encoder phase first"; exit 1; }
 test -s "$AE/radar_voxel/best.ckpt" || { echo "Missing radar VoxelNet"; exit 1; }
 case "$ACTION" in
   no-diffusion) variants=(C_direct C_refine4) ;;
-  compare-controls) variants=() ;;
-  B|C) variants=("$ACTION") ;;
+  compare-controls|compare-e) variants=() ;;
+  B|C|E) variants=("$ACTION") ;;
   *) variants=(B C) ;;
 esac
 for variant in "${variants[@]}"; do
@@ -92,4 +92,7 @@ done
 if [[ "$ACTION" == no-diffusion || "$ACTION" == compare-controls ]]; then
   "$STAGE2_PY" -u -m HDD_Model.context_tolerance --work "$WORK" --compare-controls \
     --workers "${AURA_WORKERS:-2}" 2>&1 | tee -a "$WORK/context_logs/compare_controls.log"
+elif [[ "$ACTION" == E || "$ACTION" == compare-e ]]; then
+  "$STAGE2_PY" -u -m HDD_Model.context_tolerance --work "$WORK" --compare-e \
+    --workers "${AURA_WORKERS:-2}" 2>&1 | tee -a "$WORK/context_logs/compare_e.log"
 fi
