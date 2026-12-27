@@ -89,8 +89,8 @@ def probe(work, checkpoint, batches, device):
     identity = snapshot["identity"]
     epoch = snapshot["epoch"]
     args = checkpoint_settings(work, identity)
-    if args.ablation_f or args.ablation_g:
-        raise ValueError("Ablations F/G have no MSE gradient or forward timesteps to compare")
+    if args.ablation_f or args.ablation_g or args.scene_context == "C_direct":
+        raise ValueError("Occupancy-only training has no MSE gradient to compare")
     decoder, conditioner, model, options, alpha, expected = build_spconv(args, device)
     if getattr(args, "scene_context", None):
         from .fast_spconv import FastInputs
@@ -142,6 +142,8 @@ def probe(work, checkpoint, batches, device):
         mn, bn, mw, bw, ratio, equal, cosine, _ = map(median, zip(*values))
         clips = sum(row[-1] > 1 for row in values)
         label = f"{identity['training']['ablation']} mixed" if options.connected else f"{low:3d}-999"
+        if args.scene_context == "C_refine4":
+            label = "C_refine4"
         print(f"{label}    {mn:9.3g}  {bn:9.3g}  {mw:9.3g}  {bw:9.3g}  "
               f"{ratio:10.3g}  {equal:10.3g}  {cosine:+7.3f}   {clips}/{len(values)}")
     return results

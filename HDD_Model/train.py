@@ -19,6 +19,7 @@ from .shards import make_loader, write_json
 
 IJ_MAX_EPOCHS = 40
 IJ_PATIENCE = 10
+CONTEXT_CONTROLS = ("C_direct", "C_refine4")
 
 
 def update_wbce_stop(previous, epoch, wbce):
@@ -106,6 +107,8 @@ def track_ema(model, optimizer, device, decay):
     if hasattr(model, "scene_residuals"):
         from .scene_context import SceneResiduals
         average.scene_residuals = SceneResiduals(model.scene_residuals.variant, model.widths).to(device)
+    if getattr(model, "deterministic_refinement", False):
+        average.deterministic_refinement = True
     average.load_state_dict(model.state_dict())
     source, target = list(model.parameters()), list(average.parameters())
 
@@ -162,6 +165,7 @@ def build_spconv(args, device):
     )
     model = new_denoiser(device)
     scene = getattr(args, "scene_context", None)
+    direct, refine = scene == "C_direct", scene == "C_refine4"
     radar_pair = getattr(args, "ablation_k", False) or bool(scene)
     if radar_pair:
         model.fusion.use_radar_pair()
@@ -169,7 +173,10 @@ def build_spconv(args, device):
             from .scene_context import TAG, SceneResiduals, load_context
             codec_path = args.cache.parent / TAG / "best.ckpt"
             conditioner.scene_codec = load_context(codec_path, manifest_hash, sha256(faulty), device)
-            model.scene_residuals = SceneResiduals(scene, model.widths).to(device)
+            variant = "C" if scene in CONTEXT_CONTROLS else scene
+            model.scene_residuals = SceneResiduals(variant, model.widths).to(device)
+            if refine:
+                model.deterministic_refinement = True
         else:
             conditioner.lidar_model = None
         if args.activation_checkpoint:
@@ -179,11 +186,12 @@ def build_spconv(args, device):
     prediction = ("epsilon" if getattr(args, "ablation_i", False) else
                   "velocity" if getattr(args, "ablation_j", False) else "x0")
     ij = prediction != "x0"
-    connected = ij or radar_pair or getattr(args, "ablation_h", False)
+    connected = ij or (radar_pair and not direct) or getattr(args, "ablation_h", False)
     steps = 4 if connected else 1
-    t_min = 0 if ij else 700 if connected else getattr(args, "forward_min_timestep", 0)
+    t_min = 0 if ij or scene in CONTEXT_CONTROLS else (
+        700 if connected else getattr(args, "forward_min_timestep", 0))
     mse_weight, bce_weight = (1., 1.) if connected or getattr(args, "equal_loss_weights", False) else (.5, 1.5)
-    zero_latent = getattr(args, "ablation_f", False)
+    zero_latent = direct or getattr(args, "ablation_f", False)
     occupancy_only = zero_latent or getattr(args, "ablation_g", False)
     if occupancy_only:
         mse_weight, bce_weight = 0., 1.
@@ -194,7 +202,7 @@ def build_spconv(args, device):
         architecture=FINE_GRID_SPCONV, latent_scale=1., x0_clip=8., prediction_type=prediction,
         rollout_steps=steps, gradient_steps=steps, validation_steps=steps, forward_timestep=args.forward_timestep,
         forward_min_timestep=t_min, point_offset_weight=0., mse_weight=mse_weight, bce_weight=bce_weight,
-        occupied_weight=getattr(args, "occupied_weight", 3.5 if connected else 1.),
+        occupied_weight=getattr(args, "occupied_weight", 3.5 if connected or direct else 1.),
         zero_latent=zero_latent, occupancy_only=occupancy_only, connected=connected,
         activation_checkpoint=args.activation_checkpoint,
         ground_reconstruction=RadarReconstruction.ablation("B"), exact_in_gate_only=True,
@@ -203,7 +211,7 @@ def build_spconv(args, device):
         benchmark_frames=args.benchmark_frames,
         benchmark_timing=True, mirror_yaw_augmentation=False,
     )
-    alpha = None if occupancy_only else cosine_alpha_bars(device=device)
+    alpha = None if occupancy_only or refine else cosine_alpha_bars(device=device)
     identity = {"dataset": manifest_hash, "grid": asdict(GRID),
                 "architecture": FINE_GRID_SPCONV, "widths": [64, 128, 256],
                 "lidar_checkpoint_sha256": clean_hash, "faulty_lidar_checkpoint_sha256": sha256(faulty),
@@ -213,7 +221,12 @@ def build_spconv(args, device):
                              "rollout_steps": steps, "prediction_type": prediction, "mse_weight": mse_weight,
                              "bce_weight": bce_weight, "latent_scale": 1., "x0_clip": 8.,
                              "ground_ablation": "B", "forward_timestep": args.forward_timestep}}
-    if zero_latent:
+    if scene in CONTEXT_CONTROLS:
+        identity["training"].update(
+            schedule="none", initial_latent="zeros", pass_tags=[999] if direct else [999, 666, 333, 0],
+            gradient_steps=steps, validation_steps=steps, pure_noise_probability=0.,
+            loss_on="occupancy_only" if direct else "final_x0")
+    elif zero_latent:
         identity["training"].update(ablation="F", zero_latent=True, input_timestep=999)
     elif occupancy_only:
         identity["training"].update(ablation="G", zero_latent=False, input_timestep=999,
@@ -230,12 +243,12 @@ def build_spconv(args, device):
         identity["training"].update(ablation="H", gradient_steps=steps, validation_steps=steps,
                                     schedule="cosine", pure_noise_probability=.5,
                                     target_projection="frozen", loss_on="final_x0")
-        if radar_pair:
-            identity["training"].update(ablation="K", conditioning="radar_only",
-                                        radar_adapter_widths=[64, 64], presence="radar_nonzero")
-        if scene:
-            identity["training"].update(ablation="Context_"+scene, conditioning="radar_and_full_faulty_view",
-                                        scene_context=scene, scene_sha256=sha256(codec_path))
+    if radar_pair:
+        identity["training"].update(ablation="K", conditioning="radar_only",
+                                    radar_adapter_widths=[64, 64], presence="radar_nonzero")
+    if scene:
+        identity["training"].update(ablation="Context_"+scene, conditioning="radar_and_full_faulty_view",
+                                    scene_context=scene, scene_sha256=sha256(codec_path))
     if options.occupied_weight != 1.:
         identity["training"]["occupied_weight"] = options.occupied_weight
     if t_min:
@@ -271,7 +284,7 @@ def train_spconv(args, device):
     patience = getattr(args, "iou_patience", 0)
     stopping = None
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
-    if hasattr(model, "k_recompute"):
+    if hasattr(model, "k_recompute") and options.connected:
         print(f"K training | reuse radar inputs={model.k_reuse} | "
               f"recompute {model.k_recompute}/4 steps in backward")
     ema = None
@@ -361,7 +374,12 @@ def train_spconv(args, device):
         timestep = f"uniform [{options.forward_min_timestep},999]"
     bce_name = "wbce" if options.occupied_weight != 1. else "bce"
     occupancy_only = options.occupancy_only
-    if options.zero_latent:
+    scene = identity["training"].get("scene_context")
+    if scene in CONTEXT_CONTROLS:
+        mode = (f"Context {scene}, full faulty LiDAR at all scales + radar (2 x 64), "
+                "zero initial latent, no diffusion, " +
+                ("one pass, no MSE, " if occupancy_only else "4 refinement passes, final latent 1 MSE + "))
+    elif options.zero_latent:
         mode = "F, one pass, zero 128-channel input, no diffusion, no MSE, "
     elif occupancy_only:
         mode = "G, one denoising pass, 128-channel Gaussian noise, t=999, no forward noising or MSE, "
@@ -419,7 +437,7 @@ def train_spconv(args, device):
                 validation[mse_key] = forward[mse_key]
             val_loss += options.mse_weight * validation[mse_key]
         validation.update(generated_bce=val_bce, total_loss=val_loss)
-        if options.connected:
+        if options.connected or scene:
             validation["wbce"] = val_bce
         if validation["missing_cell_additions"]["frames"] != len(val.dataset):
             raise RuntimeError("Incomplete validation IoU")
@@ -432,7 +450,7 @@ def train_spconv(args, device):
         training = _epoch(train, decoder, model, optimizer, alpha, device, options, epoch,
                           label=f"train {epoch:03d}", conditioner=conditioner, batch_total=len(train),
                           timing_limit=24 if epoch == start else 0)
-        if options.connected:
+        if options.connected or scene:
             training["wbce"] = training["generated_bce"]
         validation = validate(model, epoch, "val")
         extra, summary = {}, ""
@@ -440,7 +458,8 @@ def train_spconv(args, device):
             extra["raw_validation"] = validation
             summary = (f"raw val IoU={validation['missing_cell_additions']['iou']:.2%} "
                        f"{bce_name}={validation['generated_bce']:.5f} {mse_text(validation)}| EMA ")
-            print("Validating EMA on the same frames" + ("" if options.zero_latent else " and noise seeds"))
+            deterministic = options.zero_latent or scene in CONTEXT_CONTROLS
+            print("Validating EMA on the same frames" + ("" if deterministic else " and noise seeds"))
             validation = validate(ema, epoch, "EMA val")
         val_bce, val_loss = validation["generated_bce"], validation["total_loss"]
         score = validation["missing_cell_additions"]["iou"]
@@ -474,7 +493,7 @@ def train_spconv(args, device):
             atomic_checkpoint(folder / "best_in_gate_iou.ckpt", selected_checkpoint(payload))
             publish_best(folder / "best_in_gate_iou.ckpt", copy_to)
         elapsed = time.perf_counter() - begin
-        if hasattr(model, "k_recompute"):
+        if hasattr(model, "k_recompute") and options.connected:
             extra.update(k_recompute=model.k_recompute, k_reuse=model.k_reuse)
         write_history(folder, {"epoch": epoch, "train": training, "validation": validation,
                                "seconds": elapsed, "best": selection, **extra})
@@ -504,8 +523,7 @@ def train_spconv(args, device):
         collector = None
         baseline = None
         if hasattr(model, "scene_residuals"):
-            # Keep the identical EMA weights, gates, radar, and per-frame noise.
-            # Removing the residual modules turns the forward pass into K's.
+            # Hold EMA weights, gates, radar and initial state fixed while disabling LiDAR context.
             adapters = model.scene_residuals
             del model.scene_residuals
             try:
@@ -584,8 +602,9 @@ def main():
     forward.add_argument("--ablation-i", action="store_true", help="Cosine noise prediction and final WBCE")
     forward.add_argument("--ablation-j", action="store_true", help="Cosine velocity prediction and final WBCE")
     forward.add_argument("--ablation-k", action="store_true", help="H with both sensor adapters fed by radar")
-    forward.add_argument("--scene-context", choices=("B", "C"),
-                         help="K plus frozen full-view LiDAR at the bottleneck (B) or all scales (C)")
+    forward.add_argument("--scene-context", choices=("B", "C", *CONTEXT_CONTROLS),
+                         help="Full-view LiDAR at the bottleneck (B) or all scales (C). "
+                              "C_direct and C_refine4 start from zeros without diffusion.")
     control = parser.add_mutually_exclusive_group()
     control.add_argument("--evaluate-only", action="store_true",
                          help="Skip training and score the selected context checkpoint")

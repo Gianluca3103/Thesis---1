@@ -344,7 +344,10 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
             activation_checkpoint: bool = False, prediction_type: str = "epsilon",
             x0_clip: float = 2.0, site_counts=None, zero_latent=False,
             training_latent=None, training_min_timestep=700, scene_maps=None):
-    """DDIM with optional mixed training starts for H, or zero input for F."""
+    """DDIM, direct occupancy, or repeated zero-start refinement with shared weights."""
+    refine = getattr(model, "deterministic_refinement", False)
+    if refine and (steps != 4 or prediction_type != "x0" or zero_latent or training_latent is not None):
+        raise ValueError("Deterministic refinement requires four x0 passes without a clean input")
     if hasattr(model, "scene_residuals") != (scene_maps is not None):
         raise ValueError("Full-scene model and context must be used together")
     if training_latent is not None and (steps != 4 or gradient_steps != 4 or
@@ -354,26 +357,23 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
         raise ValueError(f"Unknown Stage II prediction type: {prediction_type}")
     if steps < 1 or (steps == 1 and prediction_type != "x0"):
         raise ValueError("A single denoising step requires direct x0 prediction")
-    if zero_latent:
-        if steps != 1:
-            raise ValueError("Zero latent requires a single pass")
-        # Retain C's constant time embedding and channel layout without a noise schedule.
-        zeros = faulty.new_zeros((len(parents), model.diffusion_channels))
-        time_tag = parents.new_full((len(frame_ids),), 999, dtype=torch.long)
-        inputs = (parents, zeros, faulty, radar, present, time_tag)
-        with torch.set_grad_enabled(gradient_steps > 0):
-            output = (checkpoint(model, *inputs, use_reentrant=False)
-                      if activation_checkpoint and gradient_steps else model(*inputs))
-            return output.clamp(-x0_clip, x0_clip)
+    if zero_latent and steps != 1:
+        raise ValueError("Zero latent requires a single pass")
     # The one-step WBCE path only uses the endpoint time embedding. It needs no alpha table.
-    if training_latent is None:
+    if refine:
+        # Same pass identifiers as Context C at inference. They only feed the
+        # embedding. No alpha table, clean input, random noise or DDIM update.
+        schedule = parents.new_tensor([999, 666, 333, 0], dtype=torch.long)[:, None].expand(-1, len(frame_ids))
+        view = parents[:, 0].long()
+    elif training_latent is None:
         schedule = ((parents.new_full((), 999, dtype=torch.long),) if steps == 1 else
                     torch.linspace(999, 0, steps, device=parents.device).round().long())
         if steps > 1 and not bool((schedule[:-1] > schedule[1:]).all()):
             raise ValueError("Sampling steps must be distinct")
-    noise = _frame_noise(model, parents, faulty, frame_ids, seed, site_counts)
-    xt = noise
+    xt = (faulty.new_zeros((len(parents), model.diffusion_channels)) if zero_latent or refine
+          else _frame_noise(model, parents, faulty, frame_ids, seed, site_counts))
     if training_latent is not None:
+        noise = xt
         # Columns are views. For a pure start these are 999, 666, 333, 0,
         # exactly the four inference times. Other columns start lower.
         starts = parents.new_tensor(_h_start_steps(frame_ids, seed, training_min_timestep),
@@ -388,8 +388,9 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
             # The cosine endpoint still has a tiny clean component. Exclude it entirely.
             xt = torch.where((starts == 999)[view, None], noise, mixed)
             del projected, mixed, a
-    reuse = training_latent is not None and getattr(model, "k_reuse", False)
-    recompute = getattr(model, "k_recompute", steps) if training_latent is not None else steps
+    four_pass_train = training_latent is not None or (refine and gradient_steps > 0)
+    reuse = four_pass_train and getattr(model, "k_reuse", False)
+    recompute = getattr(model, "k_recompute", steps) if four_pass_train else steps
     if reuse:
         times, static, compact = model.prepare_radar_rollout(
             parents, xt, faulty, radar, present, schedule)
@@ -411,6 +412,12 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
                 prediction = denoise(*inputs)
             if steps == 1:
                 return prediction.clamp(-x0_clip, x0_clip)
+            if refine:
+                # The entire clamped prediction feeds the next pass, with gradients.
+                xt = prediction.clamp(-x0_clip, x0_clip)
+                if index + 1 == steps:
+                    return xt
+                continue
             alpha = alpha_bars[step]
             if training_latent is not None:
                 alpha = alpha[view, None]
@@ -528,6 +535,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
             prediction_type=prediction_type, x0_clip=x0_clip, target=expected, supervised_sites=sites,
             activation_checkpoint=activation_checkpoint)
     elif generated_bce or point_offset_weight or ground_penalty_weight:
+        corrupt_target = connected and not getattr(model, "deterministic_refinement", False)
         x0 = _sample(model, parents, faulty / latent_scale, faulty_present,
                      radar, alpha_bars, [row["frame_id"] for row in rows],
                      steps=rollout_steps, seed=seed,
@@ -535,7 +543,7 @@ def _losses(rows, autoencoder, model, alpha_bars, device, *, latent_scale,
                      activation_checkpoint=activation_checkpoint,
                      prediction_type=prediction_type, x0_clip=x0_clip,
                      zero_latent=zero_latent,
-                     training_latent=expected if connected else None,
+                     training_latent=expected if corrupt_target else None,
                      training_min_timestep=forward_min_timestep,
                      scene_maps=_scene_maps(model, conditioner, rows, device),
                      site_counts=[len(row["fine_zyx"]) for row in rows] if fast else None)
@@ -991,7 +999,7 @@ def _evaluate(loader, autoencoder, model, alpha_bars, device, args,
                             prediction_type=args.prediction_type, x0_clip=args.x0_clip,
                             target=target / args.latent_scale, supervised_sites=len(parents), mse_only=True)
                     elif connected:
-                        # H scores the very same pure-noise prediction as occupancy and IoU.
+                        # Score the same final latent used for occupancy and IoU.
                         mse = F.mse_loss(decoder_latent, target / args.latent_scale)
                     else:
                         mse, _, _ = _losses(

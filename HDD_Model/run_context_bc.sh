@@ -4,8 +4,8 @@ set -euo pipefail
 
 ACTION=${1:-encoder}
 case "$ACTION" in
-  encoder|B|C|both|all|finish-b|tolerance) ;;
-  *) echo "Usage: bash run_context_bc.sh [encoder|B|C|both|all|finish-b|tolerance]"; exit 2 ;;
+  encoder|B|C|both|all|finish-b|tolerance|no-diffusion|compare-controls) ;;
+  *) echo "Usage: bash run_context_bc.sh [encoder|B|C|both|all|finish-b|tolerance|no-diffusion|compare-controls]"; exit 2 ;;
 esac
 SSD2=${AURA_DRIVE:-/media/arrubuntu20/SSD_2}
 mountpoint -q "$SSD2" || { echo "SSD2 is not mounted at $SSD2"; exit 1; }
@@ -66,12 +66,17 @@ if [[ "$ACTION" == encoder || "$ACTION" == all ]]; then
 fi
 test -s "$CODEC/best.ckpt" || { echo "Run the encoder phase first"; exit 1; }
 test -s "$AE/radar_voxel/best.ckpt" || { echo "Missing radar VoxelNet"; exit 1; }
-for variant in B C; do
-  if [[ "$ACTION" != all && "$ACTION" != both && "$ACTION" != finish-b && "$ACTION" != "$variant" ]]; then continue; fi
+case "$ACTION" in
+  no-diffusion) variants=(C_direct C_refine4) ;;
+  compare-controls) variants=() ;;
+  B|C) variants=("$ACTION") ;;
+  *) variants=(B C) ;;
+esac
+for variant in "${variants[@]}"; do
   controls=()
   if [[ "$ACTION" == finish-b && "$variant" == B ]]; then
     controls+=(--evaluate-only)
-  elif [[ "$variant" == C ]]; then
+  elif [[ "$variant" != B ]]; then
     controls+=(--iou-patience "${CONTEXT_C_PATIENCE:-5}")
   fi
   RUN="$WORK/aeva20_5_5_100_x0_Context_$variant"
@@ -84,3 +89,7 @@ for variant in B C; do
     --best-copy "$SSD2/Gianluca/Context_$variant.ckpt" "${controls[@]}" \
     2>&1 | tee -a "$WORK/context_logs/Context_$variant.log"
 done
+if [[ "$ACTION" == no-diffusion || "$ACTION" == compare-controls ]]; then
+  "$STAGE2_PY" -u -m HDD_Model.context_tolerance --work "$WORK" --compare-controls \
+    --workers "${AURA_WORKERS:-2}" 2>&1 | tee -a "$WORK/context_logs/compare_controls.log"
+fi

@@ -11,12 +11,12 @@ from tqdm import tqdm
 
 from models.radar_lidar_stage2.eligible_occupancy_metrics import _wide_tolerance_matching
 from .audit_cache import LOW, SIZE, csv_rows, keys, occupancy, read, require, side
-from .compare_thresholds import PREFIX
+from .compare_thresholds import PREFIX, paired_deltas, scene_map
 from .fast_spconv import FastInputs
 from .gradient_probe import checkpoint_settings
 from .occupancy_diagnostics import metrics_at
 from .shards import make_loader, write_json
-from .train import build_spconv, sha256
+from .train import CONTEXT_CONTROLS, build_spconv, sha256
 
 
 RADII = (0.2, 0.5, 1.0)
@@ -59,10 +59,12 @@ class ViewCollector:
     def __init__(self, threshold):
         self.threshold = threshold
         self.views = {}
+        self.counts = {}
 
     def collect(self, rows, batch_ids, probability, target):
         b = batch_ids.long().cpu().numpy()
         pred = (probability >= self.threshold).cpu().numpy()
+        fixed = (probability >= .5).cpu().numpy()
         truth = target.bool().cpu().numpy()
         require(len(b) == len(pred) == len(truth) and (np.diff(b) >= 0).all(), "Unexpected batch order")
         offsets = np.r_[0, np.cumsum(np.bincount(b, minlength=len(rows)))]
@@ -78,15 +80,29 @@ class ViewCollector:
             if len(xyz) != len(y):
                 xyz = xyz[~occupancy(row["faulty_xyz"])[keys(xyz)]]
             require(len(xyz) == len(y), f"Gate and score count mismatch at {fid}")
-            self.views[fid] = (fid, xyz[p].astype(np.int16), xyz[y].astype(np.int16), int((p & y).sum()))
+            tp = int((p & y).sum())
+            self.views[fid] = (fid, xyz[p].astype(np.int16), xyz[y].astype(np.int16), tp)
+            self.counts[fid] = [len(y), int(y.sum()), int((fixed[sl] & y).sum()),
+                                int((fixed[sl] & ~y).sum()), tp, int(p.sum()) - tp]
+
+    def scene_counts(self, scenes):
+        require(scenes.keys() == self.counts.keys(), "Different test views in index and predictions")
+        totals = {}
+        for fid, counts in self.counts.items():
+            scene = scenes[fid]
+            totals.setdefault(scene, np.zeros(6, dtype=np.int64))
+            totals[scene] += counts
+        return {key: value.tolist() for key, value in totals.items()}
 
 
-def evaluate(work, variant, epoch, device, workers=2, matchers=4, expect_cutoff=None):
+def evaluate(work, variant, epoch, device, workers=2, matchers=4, expect_cutoff=None, output=None):
     from scripts.train_stage2_minkowski_completion import _evaluate
 
     tag = "Context_" + variant
     directory = work / (PREFIX + tag) / "models/spconv"
     previous = read(directory / "threshold_results.json")
+    if epoch is None:
+        epoch = previous["checkpoint_epoch"]
     cutoff = previous["validation"]["best_grid"]["threshold"]
     require(0 <= cutoff <= 1 and (expect_cutoff is None or abs(cutoff - expect_cutoff) < 1e-8),
             f"Unexpected validation cutoff {cutoff}")
@@ -115,6 +131,9 @@ def evaluate(work, variant, epoch, device, workers=2, matchers=4, expect_cutoff=
                        conditioner=FastInputs(cond, batched=True), include_bce=False,
                        collect_views=collector.collect)["missing_cell_additions"]
     require(result["frames"] == len(collector.views) == expected_views, "Incomplete test inference")
+    scenes = collector.scene_counts(scene_map(loader.dataset.records))
+    _, positives, tp, fp, _, _ = np.sum(list(scenes.values()), axis=0).tolist()
+    fixed = metrics_at(.5, tp, tp + fp, positives)
     del loader
     reference = previous["test"]["validation_selected"]
     print(f"Exact in-gate IoU {result['iou']:.4%} | previous test report {reference['iou']:.4%}")
@@ -132,14 +151,19 @@ def evaluate(work, variant, epoch, device, workers=2, matchers=4, expect_cutoff=
     require((exact["tp"], exact["tp"] + exact["fp"], exact["tp"] + exact["fn"]) ==
             (result["exact_tp"], result["predicted"], result["eligible_target"]),
             "Exact pooled counts differ from the original evaluator")
-    base = work / "diagnostics"
-    base.mkdir(exist_ok=True)
-    out = Path(tempfile.mkdtemp(prefix=f"tolerance-{tag}-epoch{epoch}-", dir=base))
+    if output is None:
+        base = work / "diagnostics"
+        base.mkdir(exist_ok=True)
+        out = Path(tempfile.mkdtemp(prefix=f"tolerance-{tag}-epoch{epoch}-", dir=base))
+    else:
+        out = output / tag
+        out.mkdir()
     export_rows(out, rows)
     counts = {"all": len(rows), **{k: sum(r["side"] == k for r in rows) for k in ("front", "rear")}}
     write_json(out / "test_iou.json", dict(checkpoint=str(path), sha256=sha256(path), epoch=epoch,
                test_views=expected_views, view_counts=counts, cutoff_from_validation=cutoff,
-               reference_exact_iou=reference["iou"],
+               reference_exact_iou=reference["iou"], fixed=fixed, scene_counts=scenes,
+               scene_columns=["sites", "positive", "tp_fixed", "fp_fixed", "tp_val", "fp_val"],
                voxel_xyz_m=SIZE.tolist(), matching="per-view maximum one-to-one 3D voxel-center distance",
                scope="unobserved in-gate additions against non-ground LiDAR", groups=groups))
     print("Test in-gate IoU    Views    Exact    0.2 m    0.5 m      1 m")
@@ -149,11 +173,42 @@ def evaluate(work, variant, epoch, device, workers=2, matchers=4, expect_cutoff=
     return out
 
 
+def compare_controls(work, device, workers=2, matchers=4):
+    """Score the three saved EMA checkpoints with no fitting on the test split."""
+    base = work / "diagnostics"
+    base.mkdir(exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix="Context_C_no_diffusion-", dir=base))
+    reports = {}
+    for variant in ("C", *CONTEXT_CONTROLS):
+        folder = evaluate(work, variant, None, device, workers, matchers, output=out)
+        reports[variant] = read(folder / "test_iou.json")
+    print("Test exact in-gate IoU | per-model validation cutoff for all, front and rear")
+    print("Run           Epoch   @0.5   Cutoff      All    Front     Rear")
+    for name, report in reports.items():
+        scores = report["groups"]
+        print(f"{name:12} {report['epoch']:5} {report['fixed']['iou']:7.2%} "
+              f"{report['cutoff_from_validation']:7.3f}" +
+              "".join(f"{scores[side]['exact']['iou']:9.2%}" for side in ("all", "front", "rear")))
+    comparisons = {}
+    for variant in CONTEXT_CONTROLS:
+        delta = paired_deltas(reports[variant]["scene_counts"], reports["C"]["scene_counts"])
+        comparisons[f"C_minus_{variant}"] = delta
+        for key, result in delta.items():
+            ci = result["ci95_pp"]
+            interval = f" | paired scene bootstrap 95% CI [{ci[0]:+.2f}, {ci[1]:+.2f}] pp" if ci else ""
+            print(f"C minus {variant} | {key} | {result['delta_pp']:+.2f} pp{interval}")
+    write_json(out / "comparison.json", dict(runs=reports, differences=comparisons))
+    print(f"Comparison saved to {out / 'comparison.json'}")
+    return out
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--variant", choices=("B", "C"), default="C")
-    parser.add_argument("--epoch", type=int, required=True)
+    parser.add_argument("--variant", choices=("B", "C", *CONTEXT_CONTROLS), default="C")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--epoch", type=int)
+    mode.add_argument("--compare-controls", action="store_true")
     parser.add_argument("--expect-cutoff", type=float)
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--matchers", type=int, default=4)
@@ -162,5 +217,8 @@ if __name__ == "__main__":
         parser.error("Use nonnegative workers and at least one matcher")
     if not torch.cuda.is_available():
         parser.error("Use the Stage II CUDA environment")
-    evaluate(args.work, args.variant, args.epoch, torch.device("cuda"),
-             args.workers, args.matchers, args.expect_cutoff)
+    if args.compare_controls:
+        compare_controls(args.work, torch.device("cuda"), args.workers, args.matchers)
+    else:
+        evaluate(args.work, args.variant, args.epoch, torch.device("cuda"),
+                 args.workers, args.matchers, args.expect_cutoff)
