@@ -44,6 +44,17 @@ def pooled(rows, threshold):
             for key in ["exact", *(f"{m:g}m" for m in RADII)]}
 
 
+def export_rows(out, rows):
+    """Keep empty unions blank in per-view CSVs. Aggregate IoU uses pooled counts."""
+    for row in rows:
+        for key in ["exact", *(f"{m:g}m" for m in RADII)]:
+            union = row["predicted"] + row["target"] - row[key]
+            row["iou_" + key] = row[key] / union if union else None
+    csv_rows(out / "views.csv", rows)
+    for direction in ("front", "rear"):
+        csv_rows(out / f"{direction}.csv", [r for r in rows if r["side"] == direction])
+
+
 class ViewCollector:
     def __init__(self, threshold):
         self.threshold = threshold
@@ -124,14 +135,16 @@ def evaluate(work, variant, epoch, device, workers=2, matchers=4, expect_cutoff=
     base = work / "diagnostics"
     base.mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix=f"tolerance-{tag}-epoch{epoch}-", dir=base))
-    csv_rows(out / "views.csv", rows)
+    export_rows(out, rows)
+    counts = {"all": len(rows), **{k: sum(r["side"] == k for r in rows) for k in ("front", "rear")}}
     write_json(out / "test_iou.json", dict(checkpoint=str(path), sha256=sha256(path), epoch=epoch,
-               test_views=expected_views, cutoff_from_validation=cutoff, reference_exact_iou=reference["iou"],
+               test_views=expected_views, view_counts=counts, cutoff_from_validation=cutoff,
+               reference_exact_iou=reference["iou"],
                voxel_xyz_m=SIZE.tolist(), matching="per-view maximum one-to-one 3D voxel-center distance",
                scope="unobserved in-gate additions against non-ground LiDAR", groups=groups))
-    print("Test in-gate IoU   Exact    0.2 m    0.5 m      1 m")
+    print("Test in-gate IoU    Views    Exact    0.2 m    0.5 m      1 m")
     for label, scores in groups.items():
-        print(f"{label:<15s}" + "".join(f"{r['iou']:9.2%}" for r in scores.values()))
+        print(f"{label:<17s}{counts[label]:8,d}" + "".join(f"{r['iou']:9.2%}" for r in scores.values()))
     print(f"Report {out / 'test_iou.json'}")
     return out
 

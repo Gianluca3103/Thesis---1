@@ -1,4 +1,7 @@
 """Reference checks for the test-only AURA tolerance scorer."""
+import csv
+from pathlib import Path
+import tempfile
 import unittest
 
 import numpy as np
@@ -7,7 +10,7 @@ from scipy.sparse import csr_matrix
 from scipy.spatial.distance import cdist
 import torch
 
-from HDD_Model.context_tolerance import ViewCollector, pooled, score_view
+from HDD_Model.context_tolerance import ViewCollector, export_rows, pooled, score_view
 from HDD_Model.audit_cache import SIZE
 
 
@@ -55,3 +58,17 @@ class ContextTolerance(unittest.TestCase):
         rows = [score_view(("1", xyz([1, 2]), xyz([1, 2]), 2)),
                 score_view(("2", xyz([]), xyz([0]), 0))]
         self.assertAlmostEqual(pooled(rows, .524)["exact"]["iou"], 2/3)
+
+    def test_view_csv_split(self):
+        rows = [score_view(("1", xyz([1]), xyz([1]), 1)),
+                score_view(("2", xyz([1, 3]), xyz([2]), 0)),
+                score_view(("4", xyz([]), xyz([]), 0))]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            export_rows(out, rows)
+            def read(name):
+                with (out / name).open(newline="") as stream:
+                    return list(csv.DictReader(stream))
+            self.assertEqual(len(read("views.csv")), 3)
+            self.assertEqual([r["view"] for r in read("rear.csv")], ["1"])
+            self.assertEqual([r["iou_0.2m"] for r in read("front.csv")], ["0.5", ""])
