@@ -28,18 +28,20 @@ TAGS = {"H": "H_connected4_ema_pos3p5", "F": "F_zero_wbce_ema_pos3p5"}
 EPOCHS = {"H": 29, "F": 10}
 
 
-def checkpoint(work, name, device, out):
-    tag = TAGS[name]
+def checkpoint(work, name, device, out, *, epoch=None):
+    tag = TAGS.get(name, name)
+    if epoch is None:
+        epoch = EPOCHS[name]
     root = work / (PREFIX + tag) / "models/spconv"
     export = work.parent / "Gianluca" / tag
     choices = (root / "best_in_gate_iou.ckpt", export.with_suffix(".ckpt"), export)
     for path in choices:
         if path.is_file() and path.stat().st_size:
             ckpt = torch.load(path, map_location="cpu", weights_only=True)
-            if ckpt["epoch"] == EPOCHS[name]:
+            if ckpt["epoch"] == epoch:
                 break
     else:
-        raise FileNotFoundError(f"Missing best EMA {name} epoch {EPOCHS[name]} in {choices}")
+        raise FileNotFoundError(f"Missing best EMA {name} epoch {epoch} in {choices}")
     ident, pick = ckpt["identity"], ckpt["iou_selection"]
     require(ident["training"]["ablation"] == name and ckpt.get("weights") == pick.get("weights") == "ema"
             and pick["objective"] == "in_gate" and pick["threshold"] == .5 and pick["epoch"] == ckpt["epoch"],

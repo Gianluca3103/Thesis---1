@@ -95,7 +95,10 @@ class Breakdown:
         if self.split != "train":
             centers = LOW + (xyz + .5) * SIZE
             dist = nearest(centers, row["filtered_radar"].numpy()[:, :3])
+            lidar_dist = nearest(centers, row["faulty_xyz"].numpy())
             dims = [
+                ("nearest_measured_lidar_m", np.digitize(lidar_dist, [.5, 1, 2, 4, 8]),
+                 ["0-0.5", "0.5-1", "1-2", "2-4", "4-8", "8+"]),
                 ("range_xy_m", np.digitize(np.linalg.norm(centers[:, :2], axis=1), [5, 10, 15, 20, 25, 30]),
                  ["0-5", "5-10", "10-15", "15-20", "20-25", "25-30", "30+"]),
                 ("height_m", np.digitize(centers[:, 2], [-1.5, -1., -.5, 0., 1.]),

@@ -24,4 +24,8 @@ export XDG_CACHE_HOME="$WORK/runtime" CUDA_CACHE_PATH="$WORK/runtime/cuda" TORCH
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES="${AURA_GPU:-0}"
 ulimit -Sn 8192 2>/dev/null || true
 df -hP "$WORK"
+if [[ "${1:-}" == --context-e ]]; then
+  shift
+  exec "$STAGE2_PY" -u -m HDD_Model.audit_context_e --work "$WORK" --data "$DATA" "$@"
+fi
 "$STAGE2_PY" -u -m HDD_Model.audit_aura --work "$WORK" --data "$DATA" "$@"

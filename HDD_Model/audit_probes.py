@@ -8,6 +8,7 @@ from tqdm import tqdm
 
 from .audit_cache import csv_rows, require, ratio, side
 from .audit_scores import counts, metrics
+from .compare_thresholds import scene_map
 from .gradient_probe import probe
 from .shards import write_json
 from .ssd_cache import IndexedRows
@@ -34,6 +35,13 @@ def encoder_checks(m, out, workers):
                 stats = radar_epoch(frozen.radar_model, loader, None, m.device, threshold=.5, name=label)
             require(stats["frames"] == len(loader.dataset), f"Incomplete {label}")
             results[f"{view}_{split}"] = stats
+            write_json(out / "encoder_checks.json", results)
+        if hasattr(frozen, "scene_codec"):
+            from .train_scene_context import epoch
+            loader = make_loader(a.cache, split, a.batch_size, seed=a.seed, workers=workers, view="faulty",
+                                 index=a.ssd_index, collate=clean_collate)
+            results[f"scene_{split}"] = epoch(frozen.lidar_model, frozen.scene_codec, loader,
+                                              m.device, f"Full-view LiDAR encode/decode {split}")
             write_json(out / "encoder_checks.json", results)
     return results
 
@@ -95,7 +103,11 @@ def probe_views(m, cutoff, out, number):
     data = IndexedRows(a.cache, a.ssd_index, "val", "stage2", a.seed)
     records, features = [], []
     totals = defaultdict(Counter)
-    for index in tqdm(sample_views(data, number, a.seed), desc="Validation feature and diffusion probes"):
+    context = hasattr(net, "scene_residuals")
+    selected = sample_views(data, number, a.seed)
+    if context:
+        scenes = scene_map(data.records)
+    for position, index in enumerate(tqdm(selected, desc="Validation feature and diffusion probes")):
         row = data[index]
         fid = row["frame_id"]
         # Remove every label field when constructing inference inputs.
@@ -112,17 +124,27 @@ def probe_views(m, cutoff, out, number):
                 decoded.coordinates, decoded.logits, fine)
             return logits[valid].float().sigmoid()
 
-        def run(lidar=faulty, flag=present, rad=radar, seed=a.seed):
-            x = stage._sample(net, parents, lidar / o.latent_scale, flag, rad, m.alpha, [fid],
-                              steps=o.validation_steps, seed=seed, gradient_steps=0,
-                              prediction_type="x0", x0_clip=o.x0_clip, zero_latent=o.zero_latent,
-                              site_counts=[len(fine)])
+        maps = stage._scene_maps(net, m.conditioner, inputs, m.device)
+
+        def run(lidar=faulty, flag=present, rad=radar, seed=a.seed, scene=maps, disable=()):
+            # Bypass the residual exactly, including its learned normalization bias.
+            def bypass(module, args, result):
+                return args[3] if args[0] in disable else result
+            handle = net.scene_residuals.register_forward_hook(bypass) if disable else None
+            try:
+                x = stage._sample(net, parents, lidar / o.latent_scale, flag, rad, m.alpha, [fid],
+                                  steps=o.validation_steps, seed=seed, gradient_steps=0, scene_maps=scene,
+                                  prediction_type="x0", x0_clip=o.x0_clip, zero_latent=o.zero_latent,
+                                  site_counts=[len(fine)])
+            finally:
+                if handle is not None:
+                    handle.remove()
             return stage.diffusion_to_lidar(net, x)
 
         steps = []
 
         def capture(_, args, prediction):
-            steps.append((int(args[-1][0]), prediction.detach()))
+            steps.append((int(args[5][0]), prediction.detach()))
 
         handle = net.register_forward_hook(capture)
         try:
@@ -156,9 +178,17 @@ def probe_views(m, cutoff, out, number):
                                 **extra))
 
         score("baseline", baseline_code, baseline)
-        for name, code in (("radar", radar), ("faulty", faulty), ("clean_target", target),
-                           ("prediction", baseline_code), ("radar_adapter", net.fusion.radar_adapter(radar)),
-                           ("lidar_adapter", net.fusion.lidar_adapter(faulty))):
+        codes_to_check = [("radar", radar), ("clean_target", target), ("prediction", baseline_code),
+                          ("radar_adapter", net.fusion.radar_adapter(radar))]
+        if context:
+            codes_to_check.append(("second_radar_adapter", net.fusion.extra_radar_adapter(radar)))
+            for level, grid in enumerate(maps):
+                indices = tuple((parents[:, [3, 2, 1]].long() // (2 ** level)).unbind(1))
+                sampled = grid[0].permute(1, 2, 3, 0)[indices]
+                codes_to_check.append((f"context_level_{level}", sampled))
+        else:
+            codes_to_check.extend([("faulty", faulty), ("lidar_adapter", net.fusion.lidar_adapter(faulty))])
+        for name, code in codes_to_check:
             features.append(dict(**meta, feature=name, **latent_stats(code)))
         for i, (t, raw) in enumerate(steps, start=1):
             x = raw.clamp(-o.x0_clip, o.x0_clip)
@@ -167,9 +197,25 @@ def probe_views(m, cutoff, out, number):
                 score(f"step_{i}_t{t}", stage.diffusion_to_lidar(net, x), timestep=t,
                       clamped_fraction=float((raw.abs() >= o.x0_clip).float().mean()))
         no_l, no_r, no_p = torch.zeros_like(faulty), torch.zeros_like(radar), torch.zeros_like(present)
-        score("no_lidar_code_or_flag", run(no_l, no_p))
         score("no_radar_code", run(rad=no_r))
-        score("no_sensor_codes", run(no_l, no_p, no_r))
+        if context:
+            for label, levels in (("no_lidar_context", (0, 1, 2)), ("no_fine", (0,)),
+                                  ("no_middle", (1,)), ("no_coarse", (2,)), ("coarse_only", (0, 1))):
+                score(label, run(disable=levels))
+            score("no_sensor_codes", run(rad=no_r, disable=(0, 1, 2)))
+            # Keep orientation and active gate fixed while breaking scene correspondence.
+            candidates = selected[position+1:] + selected[:position]
+            other = next((i for i in candidates if side(data.records[i][1]) == side(fid)
+                          and scenes[data.records[i][1]] != scenes[fid]), None)
+            if other is not None:
+                other_maps = m.conditioner.scene_maps([{"faulty_xyz": data[other]["faulty_xyz"]}], m.device)
+                score("other_scene_lidar", run(scene=other_maps))
+                mixed = torch.cat((maps[2][:, :96], other_maps[2][:, 96:]), dim=1)
+                score("other_scene_global_only", run(scene=(*maps[:2], mixed)))
+                del other_maps, mixed
+        else:
+            score("no_lidar_code_or_flag", run(no_l, no_p))
+            score("no_sensor_codes", run(no_l, no_p, no_r))
         for length in (1, 5, 10):
             recent = row["filtered_radar"]
             recent = recent[recent[:, 6] > -length]
@@ -194,7 +240,7 @@ def probe_views(m, cutoff, out, number):
     for name, c in totals.items():
         subset = [r for r in records if r["probe"] == name]
         stats = metrics(c)
-        stats.update(flips=sum(r["flips"] for r in subset),
+        stats.update(views=len(subset), flips=sum(r["flips"] for r in subset),
                      flip_rate=ratio(sum(r["flips"] for r in subset), c["sites"]),
                      mean_abs_delta=float(np.mean([r["mean_abs_delta"] for r in subset])))
         diagnostics[name] = stats

@@ -82,10 +82,10 @@ def checkpoint_settings(work, identity):
         ema_decay=t.get("ema_decay"))
 
 
-def probe(work, checkpoint, batches, device):
+def probe(work, checkpoint, batches, device, *, collect_gradients=None):
     from scripts.train_stage2_minkowski_completion import _losses, _prepare
 
-    snapshot = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    snapshot = torch.load(checkpoint, map_location="cpu", weights_only=True)
     identity = snapshot["identity"]
     epoch = snapshot["epoch"]
     args = checkpoint_settings(work, identity)
@@ -132,6 +132,9 @@ def probe(work, checkpoint, batches, device):
                 bg = torch.autograd.grad(bce, params, allow_unused=True, retain_graph=options.connected)
             mg = torch.autograd.grad(mse, params, allow_unused=True)
             values.append(norm_stats(mg, bg, wm, wb))
+            if collect_gradients is not None:
+                names = [name for name, p in model.named_parameters() if p.requires_grad]
+                collect_gradients(i, names, mg, bg, wm, wb)
             del mse, bce, mg
         del bg, prepared
     print("Median per-batch L2 norms before clipping. Ratios are BCE / MSE.")
