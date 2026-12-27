@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FZI-AURA · Reconstruction comparison</title>
+<style>
+:root{color-scheme:dark;--base:#0a1016;--panel:#111a23;--line:#28333f;--dim:#a0afbe;--a:#64e7c2;--b:#ff975e;--c:#ff70af;--r:#58bbff;--m:#bdcedf}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:24px clamp(14px,2.1vw,54px);max-width:2300px;background:var(--base);color:#eff6fc;font:14px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,.row,.group,.stats,.meta,.bottom{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.row,.bottom{justify-content:space-between}
+header{margin-bottom:20px}
+h1{font-size:clamp(20px,1.8vw,33px);letter-spacing:-.04em;margin:3px 0;font-weight:580}
+.brand{font:600 11px/1.5 monospace;letter-spacing:.14em;color:var(--a)}
+button,select{font:inherit;color:inherit;background:#16222e;border:1px solid #354555;border-radius:7px;cursor:pointer;min-height:36px;padding:6px 12px;max-width:100%}
+button:hover,select:hover{border-color:var(--a)}
+button[aria-pressed=true]{background:#183d39;border-color:#388576;color:#83f4d6}
+.group{gap:6px}
+.row{border-top:1px solid var(--line);padding:14px 0}
+#scene{max-width:min(42vw,450px)}
+#info,.meta,footer,.bottom{color:var(--dim);font-size:13px}
+#info{overflow-wrap:anywhere}
+main{display:grid;grid-template-columns:repeat(var(--n,3),minmax(0,1fr));gap:12px}
+article{min-width:0;background:var(--panel);border-radius:11px;border:1px solid var(--line);overflow:hidden}
+.heading{padding:14px 15px 11px;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;align-items:center}
+.heading select{font-size:16px;font-weight:600;letter-spacing:-.02em;background:transparent;padding:4px 5px 4px 0;min-height:28px;border-color:transparent;margin-left:-3px;text-overflow:ellipsis}
+option{background:#15202b}
+.value{font-size:clamp(17px,1.5vw,25px);font-weight:550;letter-spacing:-.035em;color:var(--a);text-align:right}
+article:first-child .value{color:var(--m)}
+.meta{font-size:12px}
+.meta.end{justify-content:flex-end}
+canvas{display:block;width:100%;height:clamp(340px,52vh,740px);background:radial-gradient(ellipse at 50% 65%,#142535,#090f16 80%);touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+.stats{padding:13px 15px;justify-content:space-between;gap:4px 9px;font-size:13px;color:var(--dim)}
+.stats strong{font-weight:600;color:var(--m)}
+.stats .tp{color:var(--a)}.stats .fp{color:var(--b)}.stats .fn{color:var(--c)}
+label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;white-space:nowrap}
+input{margin:0;accent-color:var(--color,var(--a));cursor:pointer}
+input[type=range]{width:89px}input[type=checkbox]{width:15px;height:15px}
+label:has(input:checked){color:var(--color,inherit)}
+#layers{margin-top:16px;border:0;padding:0 0 16px}
+#layers>.group{gap:10px 18px}
+.bottom{border-top:1px solid var(--line);padding:15px 0 6px}
+footer{line-height:1.75;max-width:1100px}
+@media(max-width:980px){main{grid-template-columns:1fr}canvas{height:52vh}#scene{max-width:60vw}body{padding:14px}.heading{padding:8px 12px}.stats{padding:8px 12px}}
+</style>
+</head>
+<body>
+<header>
+<div><div class="brand">FZI-AURA &nbsp; / &nbsp; AEVA &nbsp; / &nbsp; TEST</div><h1>LiDAR reconstruction</h1></div>
+<div class="group"><button id="prev" title="Previous scene (left arrow)">←</button><select id="scene" aria-label="Test scene"></select><button id="next" title="Next scene (right arrow)">→</button>
+<button id="front">Front</button><button id="rear">Rear</button></div>
+</header>
+<div class="row"><div id="info"></div>
+<div class="group"><button id="diff" aria-pressed="false">Differences only</button><button id="reset">3D view</button><button id="top">Top view</button><button id="focus">Fit target</button></div></div>
+<main id="panels"></main>
+<div class="row" id="layers">
+<div class="group">
+<label style="--color:var(--m)"><input id="measured" type="checkbox" checked>Measured</label>
+<label style="--color:var(--a)"><input id="tp" type="checkbox" checked>Correct</label>
+<label style="--color:var(--b)"><input id="fp" type="checkbox" checked>False addition</label>
+<label style="--color:var(--c)"><input id="fn" type="checkbox">Missed</label>
+<label style="--color:var(--r)"><input id="radar" type="checkbox">Radar</label>
+<label>Sweeps <input id="history" type="range" min="1" max="20" value="20"><output id="sweeps">20</output></label>
+<label><input id="gate" type="checkbox">Eligible gate</label>
+</div>
+<div class="group"><label>Point size <input id="size" type="range" min="0.5" max="3" step="0.1" value="1"></label></div>
+</div>
+<div class="bottom"><span>Drag to rotate &nbsp; · &nbsp; Scroll to zoom &nbsp; · &nbsp; Shift + drag to pan &nbsp; · &nbsp; Double-click to reset</span><span id="scale"></span></div>
+<footer>All cameras move together. Select a reference or checkpoint above each panel. “Differences only” highlights voxels where the two models disagree. Counts and exact IoU always cover the full eligible gate for this view, with missing non-ground LiDAR as the target. Each EMA model uses its own validation cutoff. Additions are voxel centers. The radar slider filters the cached 20-sweep overlay only. Predictions stay fixed.</footer>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const {views,models,seed}=JSON.parse($('data').textContent);
+const names={E:'Context E',C:'Context C',B:'Context B',C_direct:'C · Direct',C_refine4:'C · Refine ×4',
+  E_progressive:'E · Progressive WBCE',E_gradnorm:'E · GradNorm',E_progressive_gradnorm:'E · Progressive + GradNorm',E_mse5:'E · 5× MSE'};
+const fmt=n=>n.toLocaleString('en-US');
+const pairCount=views.length/2, panels=[];
+let current=0, cloud, camera, drag, pending=false;
+for(let i=0;i<pairCount;i++) $('scene').add(new Option((i+1)+' / '+pairCount+'  ·  '+views[2*i].scene,i));
+const n=Math.min(3,models.length+1);
+$('diff').hidden=n<3;
+$('panels').style.setProperty('--n',n);
+for(let i=0;i<n;i++){
+  const el=document.createElement('article');
+  el.innerHTML='<div class="heading"><select></select><div class="value"></div><div class="meta"></div><div class="meta end"></div></div><canvas></canvas><div class="stats"></div>';
+  $('panels').append(el);
+  const select=el.querySelector('select'), canvas=el.querySelector('canvas');
+  select.setAttribute('aria-label',i?'Checkpoint '+i:'Reference');
+  const choices=i?models.map(m=>names[m.name]||m.name):['Clean LiDAR','Faulty LiDAR','Eligible target'];
+  choices.forEach((v,j)=>select.add(new Option(v,j)));
+  select.selectedIndex=Math.max(0,i-1);
+  select.onchange=refresh;
+  panels.push({el,canvas,select,ctx:canvas.getContext('2d')});
+  canvas.onpointerdown=e=>{
+    drag={x:e.clientX,y:e.clientY,pan:e.shiftKey||e.button!==0};
+    canvas.setPointerCapture(e.pointerId);
+  };
+  canvas.onpointermove=e=>{
+    if(!drag) return;
+    const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+    if(drag.pan){camera.px+=dx;camera.py+=dy;}
+    else{camera.yaw+=dx*.009;camera.tilt=Math.max(-1.57,Math.min(Math.PI/2,camera.tilt+dy*.009));}
+    drag.x=e.clientX;drag.y=e.clientY;paint();
+  };
+  canvas.onlostpointercapture=()=>drag=null;
+  canvas.oncontextmenu=e=>e.preventDefault();
+  canvas.ondblclick=()=>reset(false);
+  canvas.addEventListener('wheel',e=>{
+    e.preventDefault();
+    const old=camera.zoom, rect=canvas.getBoundingClientRect();
+    camera.zoom=Math.max(.35,Math.min(24,old*Math.exp(-e.deltaY*.0017)));
+    const shift=1-camera.zoom/old;
+    camera.px+=(e.clientX-rect.left-rect.width/2-camera.px)*shift;
+    camera.py+=(e.clientY-rect.top-rect.height/2-camera.py)*shift;
+    paint();
+  },{passive:false});
+}
+function unpack(s){
+  const raw=atob(s), bytes=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
+  return new Float32Array(bytes.buffer);
+}
+function pick(ids){
+  const points=new Float32Array(ids.length*3);
+  ids.forEach((id,j)=>{for(let k=0;k<3;k++) points[j*3+k]=cloud.gate[id*3+k];});
+  return points;
+}
+function loadView(i){
+  current=(i+views.length)%views.length;
+  const v=views[current];
+  $('scene').value=Math.floor(current/2);
+  for(const s of ['front','rear']) $(s).setAttribute('aria-pressed',String(s===v.side));
+  cloud={};
+  for(const k of ['clean','measured','gate','radar']) cloud[k]=unpack(v[k]);
+  cloud.target=pick(v.target);
+  const target=new Set(v.target);
+  cloud.scores=models.map(m=>{
+    const ids=m.predictions[current], predicted=new Set(ids);
+    const tp=ids.filter(id=>target.has(id)),fp=ids.filter(id=>!target.has(id)),fn=v.target.filter(id=>!predicted.has(id));
+    const union=tp.length+fp.length+fn.length;
+    return {tp:pick(tp),fp:pick(fp),fn:pick(fn),ids:{tp,fp,fn},predicted,iou:union?(100*tp.length/union).toFixed(2)+'%':'—'};
+  });
+  $('info').textContent='View '+v.fid+'   ·   '+v.loss+'% partial loss   ·   '+fmt(v.sites)+' eligible cells   ·   '+fmt(cloud.radar.length/4)+' radar returns';
+  $('focus').disabled=!v.target.length;
+  refresh();
+}
+function refresh(){
+  for(const [i,p] of panels.entries()){
+    const j=p.select.selectedIndex, m=models[j], el=p.el;
+    const value=el.querySelector('.value'), meta=el.querySelector('.meta'), label=el.querySelector('.end'), stats=el.querySelector('.stats');
+    if(i===0){
+      p.ref=['clean','measured','target'][j];
+      value.textContent=fmt(cloud[p.ref].length/3);
+      meta.textContent=['Full reference','Surviving returns','Missing non-ground'][j];
+      label.textContent=j===2?'target voxels':'points';
+      stats.innerHTML='<span>Measured <strong>'+fmt(cloud.measured.length/3)+'</strong></span><span>Target <strong>'+fmt(cloud.target.length/3)+'</strong></span>';
+    }else{
+      const s=p.score=cloud.scores[j];
+      value.textContent=s.iou;
+      label.textContent='Exact IoU';
+      meta.textContent='EMA '+m.epoch+'   ·   cutoff '+m.threshold.toFixed(3);
+      stats.innerHTML=['tp','fp','fn'].map(k=>'<span>'+k.toUpperCase()+' <strong class="'+k+'">'+fmt(s[k].length/3)+'</strong></span>').join('');
+    }
+  }
+  if(n===3){
+    const diff=$('diff').getAttribute('aria-pressed')==='true';
+    for(const i of [1,2]){
+      const panel=panels[i], s=panel.score, other=panels[3-i].score.predicted;
+      panel.drawPoints=diff?{tp:pick(s.ids.tp.filter(id=>!other.has(id))),
+        fp:pick(s.ids.fp.filter(id=>!other.has(id))),fn:pick(s.ids.fn.filter(id=>other.has(id)))}:s;
+    }
+    const shared=[...panels[1].score.predicted].filter(id=>panels[2].score.predicted.has(id)).length;
+    const count=panels[1].score.predicted.size+panels[2].score.predicted.size-2*shared;
+    $('diff').textContent='Differences only · '+fmt(count);
+  }else panels[1].drawPoints=panels[1].score;
+  paint();
+}
+$('diff').onclick=()=>{
+  $('diff').setAttribute('aria-pressed',String($('diff').getAttribute('aria-pressed')!=='true'));
+  refresh();
+};
+function reset(top){
+  camera={yaw:0,tilt:top?Math.PI/2:.68,zoom:1,px:0,py:0,x:16,y:0};
+  paint();
+}
+$('focus').onclick=()=>{
+  const a=cloud.target;
+  if(!a.length)return;
+  let xmin=32,xmax=0,ymin=16,ymax=-16;
+  for(let i=0;i<a.length;i+=3){
+    xmin=Math.min(xmin,a[i]);xmax=Math.max(xmax,a[i]);ymin=Math.min(ymin,a[i+1]);ymax=Math.max(ymax,a[i+1]);
+  }
+  reset(true);
+  camera.x=(xmin+xmax)/2;camera.y=(ymin+ymax)/2;camera.zoom=32/Math.max(3,xmax-xmin+1,ymax-ymin+1);
+};
+function paint(){
+  if(!pending)requestAnimationFrame(()=>{pending=false;panels.forEach(draw);});
+  pending=true;
+}
+function draw(p){
+  const {canvas:c,ctx:g}=p;
+  const w=c.clientWidth,h=c.clientHeight,d=Math.min(devicePixelRatio||1,2);
+  if(c.width!==Math.round(w*d)||c.height!==Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d);}
+  g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);
+  const {yaw,tilt,zoom,px,py,x,y}=camera;
+  const scale=Math.min(w,h)*zoom/35, cx=w/2+px, cy=h/2+py;
+  const sin=Math.sin(yaw),cos=Math.cos(yaw),up=Math.sin(tilt),depth=Math.cos(tilt);
+  const ux=sin*scale,uy=-cos*scale,vx=-cos*up*scale,vy=-sin*up*scale,vz=-depth*scale;
+  const ox=cx-ux*x-uy*y,oy=cy-vx*x-vy*y;
+  function vertex(x,y,move){
+    const u=ox+ux*x+uy*y,v=oy+vx*x+vy*y-vz*2;
+    if(move)g.moveTo(u,v);else g.lineTo(u,v);
+  }
+  g.lineWidth=.8;g.strokeStyle='#263949';g.beginPath();
+  for(let i=0;i<=32;i+=4){vertex(0,i-16,true);vertex(32,i-16);vertex(i,-16,true);vertex(i,16);}
+  g.stroke();
+  const dot=Number($('size').value)*Math.min(2.5,Math.sqrt(zoom));
+  function layer(a,color,size,stride=3){
+    const s=dot*size;
+    g.fillStyle=color;
+    for(let i=0;i<a.length;i+=stride){
+      if(stride===4&&a[i+3]<=-sweepCount)continue;
+      const u=ox+ux*a[i]+uy*a[i+1],v=oy+vx*a[i]+vy*a[i+1]+vz*a[i+2];
+      if(u>=-s&&u<w+s&&v>=-s&&v<h+s)g.fillRect(u-s/2,v-s/2,s,s);
+    }
+  }
+  const sweepCount=Number($('history').value);
+  if($('gate').checked)layer(cloud.gate,'#b4a1f318',1.45);
+  if(p.ref)layer(cloud[p.ref],p.ref==='target'?'#ffcd85':'#c3d6e5cf',p.ref==='target'?2.8:1.6);
+  else if($('measured').checked)layer(cloud.measured,'#afc7dcaa',1.55);
+  if($('radar').checked)layer(cloud.radar,'#58bbffad',2.4,4);
+  if(!p.ref){
+    if($('fn').checked)layer(p.drawPoints.fn,'#ff70afd9',2.8);
+    if($('fp').checked)layer(p.drawPoints.fp,'#ff975ef5',3);
+    if($('tp').checked)layer(p.drawPoints.tp,'#64e7c2',3);
+  }
+  const meters=[.2,.5,1,2,4,8,16].find(m=>m*scale>=40)||16;
+  g.fillStyle='#9fb5c8';g.font='11px monospace';g.fillRect(15,h-17,meters*scale,1.5);
+  g.fillText(meters+' m',15,h-23);
+  $('scale').textContent='Grid 4 m   ·   '+zoom.toFixed(1)+'×   ·   Seed '+seed;
+}
+$('reset').onclick=()=>reset(false);
+$('top').onclick=()=>reset(true);
+$('prev').onclick=()=>loadView(current-2);
+$('next').onclick=()=>loadView(current+2);
+$('front').onclick=()=>loadView(current-current%2);
+$('rear').onclick=()=>loadView(current-current%2+1);
+$('scene').onchange=()=>loadView(2*Number($('scene').value)+current%2);
+$('layers').oninput=e=>{
+  if(e.target.id==='history')$('radar').checked=true;
+  $('sweeps').value=$('history').value;paint();
+};
+window.addEventListener('keydown',e=>{
+  if(e.target.matches('select,input'))return;
+  if(e.key==='ArrowRight')$('next').click();
+  if(e.key==='ArrowLeft')$('prev').click();
+});
+window.addEventListener('resize',paint);
+reset(false);loadView(0);
+</script>
+</body></html>
