@@ -14,11 +14,12 @@ from .compare_thresholds import PREFIX, scene_map
 from .context_e_losses import VARIANTS
 from .fast_spconv import FastInputs
 from .gradient_probe import checkpoint_settings
+from .scene_context import RADAR_CONTEXTS
 from .ssd_cache import IndexedRows
 from .train import CONTEXT_CONTROLS, build_spconv, sha256
 
 
-DEFAULTS = ("E", "C", "B", *("E_" + name for name in VARIANTS), *CONTEXT_CONTROLS)
+DEFAULTS = ("E", "C", "B", *RADAR_CONTEXTS, *("E_" + name for name in VARIANTS), *CONTEXT_CONTROLS)
 
 
 def choose_pairs(records, scenes, pairs, seed):

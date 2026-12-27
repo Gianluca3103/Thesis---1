@@ -77,6 +77,20 @@ class CommonFusion(nn.Module):
         self.extra_radar_adapter = self.lidar_adapter
         self.lidar_adapter = None
 
+    @torch.no_grad()
+    def use_context_only(self):
+        """R1 retains exactly the matching noisy, position and time columns from R2."""
+        if self.latent_stride != 1 or self.extra_radar_adapter is None:
+            raise ValueError("Context-only fusion requires a native-grid radar pair")
+        previous = self.input
+        self.radar_adapter = self.extra_radar_adapter = None
+        self.radar_channels = 0
+        self.input = nn.Linear(self.diffusion_channels + 3 + 16, previous.out_features,
+                               device=previous.weight.device, dtype=previous.weight.dtype)
+        self.input.weight.copy_(torch.cat((previous.weight[:, :self.diffusion_channels],
+                                           previous.weight[:, -19:]), dim=1))
+        self.input.bias.copy_(previous.bias)
+
     @staticmethod
     def time_features(timestep, noisy):
         phase = timestep.to(noisy.dtype) / 999.0
@@ -97,6 +111,8 @@ class CommonFusion(nn.Module):
         batch = parents[:, 0].long()
         time = self.time_features(timestep[batch], noisy)
         position = self.position_features(parents, noisy)
+        if self.radar_channels == 0:
+            return F.silu(self.input(torch.cat((noisy, position, time), 1)))
         if self.extra_radar_adapter is not None:
             latents = (noisy, self.extra_radar_adapter(radar))
             # Missing radar sites have zero codes. Never expose measured LiDAR presence.
@@ -288,15 +304,16 @@ class SharedGridSpConvUNet(SpConvGridUNet):
                 self.latent_expander.weight.copy_(self.latent_compressor.weight.T)
 
     def prepare_radar_rollout(self, parents, noisy, faulty, radar, present, schedule):
-        """K only. Keep both adapters on the graph, local to this one rollout."""
+        """Reuse only the static inputs of this rollout, including position alone in R1."""
         f = self.fusion
-        if f.extra_radar_adapter is None or f.latent_stride != 1:
+        if (f.radar_channels and f.extra_radar_adapter is None) or f.latent_stride != 1:
             raise ValueError("Radar reuse requires K's native-grid radar pair")
         _validate(parents, noisy, faulty, radar, present, schedule[0],
                   f.radar_channels, f.diffusion_channels, f.latent_stride, f.latent_channels)
-        static = torch.cat((f.extra_radar_adapter(radar), f.radar_adapter(radar),
-                            radar.ne(0).any(dim=1, keepdim=True).to(noisy.dtype),
-                            f.position_features(parents, noisy)), 1)
+        static = f.position_features(parents, noisy)
+        if f.radar_channels:
+            static = torch.cat((f.extra_radar_adapter(radar), f.radar_adapter(radar),
+                                radar.ne(0).any(dim=1, keepdim=True).to(noisy.dtype), static), 1)
         compact = parents[:, [0, 3, 2, 1]].int().contiguous()
         return f.time_features(schedule, noisy), static, compact
 

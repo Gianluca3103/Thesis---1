@@ -14,6 +14,7 @@ from .audit_cache import LOW, SIZE, csv_rows, keys, occupancy, read, require, si
 from .compare_thresholds import PREFIX, paired_deltas, scene_map
 from .fast_spconv import FastInputs
 from .gradient_probe import checkpoint_settings
+from .scene_context import RADAR_CONTEXTS
 from .occupancy_diagnostics import metrics_at
 from .shards import make_loader, write_json
 from .train import CONTEXT_CONTROLS, build_spconv, sha256
@@ -208,7 +209,7 @@ def compare_controls(work, device, workers=2, matchers=4, *, compare_e=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--variant", choices=("B", "C", "E", *CONTEXT_CONTROLS), default="C")
+    parser.add_argument("--variant", choices=("B", "C", "E", *RADAR_CONTEXTS, *CONTEXT_CONTROLS), default="C")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--epoch", type=int)
     mode.add_argument("--compare-controls", action="store_true")

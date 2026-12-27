@@ -1,5 +1,7 @@
 """Optional AURA stride-one input preparation. The denoiser and decoder are unchanged."""
 
+from typing import NamedTuple
+
 import torch
 
 from models.radar_lidar_stage2.minkowski_completion import gather_codes
@@ -8,6 +10,20 @@ from models.radar_lidar_stage2.fine_grid_latent import FINE_CHANNELS, FINE_GRID
 
 
 _X, _Y, _Z = GRID.shape_zyx[::-1]
+
+
+class RadarSites(NamedTuple):
+    coords: torch.Tensor     # All filtered radar VoxelNet sites, in BXYZ order
+    features: torch.Tensor   # Frozen 256-channel codes
+    direct: torch.Tensor     # Gate-aligned codes (zero columns in R1)
+
+
+def radar_inputs(source, features, parents, context):
+    if context == "R1":
+        direct = features.new_empty((len(parents), 0))
+    else:
+        direct = gather_codes(source, features, parents)[0]
+    return RadarSites(source, features, direct) if context else direct
 
 
 def _keys(bxyz):
@@ -58,6 +74,7 @@ class FastInputs:
         return self.encoder.scene_codec.encode(coords, latent, len(rows))
 
     def _radar(self, rows, parents):
+        context = getattr(self.encoder, "radar_context", None)
         clouds = [row["filtered_radar"].to(parents.device, non_blocking=True) for row in rows]
         encode = self.encoder.radar_model.encoder
         if self.batched:
@@ -66,7 +83,7 @@ class FastInputs:
             lengths = parents.new_tensor([len(r) for r in clouds])
             valid = torch.arange(points.shape[1], device=parents.device)[None] < lengths[:, None]
             sites = encode(points, valid)
-            return gather_codes(sites.coords[:, [0, 3, 2, 1]], sites.features, parents)[0]
+            return radar_inputs(sites.coords[:, [0, 3, 2, 1]], sites.features, parents, context)
         # Preserve the original encoder launch shapes but do just one sparse join.
         coords, features = [], []
         for i, cloud in enumerate(clouds):
@@ -75,7 +92,7 @@ class FastInputs:
             source[:, 0] = i
             coords.append(source)
             features.append(sites.features)
-        return gather_codes(torch.cat(coords), torch.cat(features), parents)[0]
+        return radar_inputs(torch.cat(coords), torch.cat(features), parents, context)
 
     @torch.no_grad()
     def prepare_fine_batch(self, rows, autoencoder, device, training_target):
@@ -100,7 +117,8 @@ class FastInputs:
             source, codes = self.encoder.lidar_model(_cells(faulty))
             lidar, present = gather_codes(source, codes, parents)
         else:
-            lidar = radar.new_zeros((len(parents), FINE_CHANNELS))
+            codes = radar.features if isinstance(radar, RadarSites) else radar
+            lidar = codes.new_zeros((len(parents), FINE_CHANNELS))
             present = observed
         target = clean_present = None
         if training_target:

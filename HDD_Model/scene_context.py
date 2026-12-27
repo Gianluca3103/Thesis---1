@@ -1,4 +1,4 @@
-"""Full-view faulty LiDAR context. The auxiliary decoder has no input-coordinate skips."""
+"""Full-view context for measured LiDAR and independent radar conditioning."""
 
 import torch
 from torch import nn
@@ -8,6 +8,7 @@ from models.radar_lidar_stage2.sparse_geometry import GRID
 
 
 CHANNELS = (8, 32, 128)
+RADAR_CONTEXTS = ("R1", "R2")
 VERSION = "aura_scene_context_v1"
 TAG = "aeva20_5_5_100_x0_scene_encoder"
 
@@ -22,7 +23,7 @@ def target_grid(cells, batch_size, shape=GRID.shape_zyx):
     return mask
 
 
-class SceneAutoencoder(nn.Module):
+class SceneEncoder(nn.Module):
     """Encode all measured VoxelNet sites. The bottleneck mixes the entire view."""
 
     def __init__(self, shape=GRID.shape_zyx):
@@ -37,9 +38,6 @@ class SceneAutoencoder(nn.Module):
         # Preserve sector and height information while linking disconnected sites.
         self.scene = nn.Sequential(nn.AdaptiveAvgPool3d((2, 4, 4)), nn.Flatten(),
                                    nn.LayerNorm(96 * 32), nn.Linear(96 * 32, 32), nn.SiLU())
-        self.decoder = nn.Sequential(nn.ConvTranspose3d(128, 32, 2, stride=2), nn.SiLU(),
-                                     nn.ConvTranspose3d(32, 1, 2, stride=2))
-        nn.init.constant_(self.decoder[-1].bias, -3.)
 
     def encode(self, source, codes, batch_size):
         projected = self.project(codes)
@@ -52,6 +50,16 @@ class SceneAutoencoder(nn.Module):
         summary = self.scene(coarse)[:, :, None, None, None]
         coarse = torch.cat((coarse, summary.expand(-1, -1, *coarse.shape[2:])), dim=1)
         return fine, mid, coarse
+
+
+class SceneAutoencoder(SceneEncoder):
+    """The pretrained LiDAR codec keeps its original state-dict keys."""
+
+    def __init__(self, shape=GRID.shape_zyx):
+        super().__init__(shape)
+        self.decoder = nn.Sequential(nn.ConvTranspose3d(128, 32, 2, stride=2), nn.SiLU(),
+                                     nn.ConvTranspose3d(32, 1, 2, stride=2))
+        nn.init.constant_(self.decoder[-1].bias, -3.)
 
     def decode(self, bottleneck):
         # One logit per physical cell, including every empty location.
@@ -90,3 +98,31 @@ class SceneResiduals(nn.Module):
         grid = maps[level].permute(0, 2, 3, 4, 1)
         local = grid[tuple(coords_bzyx.long().unbind(1))]
         return features + self.adapters[str(level)](local).to(features.dtype)
+
+
+class DualContext(nn.Module):
+    """Train a radar pyramid from all filtered sites. Only query existing U-Net coordinates."""
+
+    def __init__(self, variant, widths, shape=GRID.shape_zyx):
+        super().__init__()
+        if variant not in RADAR_CONTEXTS:
+            raise ValueError(f"Unknown radar context experiment {variant}")
+        self.variant = variant
+        self.lidar_enabled = True
+        self.lidar = SceneResiduals("C", widths)
+        self.radar_encoder = SceneEncoder(shape)
+        self.radar = SceneResiduals("C", widths)
+
+    def prepare_radar(self, radar, lidar_maps, batch_size):
+        # Called outside frozen VoxelNet preparation and the four checkpointed passes.
+        # The same differentiable maps serve every pass of this one rollout.
+        if radar.direct.shape[1] != (0 if self.variant == "R1" else 256):
+            raise ValueError("Radar input and context experiment disagree")
+        radar_maps = self.radar_encoder.encode(radar.coords, radar.features, batch_size)
+        return radar.direct, (lidar_maps, radar_maps)
+
+    def forward(self, level, coords_bzyx, maps, features):
+        lidar_maps, radar_maps = maps
+        if self.lidar_enabled:
+            features = self.lidar(level, coords_bzyx, lidar_maps, features)
+        return self.radar(level, coords_bzyx, radar_maps, features)

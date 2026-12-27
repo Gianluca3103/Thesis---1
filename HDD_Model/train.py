@@ -16,6 +16,7 @@ import torch
 
 from .shards import make_loader, write_json
 from .context_e_losses import GradNorm, VARIANTS, configure
+from .scene_context import CHANNELS, RADAR_CONTEXTS, DualContext, SceneResiduals
 
 
 IJ_MAX_EPOCHS = 40
@@ -105,15 +106,25 @@ def new_denoiser(device):
                           diffusion_channels=128, point_offsets=False).to(device)
 
 
+def attach_context(model, variant, device):
+    if variant in RADAR_CONTEXTS:
+        model.scene_residuals = DualContext(variant, model.widths).to(device)
+        if variant == "R1":
+            model.fusion.use_context_only()
+    else:
+        model.scene_residuals = SceneResiduals(variant, model.widths).to(device)
+
+
 def track_ema(model, optimizer, device, decay):
     # Construct a second denoiser because the SpConv model holds a module
     # reference that cannot be deep-copied. Both models share frozen inputs.
     average = new_denoiser(device).eval().requires_grad_(False)
-    if getattr(getattr(model, "fusion", None), "extra_radar_adapter", None) is not None:
+    variant = getattr(getattr(model, "scene_residuals", None), "variant", None)
+    if variant == "R1" or getattr(getattr(model, "fusion", None), "extra_radar_adapter", None) is not None:
         average.fusion.use_radar_pair()
-    if hasattr(model, "scene_residuals"):
-        from .scene_context import SceneResiduals
-        average.scene_residuals = SceneResiduals(model.scene_residuals.variant, model.widths).to(device)
+    if variant:
+        attach_context(average, variant, device)
+        average.eval().requires_grad_(False)
     if getattr(model, "deterministic_refinement", False):
         average.deterministic_refinement = True
     if getattr(model, "supervise_each_x0", False):
@@ -179,12 +190,14 @@ def build_spconv(args, device):
     if radar_pair:
         model.fusion.use_radar_pair()
         if scene:
-            from .scene_context import TAG, SceneResiduals, load_context
+            from .scene_context import TAG, load_context
             codec_path = args.cache.parent / TAG / "best.ckpt"
             conditioner.scene_codec = load_context(codec_path, manifest_hash, sha256(faulty), device)
             variant = "C" if scene in CONTEXT_CONTROLS or scene == "E" else scene
-            model.scene_residuals = SceneResiduals(variant, model.widths).to(device)
-            if scene == "E":
+            attach_context(model, variant, device)
+            if scene in RADAR_CONTEXTS:
+                conditioner.radar_context = scene
+            if scene == "E" or scene in RADAR_CONTEXTS:
                 model.supervise_each_x0 = True
             if refine:
                 model.deterministic_refinement = True
@@ -260,7 +273,13 @@ def build_spconv(args, device):
     if scene:
         identity["training"].update(ablation="Context_"+scene, conditioning="radar_and_full_faulty_view",
                                     scene_context=scene, scene_sha256=sha256(codec_path))
-        if scene == "E":
+        if scene in RADAR_CONTEXTS:
+            identity["training"].update(
+                radar_context="full_filtered_view_v1", radar_context_channels=list(CHANNELS),
+                radar_context_trainable=True, input_channels=model.fusion.input.in_features,
+                radar_adapter_widths=[] if scene == "R1" else [64, 64],
+                presence="none" if scene == "R1" else "radar_nonzero")
+        if scene == "E" or scene in RADAR_CONTEXTS:
             identity["training"].update(loss_on="mean_x0_all_steps_final_wbce",
                                         x0_mse_step_weights=[.25] * 4)
     if options.occupied_weight != 1.:
@@ -304,7 +323,7 @@ def train_spconv(args, device):
         options.loss_balancer = GradNorm()
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=.01)
     if hasattr(model, "k_recompute") and options.connected:
-        print(f"K training | reuse radar inputs={model.k_reuse} | "
+        print(f"Training | reuse static inputs={model.k_reuse} | "
               f"recompute {model.k_recompute}/4 steps in backward")
     ema = None
     if getattr(args, "ema_decay", None) is not None:
@@ -412,8 +431,13 @@ def train_spconv(args, device):
         if hasattr(model, "scene_residuals"):
             name = f"Context {model.scene_residuals.variant}, full faulty LiDAR view + radar (2 x 64)"
         objective = "final latent 1 MSE"
-        if scene == "E":
-            name = "Context E, Context C full-view LiDAR + radar (2 x 64)"
+        if scene == "E" or scene in RADAR_CONTEXTS:
+            if scene in RADAR_CONTEXTS:
+                direct = "no direct radar" if scene == "R1" else "plus direct radar (2 x 64)"
+                name = (f"Context {scene}, multiscale LiDAR and trainable multiscale radar, "
+                        f"{direct}, input {model.fusion.input.in_features} -> 64")
+            else:
+                name = "Context E, Context C full-view LiDAR + radar (2 x 64)"
             objective = f"{options.mse_weight:g} mean x0 MSE over four steps"
         mode = (f"{name}, 4 DDIM steps with gradients, 128-channel x0, 50% pure noise / "
                 f"50% cosine t=700–998, {objective} + ")
@@ -543,7 +567,7 @@ def train_spconv(args, device):
               f"| {summary}val loss={val_loss:.5f} {mse_text(validation)}{bce_name}={val_bce:.5f} {plain}"
               f"| val exact in-gate @0.5={score:.2%} | best={best:.2%} (epoch {best_epoch})"
               f"{progress} | {elapsed:.1f}s")
-        if scene == "E":
+        if scene == "E" or scene in RADAR_CONTEXTS:
             def steps(metrics):
                 return " / ".join(f"{value:.6f}" for value in metrics["x0_mse_steps"])
             print(f"x0 MSE steps 1–4 | train {steps(training)} | "
@@ -570,12 +594,18 @@ def train_spconv(args, device):
         if hasattr(model, "scene_residuals") and not trial_name:
             # Hold EMA weights, gates, radar and initial state fixed while disabling LiDAR context.
             adapters = model.scene_residuals
-            del model.scene_residuals
+            if scene in RADAR_CONTEXTS:
+                adapters.lidar_enabled = False
+            else:
+                del model.scene_residuals
             try:
                 masked = _evaluate(val, decoder, model, alpha, device, options, threshold=.5,
                                    split="val", conditioner=conditioner, include_bce=False)
             finally:
-                model.scene_residuals = adapters
+                if scene in RADAR_CONTEXTS:
+                    adapters.lidar_enabled = True
+                else:
+                    model.scene_residuals = adapters
             baseline = masked["missing_cell_additions"]
             if baseline["frames"] != len(val.dataset):
                 raise RuntimeError("Incomplete context-disabled validation")
@@ -599,7 +629,7 @@ def train_spconv(args, device):
                 raise RuntimeError("The evaluation targets changed when context was disabled")
             enabled = stats["fixed"]["iou"] if report else best
             delta = 100 * (enabled - baseline["iou"])
-            print(f"Same selected epoch {best_epoch} | val @0.5 with context {enabled:.3%} "
+            print(f"Same selected epoch {best_epoch} | val @0.5 with LiDAR context {enabled:.3%} "
                   f"disabled {baseline['iou']:.3%} | difference {delta:+.3f} pp")
             write_json(folder / "context_ablation.json", dict(
                 checkpoint_epoch=best_epoch, threshold=.5, with_context=enabled,
@@ -647,9 +677,10 @@ def main():
     forward.add_argument("--ablation-i", action="store_true", help="Cosine noise prediction and final WBCE")
     forward.add_argument("--ablation-j", action="store_true", help="Cosine velocity prediction and final WBCE")
     forward.add_argument("--ablation-k", action="store_true", help="H with both sensor adapters fed by radar")
-    forward.add_argument("--scene-context", choices=("B", "C", "E", *CONTEXT_CONTROLS),
+    forward.add_argument("--scene-context", choices=("B", "C", "E", *RADAR_CONTEXTS, *CONTEXT_CONTROLS),
                          help="Full-view LiDAR at the bottleneck (B) or all scales (C). "
                               "E adds x0 supervision at each of C's four DDIM steps. "
+                              "R1 and R2 add multiscale radar to E, without and with direct radar inputs. "
                               "C_direct and C_refine4 start from zeros without diffusion.")
     control = parser.add_mutually_exclusive_group()
     control.add_argument("--evaluate-only", action="store_true",

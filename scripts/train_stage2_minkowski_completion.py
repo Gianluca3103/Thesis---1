@@ -352,6 +352,8 @@ def _sample(model, parents, faulty, present, radar, alpha_bars,
         raise ValueError("Deterministic refinement requires four x0 passes without a clean input")
     if hasattr(model, "scene_residuals") != (scene_maps is not None):
         raise ValueError("Full-scene model and context must be used together")
+    if scene_maps is not None and hasattr(model.scene_residuals, "prepare_radar"):
+        radar, scene_maps = model.scene_residuals.prepare_radar(radar, scene_maps, len(frame_ids))
     if training_latent is not None and (steps != 4 or gradient_steps != 4 or
                                         prediction_type != "x0" or zero_latent):
         raise ValueError("H requires four differentiable x0 predictions")

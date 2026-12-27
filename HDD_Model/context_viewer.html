@@ -75,6 +75,7 @@ footer{line-height:1.75;max-width:1100px}
 const $=id=>document.getElementById(id);
 const {views,models,seed}=JSON.parse($('data').textContent);
 const names={E:'Context E',C:'Context C',B:'Context B',C_direct:'C · Direct',C_refine4:'C · Refine ×4',
+  R1:'R1 · Multiscale radar',R2:'R2 · Multiscale + direct',
   E_progressive:'E · Progressive WBCE',E_gradnorm:'E · GradNorm',E_progressive_gradnorm:'E · Progressive + GradNorm',E_mse5:'E · 5× MSE'};
 const fmt=n=>n.toLocaleString('en-US');
 const pairCount=views.length/2, panels=[];

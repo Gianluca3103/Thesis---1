@@ -10,8 +10,10 @@ mkdir -p "$WORK/tmp" "$WORK/runtime/cuda" "$WORK/diagnostics"
 export TMPDIR="$WORK/tmp" TMP="$WORK/tmp" TEMP="$WORK/tmp"
 export BASE=/mnt/3D10B36523559581/Gianluca
 if [[ -r "$SSD2/stage2-clean/env.sh" ]]; then export BASE="$SSD2"; fi
-exec 8>>"$WORK/.context_e_losses.lock"
-flock -n 8 || { echo "An E loss queue is already running"; exit 1; }
+QUEUE=context_e_losses
+if [[ "${1:-}" == --radar-context ]]; then QUEUE=radar_context_trials; fi
+exec 8>>"$WORK/.$QUEUE.lock"
+flock -n 8 || { echo "The $QUEUE queue is already running"; exit 1; }
 exec 9>>"$WORK/.pipeline.lock"
 if ! flock -n 9; then
   echo "Waiting for the current AURA job to finish"

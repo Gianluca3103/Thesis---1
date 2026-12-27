@@ -1,4 +1,4 @@
-"""Queue four matched, resumable Context E trials, with one CUDA process at a time."""
+"""Queue matched, resumable Context E trials, with one CUDA process at a time."""
 
 import argparse
 import csv
@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from .context_e_losses import VARIANTS
+from .scene_context import RADAR_CONTEXTS
 from .train import sha256
 
 PREFIX = "aeva20_5_5_100_x0_"
@@ -16,10 +17,12 @@ EPOCHS, PATIENCE = 60, 5
 
 
 def command(work, index, name, models):
+    settings = (["--scene-context", name] if name in RADAR_CONTEXTS else
+                ["--scene-context", "E", "--loss-trial", name])
     return [sys.executable, "-u", "-m", "HDD_Model.train", "spconv",
             "--cache", str(work / "cache"), "--ssd-index", str(index),
             "--encoders", str(work / (PREFIX + "t999") / "models/autoencoders"),
-            "--output", str(models), "--scene-context", "E", "--loss-trial", name,
+            "--output", str(models), *settings,
             "--epochs", str(EPOCHS), "--iou-patience", str(PATIENCE),
             "--batch-size", "4", "--workers", "2", "--activation-checkpoint",
             "--k-reuse", "--spconv-speed", "batched", "--seed", "3103",
@@ -29,7 +32,8 @@ def command(work, index, name, models):
 
 def result_row(folder, name):
     report = json.loads((folder / "threshold_results.json").read_text())
-    if (report["training"]["loss_trial"] != name or report["selection"]["weights"] != "ema"
+    key = "scene_context" if name in RADAR_CONTEXTS else "loss_trial"
+    if (report["training"][key] != name or report["selection"]["weights"] != "ema"
             or report["selection"]["epoch"] != report["checkpoint_epoch"]
             or not (folder / "best_in_gate_iou.ckpt").is_file()):
         raise ValueError(f"Missing or mismatched best EMA in {folder}")
@@ -43,7 +47,8 @@ def result_row(folder, name):
                 precision=at_val["precision"], recall=at_val["recall"], val_pr_auc=val["pr_auc"])
 
 
-def run(work):
+def run(work, *, radar_context=False):
+    trials = RADAR_CONTEXTS if radar_context else VARIANTS
     index = work / "ssd_index" / sha256(work / "cache/manifest.json")
     for split in ("train", "val", "test"):
         if not (index / split).is_dir():
@@ -53,12 +58,13 @@ def run(work):
                 work / (PREFIX + "t999") / "models/autoencoders" / name)
         if not (root / "best.ckpt").is_file():
             raise FileNotFoundError(root / "best.ckpt")
-    summary = work / "context_e_loss_trials" / "summary.csv"
+    summary = work / ("radar_context_trials" if radar_context else "context_e_loss_trials") / "summary.csv"
     summary.parent.mkdir(exist_ok=True)
     results, failed = [], []
-    for i, name in enumerate(VARIANTS, 1):
-        print(f"\n[{i}/{len(VARIANTS)}] {name} | {datetime.now().isoformat(timespec='seconds')}", flush=True)
-        models = work / (PREFIX + "Context_E_" + name) / "models"
+    for i, name in enumerate(trials, 1):
+        print(f"\n[{i}/{len(trials)}] {name} | {datetime.now().isoformat(timespec='seconds')}", flush=True)
+        tag = "Context_" + name if radar_context else "Context_E_" + name
+        models = work / (PREFIX + tag) / "models"
         folder = models / "spconv"
         done = folder / "queue_completed.json"
         args = command(work, index, name, models)
@@ -92,10 +98,12 @@ def run(work):
         print(f"Comparison {summary}", flush=True)
     if failed:
         raise SystemExit("Failed trials (rerun to retry) " + ", ".join(failed))
-    print("All four trials finished.")
+    print(f"All {len(trials)} trials finished.")
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--work", type=Path, required=True)
-    run(p.parse_args().work)
+    p.add_argument("--radar-context", action="store_true", help="Run R1 then R2 with Context E losses")
+    args = p.parse_args()
+    run(args.work, radar_context=args.radar_context)
