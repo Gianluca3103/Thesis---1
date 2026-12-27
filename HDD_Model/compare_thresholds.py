@@ -69,13 +69,13 @@ def scene_map(records):
     names, mapping = {}, {}
     for path, fid, *_ in records:
         stem = path.stem.rsplit("-", 1)[0]
-        if stem not in names:
-            meta = path.with_name(stem + ".json")
-            names[stem] = (json.loads(meta.read_text())["scene"] if meta.is_file()
+        meta = path.with_name(stem + ".json")
+        if meta not in names:
+            names[meta] = (json.loads(meta.read_text())["scene"] if meta.is_file()
                            else f"{path.parent.name}/{stem}")
         if fid in mapping:
             raise ValueError(f"Duplicate view {fid} in index")
-        mapping[fid] = names[stem]
+        mapping[fid] = names[meta]
     return mapping
 
 

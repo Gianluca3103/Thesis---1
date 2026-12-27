@@ -75,6 +75,11 @@ def index_shard(source, folder, shard):
 def prepare_index(cache, root):
     raw = (cache / "manifest.json").read_bytes()
     manifest = json.loads(raw)
+    if "recording_split_v1" in manifest:
+        index = root / hashlib.sha256(raw).hexdigest()
+        if not (index / "source.json").is_file():
+            raise ValueError("Create the recording split with HDD_Model.recording_split")
+        return index
     config = manifest["config"]
     expected = {"format": 2, "lidar_family": "aeva", "sweeps": 20, "min_voxels": 6, "radius": 1.6,
                 "grid": json.loads(json.dumps(asdict(GRID))),
@@ -116,12 +121,27 @@ class IndexedRows(Dataset):
         self.records = []
         self.costs = []
         manifest = json.loads((cache / "manifest.json").read_text())
+        self.grouped = "recording_split_v1" in manifest
+        if self.grouped:
+            digest = manifest["recording_split_v1"]
+            original = cache.parent.parent
+            cache = original / "cache"
+            if (hashlib.sha256((cache / "manifest.json").read_bytes()).hexdigest() != digest
+                    or json.loads((index / "source.json").read_text())["original_manifest_sha256"] != digest):
+                raise ValueError("Source cache changed after recording split")
+            index = original / "ssd_index" / digest
         for shard in manifest["splits"][split]:
-            base = index / split / shard["file"]
-            path = cache / split / shard["file"] if view == "stage2" else base.with_suffix(".bin")
+            origin = shard["source_split"] if self.grouped else split
+            base = index / origin / shard["file"]
+            path = cache / origin / shard["file"] if view == "stage2" else base.with_suffix(".bin")
             for row in json.loads(base.with_suffix(".json").read_text())["rows"]:
                 offset, size = row[view]
-                self.records.append((path, row["id"], offset, size))
+                fid = row["id"]
+                if self.grouped:
+                    # Source splits reuse frame numbers. Preserve front/rear parity.
+                    pair, side = divmod(int(fid), 2)
+                    fid = str(6 * pair + 2 * ("train", "val", "test").index(origin) + side)
+                self.records.append((path, fid, offset, size))
                 self.costs.append(row["sites"] if view == "stage2" else size)
 
     def set_epoch(self, epoch):
@@ -136,7 +156,13 @@ class IndexedRows(Dataset):
         if len(block) != size:
             raise OSError(f"Truncated {self.view} record {frame_id} in {path}")
         if self.view == "stage2":
-            return unpack_record(block.tobytes())
+            sample = unpack_record(block.tobytes())
+            if self.grouped:
+                pair, side = divmod(int(frame_id), 6)
+                if int(sample["frame_id"]) != 2 * pair + side % 2:
+                    raise ValueError(f"Bad frame reference at {path}")
+                sample["frame_id"] = frame_id
+            return sample
         if self.view == "radar":
             points = block.view(np.float32).reshape(-1, 7).copy()
             return {"frame_id": frame_id, "points": torch.from_numpy(points)}

@@ -64,7 +64,7 @@ def epoch(voxel, net, loader, device, label, optimizer=None):
     return dict(frames=frames, loss=float(total_loss)/frames, **summary(totals.tolist()))
 
 
-def train(work, device, epochs=5, batch_size=4, workers=2, seed=3103):
+def train(work, device, epochs=5, batch_size=4, workers=2, seed=3103, *, skip_test=False):
     root = work / TAG
     root.mkdir(exist_ok=True)
     cache = work / "cache"
@@ -135,6 +135,8 @@ def train(work, device, epochs=5, batch_size=4, workers=2, seed=3103):
     selected = torch.load(best, map_location="cpu", weights_only=True)
     if selected["identity"] != identity or selected["epoch"] != best_epoch:
         raise RuntimeError(f"Wrong selected scene encoder in {best}")
+    if skip_test:
+        return best
     net.load_state_dict(selected["model"])
     test = epoch(voxel, net, loader("test"), device, "LiDAR encode/decode test")
     write_json(root/"test.json", dict(epoch=best_epoch, val_exact_iou=best_iou, **test))
@@ -149,9 +151,10 @@ if __name__ == "__main__":
     p.add_argument("--epochs", type=int, default=5)
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--skip-test", action="store_true")
     a = p.parse_args()
     if min(a.epochs, a.batch_size) < 1 or a.workers < 0:
         p.error("Expected positive epochs/batch size and nonnegative worker count")
     if not torch.cuda.is_available():
         p.error("Use the Stage II CUDA environment")
-    train(a.work, torch.device("cuda"), a.epochs, a.batch_size, a.workers)
+    train(a.work, torch.device("cuda"), a.epochs, a.batch_size, a.workers, skip_test=a.skip_test)
