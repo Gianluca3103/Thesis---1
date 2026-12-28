@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AEVA · Fog localization</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:32px 4vw;max-width:1260px;font:16px/1.5 system-ui,sans-serif;color:#142f3e;background:#f5f7fa}
+h1,h2,p{margin:0 0 12px}h1{font-size:clamp(26px,4vw,40px);letter-spacing:-.04em}h2{font-size:21px;margin-top:28px}
+header{color:#155a69;font-weight:700;letter-spacing:.08em;font-size:13px;text-transform:uppercase}
+section{padding:18px 22px;background:white;border:1px solid #dae2eb;border-radius:12px;margin:12px 0}
+nav,.key{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center}
+label,th{font-size:13px;color:#425973;font-weight:600}select{font:15px system-ui;display:block;padding:8px 12px;border:1px solid #b6c6d6;border-radius:6px;color:#123048;background:white;margin:5px 0;max-width:100%}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}td,th{padding:9px 10px;text-align:right;border-bottom:1px solid #e6ecf2}td:first-child,th:first-child{text-align:left}
+td:nth-child(3){color:#006662;font-weight:700}small,.key,p{color:#446074;font-size:14px}
+#maps{display:grid;grid-template-columns:repeat(auto-fit,minmax(182px,1fr));gap:10px;margin:16px 0}
+canvas{display:block;width:100%;border-radius:4px;image-rendering:pixelated;background:#172b3b}strong{font-size:14px;display:block;padding-bottom:7px}
+i{display:inline-block;width:12px;height:12px;margin-right:6px;border-radius:2px}
+</style>
+<header>FZI-AURA · AEVA · <span id="mode"></span></header>
+<h1>Where did fog hide a surface?</h1>
+<p id="description"></p>
+<section>
+<nav>
+<label>Fog level<select id="level"><option value="all">All levels</option><option value="0">L0 · Clear</option><option value="1">L1 · Light</option><option value="2">L2 · Moderate</option><option value="3">L3 · Dense</option><option value="4">L4 · Severe</option></select></label>
+<label>View<select id="side"><option value="all">Both directions</option><option value="front">Front</option><option value="rear">Rear</option></select></label>
+<label>Threshold selected on validation<select id="policy"><option value="iou">Highest tile IoU</option><option value="healthy_1pct">Pooled limit of 1%</option><option value="healthy_5pct">Pooled limit of 5%</option><option value="healthy_10pct">Pooled limit of 10%</option><option value="each_level_5pct">Limit of 5% at every level</option></select></label>
+</nav>
+<div style="overflow:auto;margin:12px 0"><table><thead><tr><th>Method</th><th>Cutoff</th><th>Tile IoU</th><th>Precision</th><th>Recall</th><th>Intact flagged</th><th>Missing covered</th><th>Supported covered</th></tr></thead><tbody id="results"></tbody></table></div>
+<p id="denom"></p>
+<small>Intact flagged measures activation on tiles with clear surfaces and no missing voxels. Validation limits can be exceeded on held-out data. Coverage counts missing voxels inside flagged tiles. Supported coverage uses the subset with at least six radar voxels within 1.6 m. A dash means the denominator is zero.</small>
+</section>
+<h2>Inspect the errors</h2>
+<section>
+<nav><label>Example view<select id="example"></select></label><span id="caption"></span></nav>
+<div id="maps"></div>
+<div class="key"><span><i style="background:#147d83"></i>Correct detection</span><span><i style="background:#ee9e24"></i>False alarm</span><span><i style="background:#dc5276"></i>Miss</span><span><i style="background:#172b3b"></i>Correct negative</span></div>
+<p style="margin-top:14px">Each map spans 32 m × 32 m. The vehicle is at the bottom centre, facing up in the selected view. The reference shows tiles with missing voxels in white. Maps show one example at a time. The table pools all matching held-out views.</p>
+</section>
+<script>
+const data=/*DATA*/;
+const el=id=>document.getElementById(id);
+const names={'1_density':'1 · Density','2_visibility':'2 · Visibility','5_logistic':'5 · Logistic','5_xgboost':'5 · XGBoost'};
+const pct=x=>x==null?'—':(100*x).toFixed(2)+'%';
+el('mode').textContent=data.mode.replaceAll('-',' ')+' · '+data.metres+' m tiles';
+el('description').textContent=(data.mode.startsWith('single')?'Pilot from one scene. Evaluation uses later timestamps in the same scene. ':'Evaluation uses the separate test scenes. ')+'Synthetic AEVA fog. A tile is positive if at least one clear voxel is missing before echo removal.';
+function draw(){
+  const level=el('level').value, side=el('side').value, policy=el('policy').value;
+  const rows=data.rows.filter(r=>r.side===side&&String(r.level)===level&&r.policy===policy);
+  el('results').replaceChildren();
+  for(const r of rows){
+    const tr=el('results').insertRow();
+    for(const text of [names[r.method],r.threshold.toFixed(4),...[r.tile_iou,r.precision,r.recall,r.healthy_activation,r.voxel_coverage,r.supported_coverage].map(pct)])tr.insertCell().textContent=text;
+  }
+  const r=rows[0];
+  el('denom').textContent=(r.tp+r.fn).toLocaleString()+' affected tiles · '+r.missing.toLocaleString()+' missing voxels · '+r.supported_missing.toLocaleString()+' radar-supported missing voxels';
+  const ex=data.examples[Number(el('example').value)], l=level==='all'?4:Number(level);
+  el('maps').replaceChildren();
+  if(!ex){el('caption').textContent='No example from this direction in the preview subset.';return;}
+  const truth=ex.missing[l], n=32/data.metres;
+  el('caption').textContent='L'+l+' · '+ex.side+' · '+ex.scene;
+  for(const method of ['reference',...Object.keys(names)]){
+    const div=document.createElement('div'),c=document.createElement('canvas'),title=document.createElement('strong');
+    title.textContent=names[method]||'Ground truth'; c.width=c.height=n*10;
+    div.append(title,c);el('maps').append(div);
+    const ctx=c.getContext('2d');
+    truth.forEach((v,i)=>{
+      const ref=method==='reference',pred=!ref&&ex.scores[method][l][i]>=data.cuts[method][policy];
+      ctx.fillStyle=ref?(v?'#e4f2fb':'#172b3b'):(pred?(v?'#147d83':'#ee9e24'):(v?'#dc5276':'#172b3b'));
+      ctx.fillRect((n-1-i%n)*10,(n-1-Math.floor(i/n))*10,9,9);
+    });
+  }
+}
+function choose(){
+  const sel=el('example');sel.replaceChildren();
+  data.examples.forEach((e,i)=>{if(el('side').value==='all'||e.side===el('side').value)sel.add(new Option(e.frame+' · '+e.side,i))});
+  draw();
+}
+el('side').onchange=choose;
+for(const id of ['example','level','policy'])el(id).onchange=draw;
+choose();
+</script></html>
