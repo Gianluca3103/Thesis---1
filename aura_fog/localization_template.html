@@ -22,7 +22,7 @@ i{display:inline-block;width:12px;height:12px;margin-right:6px;border-radius:2px
 <nav>
 <label>Fog level<select id="level"><option value="all">All levels</option><option value="0">L0 · Clear</option><option value="1">L1 · Light</option><option value="2">L2 · Moderate</option><option value="3">L3 · Dense</option><option value="4">L4 · Severe</option></select></label>
 <label>View<select id="side"><option value="all">Both directions</option><option value="front">Front</option><option value="rear">Rear</option></select></label>
-<label>Threshold selected on validation<select id="policy"><option value="iou">Highest tile IoU</option><option value="healthy_1pct">Pooled limit of 1%</option><option value="healthy_5pct">Pooled limit of 5%</option><option value="healthy_10pct">Pooled limit of 10%</option><option value="each_level_5pct">Limit of 5% at every level</option></select></label>
+<label>Threshold selected on validation<select id="policy"><option value="iou">Highest tile IoU</option><option value="healthy_1pct">Pooled limit of 1%</option><option value="healthy_5pct">Pooled limit of 5%</option><option value="healthy_10pct">Pooled limit of 10%</option><option value="each_level_5pct">Limit of 5% at every level</option><option value="each_level_1pct">Limit of 1% at every level</option></select></label>
 </nav>
 <div style="overflow:auto;margin:12px 0"><table><thead><tr><th>Method</th><th>Cutoff</th><th>Tile IoU</th><th>Precision</th><th>Recall</th><th>Intact flagged</th><th>Missing covered</th><th>Supported covered</th></tr></thead><tbody id="results"></tbody></table></div>
 <p id="denom"></p>
@@ -57,7 +57,7 @@ function draw(){
   if(!ex){el('caption').textContent='No example from this direction in the preview subset.';return;}
   const truth=ex.missing[l], n=32/data.metres;
   el('caption').textContent='L'+l+' · '+ex.side+' · '+ex.scene;
-  for(const method of ['reference',...Object.keys(names)]){
+  for(const method of ['reference',...Object.keys(ex.scores)]){
     const div=document.createElement('div'),c=document.createElement('canvas'),title=document.createElement('strong');
     title.textContent=names[method]||'Ground truth'; c.width=c.height=n*10;
     div.append(title,c);el('maps').append(div);

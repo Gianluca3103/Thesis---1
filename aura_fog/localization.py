@@ -177,6 +177,23 @@ FEATURES = ["density_deficit", "visibility_loss", "attenuation", "tail_deficit",
 
 
 class Fusion:
+    def _fit_trees(self, matrix, seed, threads):
+        import xgboost as xgb
+        self.booster = xgb.train(dict(objective="binary:logistic", tree_method="hist",
+                                      max_depth=4, eta=.08, min_child_weight=10,
+                                      seed=seed, nthread=threads, device="cpu"),
+                                 matrix, num_boost_round=80)
+
+    def fit_xgboost_only(self, x, y, seed, threads):
+        import xgboost as xgb
+        if not (y.any() and (~y).any()):
+            raise ValueError("Fitting requires both missing and unaffected tiles")
+        self.weights = self.mean = self.std = np.empty(0)
+        matrix = xgb.QuantileDMatrix(x, label=y.astype("f4"), nthread=threads)
+        if matrix.num_row() != len(y):
+            raise ValueError("XGBoost row count mismatch")
+        self._fit_trees(matrix, seed, threads)
+
     def fit(self, x, y, seed, threads, trees=True):
         if not (y.any() and (~y).any()):
             raise ValueError("Fitting requires both missing and unaffected tiles")
@@ -198,16 +215,14 @@ class Fusion:
         self.booster = None
         if trees:
             import xgboost as xgb
-            self.booster = xgb.train(dict(objective="binary:logistic", tree_method="hist",
-                                          max_depth=4, eta=.08, min_child_weight=10,
-                                          seed=seed, nthread=threads, device="cpu"),
-                                     xgb.DMatrix(x, label=y.astype("f4"), nthread=threads),
-                                     num_boost_round=80)
+            self._fit_trees(xgb.DMatrix(x, label=y.astype("f4"), nthread=threads), seed, threads)
 
     def scores(self, x):
         w = self.weights
-        result = {"1_density": x[:, 0], "2_visibility": x[:, 1],
-                  "5_logistic": expit(((x - self.mean) / self.std) @ w[:-1] + w[-1])}
+        result = {}
+        if w.size:
+            result = {"1_density": x[:, 0], "2_visibility": x[:, 1],
+                      "5_logistic": expit(((x - self.mean) / self.std) @ w[:-1] + w[-1])}
         if self.booster is not None:
             result["5_xgboost"] = self.booster.inplace_predict(np.ascontiguousarray(x))
         return result

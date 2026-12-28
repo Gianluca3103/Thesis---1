@@ -7,6 +7,7 @@ import unittest
 import numpy as np
 
 from .evaluate_localization import SCALE, cumulative, metrics, select
+from .gate_audit import bootstrap, opportunities, summarize, tile_sites
 from .localization import Fusion, Grid, Healthy, Radar, keys, localize, observe, targets
 from .localization_data import schedule
 from vod_fog.cache import _sha, tile_counts
@@ -88,6 +89,38 @@ class LocalizationTests(unittest.TestCase):
         for method, score in f.scores(x).items():
             np.testing.assert_allclose(score, result[method][0].ravel())
             np.testing.assert_array_equal(score >= .5, result[method][1].ravel())
+        f.fit_xgboost_only(x, g.r > 15, seed=42, threads=1)
+        with tempfile.TemporaryDirectory() as d:
+            f.save(d, h)
+            result = localize(*Fusion.load(d), lidar, radar, "front", cutoffs)
+        self.assertEqual(list(result), ["5_xgboost"])
+        np.testing.assert_allclose(f.scores(x)["5_xgboost"], result["5_xgboost"][0].ravel())
+
+    def test_candidate_exposure(self):
+        g = Grid(2)
+        radar = np.zeros((6, 7), dtype="f4")
+        radar[:, 0] = 2.1 + .2 * np.arange(6)
+        radar[:, 1] = .1
+        r = Radar(g, radar)
+        sites = tile_sites(g)
+        k = keys(radar)
+        t = g.tile(k)[0]
+        masks = np.zeros((3, g.size), dtype=bool)
+        masks[1:, t] = True
+        opened = opportunities(g, r, sites, masks, [k, k, k[:0]])
+        self.assertEqual(opened[0].sum(), 0)
+        self.assertEqual(opened[2].sum() - opened[1].sum(), 6)
+        self.assertEqual(opened[2, t], len(r.supported(sites[t])))
+        self.assertFalse(opportunities(g, r, sites, masks[:1], [k]).any())
+
+    def test_scene_totals(self):
+        values = np.array([4, 3, 5, 1, 25, 2, 20, 15, 14, 11, 350, 60, 120, 1])
+        summary = summarize(values)
+        self.assertEqual(summary["non_target_candidates"], 339)
+        self.assertEqual(summary["joint_coverage"], .55)
+        self.assertIsNone(bootstrap(np.array([values])))
+        interval = bootstrap(np.array([values, 2*values]))
+        np.testing.assert_allclose(interval["joint_coverage"], [.55, .55])
 
     def test_leakage_guard(self):
         with tempfile.TemporaryDirectory() as d:

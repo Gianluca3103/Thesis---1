@@ -27,24 +27,35 @@ def fit(grid, paths, args, folder):
             healthy.update(int(frame) % 2, conditions[0])
     healthy.finish()
     n = sum(len(v) for _, v in paths) * len(LEVELS) * grid.size
-    rng = np.random.default_rng(args.seed)
-    selection = np.sort(rng.choice(n, min(n, args.fit_tiles), replace=False))
-    data = np.empty((len(selection), len(FEATURES)), dtype=np.float32)
-    y = np.empty(len(selection), dtype=bool)
+    if args.xgboost_all:
+        size = n
+        print(f"XGBoost only | all {n:,} training tiles | feature matrix "
+              f"{n * len(FEATURES) * 4 / 2**30:.2f} GiB", flush=True)
+    else:
+        size = min(n, args.fit_tiles)
+        selection = np.sort(np.random.default_rng(args.seed).choice(n, size, replace=False))
+    data = np.empty((size, len(FEATURES)), dtype=np.float32)
+    y = np.empty(size, dtype=bool)
     start = offset = 0
     for _, features, labels in examples(healthy, paths):
         flat = features.reshape(-1, len(FEATURES))
         end = offset + len(flat)
-        stop = np.searchsorted(selection, end)
-        idx = selection[start:stop] - offset
+        if args.xgboost_all:
+            stop, idx = end, slice(None)
+        else:
+            stop = np.searchsorted(selection, end)
+            idx = selection[start:stop] - offset
         data[start:stop] = flat[idx]
         y[start:stop] = labels.reshape(-1, 3)[idx, 1] > 0
         start, offset = stop, end
-    if start != len(y):
+    if start != len(y) or offset != n:
         raise RuntimeError("Incomplete fit sample")
     print(f"Fitting strategy 5 on {len(y):,} training tiles | {y.sum():,} positive", flush=True)
     model = Fusion()
-    model.fit(data, y, args.seed, args.workers)
+    if args.xgboost_all:
+        model.fit_xgboost_only(data, y, args.seed, args.workers)
+    else:
+        model.fit(data, y, args.seed, args.workers)
     model.save(folder, healthy)
     return healthy, model
 
@@ -97,6 +108,7 @@ def select(per_level):
         cutoffs[policy] = choose(healthy_fp <= budget * healthy_fp[0])
     by_level = np.stack([cumulative(h)[2] for h in per_level])
     cutoffs["each_level_5pct"] = choose((by_level <= .05 * by_level[:, :1]).all(0))
+    cutoffs["each_level_1pct"] = choose((by_level <= .01 * by_level[:, :1]).all(0))
     return cutoffs
 
 
@@ -115,6 +127,8 @@ def metrics(counts, cutoff):
                 healthy_tiles=intact, activation=ratio(tp + fp, pos + neg),
                 voxel_coverage=ratio(covered, missing), covered=covered, missing=missing,
                 supported_coverage=ratio(supported_covered, supported),
+                joint_coverage=ratio(supported_covered, missing),
+                empty_tile_fp=fp - healthy_fp,
                 supported_covered=supported_covered, supported_missing=supported)
 
 
@@ -144,9 +158,13 @@ def main():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--metres", type=float, default=2., choices=(.5, 1., 2.))
     p.add_argument("--fit-tiles", type=int, default=500_000)
+    p.add_argument("--xgboost-all", action="store_true",
+                   help="Train only XGBoost with every training tile on the 2 m grid")
     p.add_argument("--reserve-gib", type=float, default=20)
     p.add_argument("--temporal-pilot", action="store_true", help="Single local scene only")
     args = p.parse_args()
+    if args.xgboost_all and args.metres != 2:
+        p.error("Full XGBoost uses the 2 m grid")
     if (args.workers < 1 or args.fit_tiles < 1 or not np.isfinite(args.reserve_gib)
             or args.reserve_gib < 0 or args.out.resolve().is_relative_to(args.cache.resolve())):
         p.error("Check output path, worker count, training sample size and free space reserve")
@@ -156,9 +174,12 @@ def main():
     grid = Grid(args.metres)
     work = args.out / f"{mode}-{grid.metres:g}m"
     counts = {s: len(v) for s, v in views.items()}
+    if args.xgboost_all and not args.temporal_pilot and counts != dict(train=21422, val=2701, test=2643):
+        print(f"View totals differ from the original 26,766 views. Using the full supplied cache {counts}.")
     print(f"AEVA {mode} | {grid.metres:g} m tiles | L0-L4 | views {counts}", flush=True)
     paths = extract(args.cache, grid, work / "features", views, config, args.workers, args.reserve_gib)
-    folder = Path(tempfile.mkdtemp(dir=work, prefix="results-"))
+    folder = Path(tempfile.mkdtemp(dir=work, prefix="all-xgb-" if args.xgboost_all else "results-"))
+    print(f"Writing to {folder.resolve()}", flush=True)
     healthy, model = fit(grid, paths["train"], args, folder)
     print("Selecting cutoffs on validation only", flush=True)
     validation = histograms(healthy, model, paths["val"])
@@ -173,18 +194,24 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
     _atomic(folder / "report.json", _json(dict(mode=mode, views=counts, cache_config=config,
-            seed=args.seed, tile_metres=grid.metres, fit_tiles_limit=args.fit_tiles,
+            seed=args.seed, tile_metres=grid.metres, fit_tiles_limit=None if args.xgboost_all else args.fit_tiles,
+            train_tiles=counts["train"] * 5 * grid.size if args.xgboost_all else
+                        min(counts["train"] * 5 * grid.size, args.fit_tiles),
             xgboost=xgb.__version__, metrics=rows)))
     write_report(folder, healthy, model, paths["test"], rows, mode, cutoffs, SCALE)
     print("Test | pooled L0-L4 | tile scores and missing voxel coverage")
-    print("Method       Val policy      Cutoff    IoU       P       R    Healthy   Cover   Radar")
+    print("Method       Val policy      Cutoff    IoU       P       R    Healthy   Cover   Radar   Joint")
     for r in rows:
         if r["side"] == r["level"] == "all" and r["split"] == "test":
             print(f'{r["method"]:12} {r["policy"]:14} {r["threshold"]:7.4f} ' +
                   " ".join(percent(r[k]) for k in ("tile_iou", "precision", "recall",
                                                    "healthy_activation", "voxel_coverage",
-                                                   "supported_coverage")))
+                                                   "supported_coverage", "joint_coverage")))
     print("Healthy = activation on intact surfaces. Radar = coverage of radar-supported missing voxels.")
+    print("Joint = flagged and radar-supported / all missing voxels. No points have been added.")
+    if args.xgboost_all:
+        from .gate_audit import audit
+        audit(args.cache, healthy, model, paths["test"], cutoffs["5_xgboost"], folder, args.workers)
     print(f"Results | {folder.resolve()}")
 
 

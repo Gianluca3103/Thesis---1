@@ -40,9 +40,14 @@ run_localization() {
         exec 8>>"$FOG/build.lock"
         flock -s 8
     fi
+    local options=()
+    if [[ "${XGBOOST_ALL:-0}" == 1 ]]; then
+        options+=(--xgboost-all)
+        TILE_METRES=2
+    fi
     for metres in ${TILE_METRES:-2}; do
         "$PY" -u -m aura_fog.evaluate_localization --cache "$FOG/cache" --out "$OUT" \
-            --metres "$metres" --workers "$WORKERS" --reserve-gib "$RESERVE_GIB"
+            --metres "$metres" --workers "$WORKERS" --reserve-gib "$RESERVE_GIB" "${options[@]}"
     done
 }
 

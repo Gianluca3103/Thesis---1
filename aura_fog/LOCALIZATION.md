@@ -1,5 +1,16 @@
 # AURA AEVA fault localization
 
+## Full XGBoost run
+
+For the complete 2 m experiment, run `XGBOOST_ALL=1 WORKERS=4 bash scripts/run_aura_localization.sh start`. This replaces the default comparison's 500,000-tile sample with every training tile, fitting XGBoost alone on CPU. For 21,422 training views, five conditions and 256 tiles per view this is 27,420,160 rows. It reuses the same extracted features, trains the same 80 trees and uses scene-disjoint validation and test splits. The raw training matrix needs about 1.53 GiB of RAM, plus XGBoost buffers. Only a small subset of maps is rendered. All test views count toward the metrics.
+
+The `scene-split-2m/all-xgb-*` directory includes the usual reports plus `gate_audit.csv` and `scene_bootstrap_95.json`. Read the rows with `scene=all` for pooled results. The audit also reports each test scene separately. The intervals resample complete test scenes 2,000 times at fixed trained weights and validation cutoffs. They describe scene variability and exclude training randomness. A single scene cannot provide an interval.
+
+* **Joint coverage** is the number of missing voxels that pass both the predicted tile mask and the cached radar criterion, divided by all missing voxels. It is the maximum possible recall for additions restricted to these sites with no echo removal. Actual recall depends on the reconstruction network.
+* **Candidates** count unobserved, radar-supported voxel centres in flagged tiles. The audit explicitly excludes every observed voxel. It uses the entire evaluation grid with cached radar support. Any additional frustum or model filters may reduce the candidate count. No points are added or removed.
+* **Intact candidates** fall in tiles containing clear surfaces with zero missing voxels. **Empty candidates** fall in tiles with no clear occupancy. **Non-target candidates** include all permitted locations outside the missing ground truth, including unoccupied sites within genuinely damaged tiles. Candidate counts measure exposure to possible false additions. Only a reconstruction evaluation can measure actual false additions.
+* Thresholds include the pooled validation objective and an additional 1% limit for each validation severity, applied with a single common threshold at inference. The test set can exceed these rates.
+
 The three strategies answer one question. Does this bird’s-eye-view tile contain at least one clear voxel that has disappeared from the observed cloud? This is a missing-surface benchmark. It leaves fog echoes in place. It never uses the old sector mask, scores the full 32 m × 32 m view, and does not edit measurements or run the reconstruction model.
 
 ## Launch on SSD2
