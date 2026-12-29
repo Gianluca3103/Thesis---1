@@ -1,0 +1,116 @@
+"""Exact pooled fog metrics. The evaluation mask is never passed to R2."""
+from collections import Counter, defaultdict
+
+import numpy as np
+import torch
+from tqdm import tqdm
+
+from .r2_compare import gate_keys
+from .r2_metrics import GRID, mask, require, write_csv
+from .radius_eval import CUT_GRID, safe_inference
+
+
+def describe(observed, clean, non_ground, sites):
+    """Retain measured echoes in both the input and reconstruction unions."""
+    before, target, ng = map(mask, (observed, clean, non_ground))
+    lost = target & ~before
+    missing = np.flatnonzero(lost)
+    area = GRID.count(missing) > 0
+    common = observed[target[observed]]
+    selected = gate_keys(sites)
+    allowed = ~before[selected]
+    eligible = selected[allowed]
+    hit = lost[eligible]
+    inside = area[GRID.tile(eligible)]
+    fixed = dict(views=1, missing=len(missing), eligible=len(eligible), covered=int(hit.sum()),
+                 missing_ng=int(ng[missing].sum()), empty_gate=int(not len(eligible)),
+                 scene_hit=len(common), scene_union=len(observed)+len(missing),
+                 area_hit=int(area[GRID.tile(common)].sum()),
+                 area_union=int(area[GRID.tile(observed)].sum())+len(missing))
+    flags = np.stack((hit, inside & ~hit, ~inside, hit & ng[eligible]))
+    return fixed, torch.from_numpy(allowed), torch.from_numpy(flags)
+
+
+NAMES = ("hit", "inside_fp", "outside_fp", "ng_hit")
+
+
+def ratios(c):
+    def div(x, y):
+        return x/y if y else None
+    tp = c["hit"]
+    fp = c["inside_fp"] + c["outside_fp"]
+    return dict(input_scene_iou=div(c["scene_hit"], c["scene_union"]),
+                scene_iou=div(c["scene_hit"]+tp, c["scene_union"]+fp),
+                input_fault_area_iou=div(c["area_hit"], c["area_union"]),
+                fault_area_iou=div(c["area_hit"]+tp, c["area_union"]+c["inside_fp"]),
+                additions_iou=div(tp, c["missing"]+fp), precision=div(tp, tp+fp),
+                recall=div(tp, c["missing"]), non_ground_recall=div(c["ng_hit"], c["missing_ng"]),
+                gate_recall=div(c["covered"], c["missing"]), false_additions=fp, counts=dict(c))
+
+
+def calibrate(hist, totals):
+    require(totals["area_union"] > 0, "Validation contains no damaged columns")
+    cumulative = np.cumsum(hist[:, ::-1], axis=1)[:, ::-1]
+    iou = (totals["area_hit"]+cumulative[0])/(totals["area_union"]+cumulative[1])
+    best = np.flatnonzero(iou[1:] == iou[1:].max())+1
+    return int(best[np.argmin(abs(best-500))])
+
+
+def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, selected=None, out=None):
+    split = loader.dataset.split
+    require(not sweep or split == "val", "Calibration is validation only")
+    cuts = {"fixed":500}
+    if selected is not None:
+        cuts["validation_selected"] = selected
+    net.eval()
+    totals = {k:defaultdict(Counter) for k in cuts}
+    details = []
+    loss = np.zeros(4)
+    hist = np.zeros((len(NAMES), 1001), np.int64)
+    for rows in tqdm(loader, desc="Fog B EMA "+split, unit="batch"):
+        predictions, batch_loss = safe_inference(rows, net, decoder, fast, alpha, opt, device, split=="val")
+        loss += batch_loss
+        for row, (p, allowed) in zip(rows, predictions):
+            fixed, valid, flags = row["labels"]
+            require(np.array_equal(allowed, valid.numpy()), "Measured-site mask differs from cache")
+            flags = flags.numpy()
+            bins = np.searchsorted(CUT_GRID, p[allowed], side="right")-1
+            if sweep:
+                for i, a in enumerate(flags):
+                    hist[i] += np.bincount(bins[a], minlength=1001)
+            level = "L"+str(row["level"])
+            side = ("front","rear")[int(row["frame_id"])%2]
+            for name, cut in cuts.items():
+                chosen = bins >= cut
+                counts = {**fixed, **{k:int(a[chosen].sum()) for k,a in zip(NAMES, flags)}}
+                for key in ("all", level, side):
+                    totals[name][key].update(counts)
+                if out is not None:
+                    details.append(dict(frame=row["frame_id"], side=side, level=level,
+                                        policy=name, cutoff=cut/1000, **counts))
+    summary = {}
+    for name, cut in cuts.items():
+        pooled = totals[name].pop("all")
+        require(pooled["views"] == len(loader.dataset), "Incomplete evaluation split")
+        summary[name] = dict(threshold=cut/1000, **ratios(pooled),
+                             groups={k:ratios(c) for k,c in sorted(totals[name].items())})
+    if loss[2]:
+        summary.update(x0_mse=float(loss[0]/loss[2]), wbce=float(loss[1]/max(loss[3], 1)))
+    if sweep:
+        stats = summary["fixed"]["counts"].copy()
+        idx = calibrate(hist, stats)
+        stats.update({k:int(a[idx:].sum()) for k,a in zip(NAMES, hist)})
+        summary["best_grid"] = dict(threshold=idx/1000, **ratios(stats))
+    if out is not None:
+        write_csv(out/(split+"_views.csv"), details)
+    return summary
+
+
+def report(split, policy, result):
+    def fmt(x):
+        return "n/a" if x is None else f"{x:.3%}"
+    print(f"{split} {policy} @{result['threshold']:.3f} | scene and fault area before -> after")
+    for group, r in [("all",result), *result["groups"].items()]:
+        print(f"  {group:5s} {r['counts']['views']:5d} | scene {fmt(r['input_scene_iou'])} -> "
+              f"{fmt(r['scene_iou'])} | fault {fmt(r['input_fault_area_iou'])} -> "
+              f"{fmt(r['fault_area_iou'])} | false additions {r['false_additions']:,}")
