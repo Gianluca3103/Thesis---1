@@ -24,7 +24,7 @@ def additions(row, observed, probabilities, allowed, cutoff):
     return centers(selected).astype("f4")
 
 
-def main(work, vod, out):
+def main(work, vod, out, *, settings=None):
     torch.set_num_threads(1)
     torch.manual_seed(SEED)
     device = torch.device("cuda")
@@ -34,13 +34,15 @@ def main(work, vod, out):
     cache = out/"prepared"
     localizer = Fusion.load(cache)
     localizer[1].booster.set_param({"nthread":1})
-    cutoff = read(cache/"ready.json")["cutoff"]
+    prepared = read(cache/"ready.json")
+    cutoff = prepared["cutoff"]
+    sweeps = prepared["plan"]["radar_frames"]
     summary = read(out/"r2/results.json")
     path = out/"r2/best_fault_area.ckpt"
     saved = torch.load(path, map_location="cpu", weights_only=True)
     require(saved["epoch"]==summary["epoch"] and saved["identity"]["training"]["gate_plan"]
             ==sha(cache/"ready.json"), "R2/localizer checkpoint mismatch")
-    decoder,cond,base,opt,alpha,identity = build_spconv(parameters(work),device)
+    decoder,cond,base,opt,alpha,identity = build_spconv(settings or parameters(work),device)
     for k in ("lidar_checkpoint_sha256","faulty_lidar_checkpoint_sha256","radar_checkpoint_sha256"):
         require(identity[k]==saved["identity"][k],"Different encoder "+k)
     require(identity["training"]["scene_sha256"]==saved["identity"]["training"]["scene_sha256"],
@@ -62,8 +64,8 @@ def main(work, vod, out):
         for fid in tqdm(chunk,desc=f"Repair {start+1}-{start+len(chunk)}/{len(frames)}"):
             t = geometry(scans,fid)
             inv = np.linalg.inv(t)
-            radar,sites = support(scans,fid,t)
-            observed, features = zip(*(measurement(scans.scan(fid,b),inv,radar) for b in EVAL))
+            radar,sites = support(scans,fid,t,sweeps)
+            observed, features = zip(*(measurement(scans.scan(fid,b),inv,radar,sweeps) for b in EVAL))
             scores = predict(*localizer,features)
             require(np.isfinite(scores).all(), "Nonfinite fault probability")
             for level in range(len(EVAL)):
@@ -81,6 +83,7 @@ def main(work, vod, out):
         report[EVAL[level]] = dict(frames=len(counts),unchanged=counts.count(0),added=sum(counts))
     write(root/"summary.json",report)
     print(report)
+    return report
 
 
 if __name__=="__main__":

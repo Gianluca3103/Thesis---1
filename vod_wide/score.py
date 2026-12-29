@@ -1,0 +1,118 @@
+"""One frozen detector and one raw baseline per detector across both histories."""
+import csv
+import os
+from pathlib import Path
+import shutil
+import sys
+
+from vod_a.release import EVAL, SEED, Scans, fixed, read, read_repairs, sha, write
+from vod_a.scores import NAMES, report
+from .stage import EXTENT
+
+
+def clean(det, cfg, empty, name, old, shared, ids, workers):
+    import torch
+    previous = old/(name+"-clean.pth")
+    current = shared/previous.name
+    path = current if current.is_file() else previous
+    batch = int(os.getenv("DETECTOR_BATCH", "8"))
+    epochs = int(cfg.OPTIMIZATION.NUM_EPOCHS)
+    if path.exists():
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        meta = state["identity"]
+        if not (meta["detector"]==name and meta["training"]=="clean" and
+                meta["split"]==sha(shared/"ids.json") and meta["epochs"]==epochs and
+                0 < state["epoch"] <= epochs):
+            raise ValueError(f"Unmatched clean detector {path}")
+        if state["epoch"]==epochs:
+            model = det.trainer.training_model(cfg,empty,"fp32")
+            model.load_state_dict(state["model"],strict=True)
+            print(f"Frozen {name} | clean epoch {epochs} | {path}")
+            return model,path
+        batch = meta["batch"]
+        print(f"Continuing incomplete clean {name} from {state['epoch']}/{epochs} in {shared}")
+        del state
+        if path==previous:
+            shutil.copyfile(previous,current.with_suffix(".part"))
+            current.with_suffix(".part").replace(current)
+    else:
+        print(f"No prior clean {name} found. Training once on clear VoD only.")
+    training = det.annotations(empty,ids["train"],"train",shared,workers)
+    train = det.VoD(cfg,empty.scans,name,training,True)
+    return det.train_clean(cfg,train,shared,workers,batch),current
+
+
+def score(name, old, shared, runs):
+    from vod_a import detectors as det
+    workers = int(os.getenv("DETECTOR_WORKERS","4"))
+    ids = read(old/"ids.json")
+    frames = ids["val"]
+    files = read(old/"release.json")
+    fixed(shared/"ids.json",ids)
+    scans = Scans(os.environ["VOD"],files)
+    cfg = det.config(Path(os.environ["DETECTOR"])/"upstream",shared,scans,name)
+    if tuple(cfg.DATA_CONFIG.POINT_CLOUD_RANGE) != EXTENT:
+        raise ValueError("Detector has a different range: "+name)
+    empty = det.VoD(cfg,scans,name,[])
+    if name=="L4DR":
+        model,path = det.official(cfg,empty,scans),Path(files["VoD_KITTI.pth"])
+    else:
+        model,path = clean(det,cfg,empty,name,old,shared,ids,workers)
+    model.eval().requires_grad_(False)
+    infos = det.annotations(empty,frames,"val",shared,workers)
+    gt = [v["annos"] for v in infos]
+    dataset = det.VoD(cfg,scans,name,infos)
+    identity = dict(detector=name,checkpoint=sha(path), frames=len(frames),
+                    ids=sha(shared/"ids.json"), config=sha(shared/(name+".yaml")),
+                    code=sha(Path(det.__file__)), scoring=sha(Path(det.__file__).with_name("scores.py")))
+    for out in runs:
+        if read(out/"ids.json")!=ids or read(out/"release.json")!=files:
+            raise ValueError("Mismatched official validation split or release")
+        policy = sha(out/"repairs/policy.json")
+        for i,beta in enumerate(EVAL):
+            dataset.beta = beta
+            for arm in ("raw","repaired"):
+                file = f"{name}-{i}-{arm}.json"
+                target = out/"scores"/file
+                common = shared/"scores"/file if arm=="raw" else target
+                key = dict(**identity, beta=beta,arm=arm,repairs=policy if arm=="repaired" else None)
+                if common.exists():
+                    row = read(common)
+                    if any(row[k]!=v for k,v in key.items()):
+                        raise ValueError("Detector or prediction inputs changed: "+str(common))
+                else:
+                    dataset.added = read_repairs(out,frames,i) if arm=="repaired" else None
+                    det.trainer.set_random_seed(SEED)
+                    print(name, out.name, beta, arm, len(frames))
+                    pred,stats = det.trainer.predict(model,dataset,workers,1)
+                    scores = det.ap(gt,pred)
+                    print("KITTI 3D AP_R40 Moderate",scores["R40_moderate"])
+                    row = dict(**key,AP_3d=scores,resources=stats)
+                    write(common,row)
+                if arm=="raw":
+                    write(target,row)
+
+
+def compare(parent, runs):
+    table = []
+    for out in runs:
+        report(out)
+        with (out/"comparison.csv").open(newline="") as src:
+            for row in csv.DictReader(src):
+                table.append(dict(reconstruction=out.name,**row))
+    with (parent/"comparison.csv").open("w",newline="") as dest:
+        writer = csv.DictWriter(dest,fieldnames=list(table[0]))
+        writer.writeheader()
+        writer.writerows(table)
+    print("Combined detector comparison",parent/"comparison.csv")
+
+
+if __name__=="__main__":
+    parent = Path(os.environ["WIDE"])
+    runs = [parent/k for k in sys.argv[2:]]
+    if sys.argv[1]=="report":
+        compare(parent,runs)
+    elif sys.argv[1] in NAMES:
+        score(sys.argv[1],Path(os.environ["OLD"]),parent/"detectors",runs)
+    else:
+        raise SystemExit("Expected detector name or report")

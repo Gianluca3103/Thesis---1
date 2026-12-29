@@ -23,7 +23,8 @@ def describe(observed, clean, non_ground, sites):
     hit = lost[eligible]
     inside = area[GRID.tile(eligible)]
     fixed = dict(views=1, missing=len(missing), eligible=len(eligible), covered=int(hit.sum()),
-                 missing_ng=int(ng[missing].sum()), empty_gate=int(not len(eligible)),
+                 missing_ng=int(ng[missing].sum()), covered_ng=int((hit & ng[eligible]).sum()),
+                 empty_gate=int(not len(eligible)),
                  scene_hit=len(common), scene_union=len(observed)+len(missing),
                  area_hit=int(area[GRID.tile(common)].sum()),
                  area_union=int(area[GRID.tile(observed)].sum())+len(missing))
@@ -44,6 +45,7 @@ def ratios(c):
                 input_fault_area_iou=div(c["area_hit"], c["area_union"]),
                 fault_area_iou=div(c["area_hit"]+tp, c["area_union"]+c["inside_fp"]),
                 additions_iou=div(tp, c["missing"]+fp), precision=div(tp, tp+fp),
+                in_gate_ng_iou=div(c["ng_hit"], c.get("covered_ng",0)+tp+fp-c["ng_hit"]),
                 recall=div(tp, c["missing"]), non_ground_recall=div(c["ng_hit"], c["missing_ng"]),
                 gate_recall=div(c["covered"], c["missing"]), false_additions=fp, counts=dict(c))
 

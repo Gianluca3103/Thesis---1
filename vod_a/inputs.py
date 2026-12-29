@@ -1,4 +1,4 @@
-"""Inputs and train-only targets for the 5-scan VoD R2 experiment."""
+"""Inputs and train-only targets for the VoD R2 experiment."""
 import os
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
@@ -12,7 +12,7 @@ from aura_fog.r2_metrics import GRID, TOTAL, require
 from aura_fog.experiment_b_data import tile_cutoff, SCALE
 from aura_fog.radius_data import save_array
 from vod_fog.cache import camera_from_sensor, MINIMUM, MAXIMUM
-from .release import SEED, TRAIN, Scans, read, write, fixed, sha
+from .release import SEED, TRAIN, Scans, read, write, fixed, sha, read_cloud
 
 
 def in_fov(xyz, inv):
@@ -29,7 +29,7 @@ def region(scan, inv):
 @lru_cache(maxsize=4)
 def coverage(matrix):
     xyz = centers(np.arange(TOTAL))
-    return np.ascontiguousarray(in_fov(xyz, np.array(matrix).reshape(4,4)).reshape(160,160,16).T)
+    return np.ascontiguousarray(in_fov(xyz, np.array(matrix).reshape(4,4)).reshape(raw.SHAPE[::-1]).T)
 
 
 def geometry(scans, fid):
@@ -38,11 +38,22 @@ def geometry(scans, fid):
     return np.linalg.solve(l,r)
 
 
-def support(scans, fid, transform):
-    radar = scans.radar5(fid)
+def radar_dir(scans, sweeps):
+    if sweeps == 5:
+        return scans.radar / "velodyne"
+    if sweeps == 20:
+        return scans.vod / "radar_20frames_verified_doppler_radial/training/velodyne"
+    raise ValueError(f"Unknown radar history {sweeps}")
+
+
+def support(scans, fid, transform, sweeps=5):
+    radar = read_cloud(radar_dir(scans, sweeps)/(fid+".bin"), 7)
     radar[:,:3] = radar[:,:3] @ transform[:3,:3].T + transform[:3,3]
-    if not np.isin(radar[:,6], np.arange(-4,1)).all():
-        raise ValueError(f"{fid} expected five stacked scans with ages -4..0")
+    if not np.isin(radar[:,6], np.arange(1-sweeps,1)).all():
+        raise ValueError(f"{fid} expected up to {sweeps} stacked scans with ages {1-sweeps}..0")
+    if tuple(raw.SHAPE) == (20, 256, 256):
+        # Also restrict the support search, whose default Z halo spans +/-8 m.
+        radar = radar[((radar[:,:3]>=MINIMUM) & (radar[:,:3]<MAXIMUM)).all(1)]
     if len(radar)<6:
         return radar[:0], np.empty((0,3), dtype=np.int32)
     filtered = raw.filter_and_crop(torch.from_numpy(radar), min_radar_voxels=6).numpy()
@@ -52,10 +63,10 @@ def support(scans, fid, transform):
     return filtered, raw.gate_coordinates(radar, {"kind":"full_scan"}, mask).astype(np.int32)
 
 
-def measurement(scan, inv, radar):
+def measurement(scan, inv, radar, sweeps=5):
     lidar = region(scan, inv)
     desc = Radar(GRID, radar)
-    desc.persistence *= 4.  # Distinct sweep count / 5 in place of the AURA denominator of 20.
+    desc.persistence *= 20. / sweeps  # Distinct sweep count / history length in place of the AURA denominator of 20.
     return np.unique(keys(lidar)), observe(GRID, lidar, desc)
 
 
@@ -91,16 +102,16 @@ def source(vod, out):
 
 
 def one(task):
-    vod, out, fid, level = task
+    vod, out, fid, level, sweeps = task
     path = out/"prepared"/(fid+".npz")
     if path.exists():
         return
     scans = source(vod, out)
     transform = geometry(scans, fid)
     inv = np.linalg.inv(transform)
-    radar, sites = support(scans, fid, transform)
+    radar, sites = support(scans, fid, transform, sweeps)
     clean = scans.scan(fid, "clear")
-    observed, x = measurement(scans.scan(fid, TRAIN[level]) if level else clean, inv, radar)
+    observed, x = measurement(scans.scan(fid, TRAIN[level]) if level else clean, inv, radar, sweeps)
     target, ng = labels(clean, inv, fid)
     lost = GRID.count(np.setdiff1d(target, observed, assume_unique=True)) > 0
     mask = np.zeros(raw.SHAPE, bool)
@@ -141,35 +152,36 @@ def predict(healthy, booster, x):
     return booster.booster.inplace_predict(np.ascontiguousarray(inputs)).reshape(len(x),GRID.size)
 
 
-def fold_indices(rows):
+def fold_indices(rows, buffer=4):
     f = np.array([int(fid) for fid,_ in rows])
     blocks = np.unique(f//100)
     for hold in np.array_split(np.random.default_rng(SEED).permutation(blocks),5):
         val = np.isin(f//100, hold)
-        near = np.unique((f[val,None]+np.arange(-4,5)).ravel())
+        near = np.unique((f[val,None]+np.arange(-buffer,buffer+1)).ravel())
         yield np.flatnonzero(~np.isin(f, near)), np.flatnonzero(val)
 
 
-def prepare(vod, out, workers):
+def prepare(vod, out, workers, sweeps=5, buffer=4):
     cache = out/"prepared"
     cache.mkdir(exist_ok=True)
     split = read(out/"assignment.json")
     plan = dict(assignments=sha(out/"assignment.json"), source=str(vod), train_beta=list(TRAIN[1:]),
-                code=sha(Path(__file__)), radar_frames=5, support=[6,1.6])
+                code=sha(Path(__file__)), radar_frames=sweeps, support=[6,1.6],
+                buffer=buffer, shape=list(raw.SHAPE), radar=str(radar_dir(Scans(vod, {}),sweeps)))
     fixed(cache/"plan.json", plan)
     if (cache/"ready.json").is_file():
         for name,digest in read(cache/"ready.json")["files"].items():
             require(sha(cache/name)==digest, "Localizer cache changed "+name)
         print("Using completed VoD XGBoost and R2 input cache")
         return
-    tasks = [(vod,out,fid,level) for key in ("train","val") for fid,level in split[key]]
+    tasks = [(vod,out,fid,level,sweeps) for key in ("train","val") for fid,level in split[key]]
     with ProcessPoolExecutor(max_workers=workers) as pool:
         for _ in tqdm(pool.map(one, tasks, chunksize=4),total=len(tasks),desc="VoD support and fog"):
             pass
     train = split["train"]
     x,y,_,skip = matrix(cache,train)
     p = np.full(y.shape,np.nan,"f4")
-    for j,(idx, hold) in enumerate(fold_indices(train)):
+    for j,(idx, hold) in enumerate(fold_indices(train, buffer)):
         print(f"XGBoost {j+1}/5 | fitting {len(idx)}, predicting {len(hold)} held-out frames")
         p[hold] = predict(*fit(train,x,y,idx,workers), x[hold])
     require(np.isfinite(p).all(), "Incomplete cross-fitted predictions")

@@ -15,12 +15,12 @@ import io
 
 import numpy as np
 
-from .localization import Grid
+from .localization import Grid, SHAPE
 from vod_fog.cache import _atomic, _json
 
 
 GRID = Grid(2.)
-TOTAL = 160 * 160 * 16
+TOTAL = int(np.prod(SHAPE))
 ARMS = ("fog_input", "R2", "R2_xgb_1pct", "R2_xgb_iou")
 RATIOS = {
     "scene_iou": ("scene_hit", "scene_union"),

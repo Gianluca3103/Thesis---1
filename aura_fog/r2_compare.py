@@ -91,7 +91,7 @@ class OriginalGate:
 
 def gate_keys(zyx):
     z,y,x = zyx.astype(np.int32, copy=False).T
-    return (160*x+y)*16+z
+    return (raw.SHAPE[1]*x+y)*raw.SHAPE[0]+z
 
 
 def tile_scores(healthy, fusion, lidar, radar, side):

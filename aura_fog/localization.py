@@ -15,11 +15,11 @@ def keys(xyz):
     indices = ((xyz[:, :3] - MINIMUM) / STEP).astype(np.int32)
     np.clip(indices, 0, np.array(SHAPE, np.int32) - 1, out=indices)
     x, y, z = indices.T
-    return (160 * x + y) * 16 + z
+    return (SHAPE[1] * x + y) * SHAPE[2] + z
 
 
 def centers(k):
-    cells = np.stack((k // 2560, k // 16 % 160, k % 16), axis=1)
+    cells = np.stack((k // (SHAPE[1]*SHAPE[2]), k // SHAPE[2] % SHAPE[1], k % SHAPE[2]), axis=1)
     return MINIMUM + (cells + 0.5) * (0.2, 0.2, 0.25)
 
 
@@ -30,20 +30,23 @@ class Grid:
     def __post_init__(self):
         if self.metres not in (0.5, 1, 2):
             raise ValueError("Choose 0.5, 1 or 2 metre tiles")
-        self.n = int(32 / self.metres)
+        # A partial tile along the far edges still contains valid cells.
+        self.n = int(np.ceil(SHAPE[0] / (5 * self.metres)))
         self.size = self.n ** 2
-        x, y = (np.indices((self.n, self.n)).reshape(2, -1) + .5) * self.metres
-        y -= 16
+        low = np.indices((self.n, self.n)).reshape(2, -1) * self.metres
+        x, y = (low + np.minimum(low+self.metres, SHAPE[0]/5)) / 2
+        y += MINIMUM[1]
         self.r = np.hypot(x, y)
         self.band = (self.r / 4).astype(int)
         self.sector = np.clip(np.floor((np.degrees(np.arctan2(y, x)) + 60) / 15), 0, 7).astype(int)
-        self.polar = self.sector * 9 + self.band
+        self.bands = max(9, int(self.band.max())+1)
+        self.polar = self.sector * self.bands + self.band
 
     def tile(self, k):
         # Assign by physical voxel centre, including the 0.5 m grid.
-        xy = k // 16
+        xy = k // SHAPE[2]
         scale = int(self.metres * 10)
-        return ((xy // 160 * 2 + 1) // scale) * self.n + (xy % 160 * 2 + 1) // scale
+        return ((xy // SHAPE[1] * 2 + 1) // scale) * self.n + (xy % SHAPE[1] * 2 + 1) // scale
 
     def count(self, k):
         return np.bincount(self.tile(k), minlength=self.size)
@@ -99,7 +102,7 @@ def targets(grid, clean, missing, radar):
 def polar(grid, observed):
     # Annular mean signal and number of occupied voxels at or beyond this range.
     def pool(a):
-        return np.bincount(grid.polar, a, minlength=72).reshape(8, 9)
+        return np.bincount(grid.polar, a, minlength=8*grid.bands).reshape(8, grid.bands)
 
     hits = pool(observed[:, 4])
     strength = pool(observed[:, 4] * observed[:, 5])
@@ -115,15 +118,16 @@ class Healthy:
     """L0 training-set reference profiles, separate for front and rear."""
     def __init__(self, grid):
         self.grid = grid
-        self.count = np.zeros((2, 9, 9))
+        self.count = np.zeros((2, grid.bands, 9))
         self.total = np.zeros_like(self.count)
-        self.profiles = np.zeros((2, 3, 8, 9))
+        self.profiles = np.zeros((2, 3, 8, grid.bands))
         self.n = np.zeros(2)
 
     def update(self, side, observed):
         cells = self.grid.band * 9 + radar_bin(observed[:, 1])
-        self.count[side] += np.bincount(cells, minlength=81).reshape(9, 9)
-        self.total[side] += np.bincount(cells, observed[:, 0], minlength=81).reshape(9, 9)
+        size = self.grid.bands * 9
+        self.count[side] += np.bincount(cells, minlength=size).reshape(-1, 9)
+        self.total[side] += np.bincount(cells, observed[:, 0], minlength=size).reshape(-1, 9)
         self.profiles[side] += polar(self.grid, observed)
         self.n[side] += 1
 
@@ -147,7 +151,7 @@ class Healthy:
         direct = strength / np.maximum(hits, 1)
         reference = self.strength[side]
         log_loss = np.maximum(0, np.log((reference + 1) / (direct + 1)))
-        ranges = np.arange(2, 36, 4)
+        ranges = np.arange(2, self.grid.bands*4, 4)
         w = (hits / (hits + 50)) * (reference > 0)
         numer = (w * ranges * log_loss).sum(1)
         denom = (w * ranges**2).sum(1)

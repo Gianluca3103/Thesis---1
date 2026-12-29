@@ -68,7 +68,7 @@ def loader(args, split):
     dataset = FogRows(args.cache, split)
     train = split == "train"
     sampler = RandomSampler(dataset, replacement=False, generator=torch.Generator()) if train else None
-    return DataLoader(dataset, batch_size=4 if train else 2, num_workers=args.workers,
+    return DataLoader(dataset, batch_size=4 if train else getattr(args, "val_batch", 2), num_workers=args.workers,
                       sampler=sampler, collate_fn=as_rows, worker_init_fn=worker_sockets,
                       drop_last=False, pin_memory=True, persistent_workers=args.workers>0 and split!="test",
                       prefetch_factor=1 if args.workers else None)
@@ -84,9 +84,10 @@ def main(args):
     latest, best_path, result = (folder/k for k in ("last.ckpt", "best_fault_area.ckpt", "results.json"))
     ready = read(args.cache/"ready.json")
     cutoff = ready["cutoff"]/SCALE
-    settings = parameters(args.work)
+    settings = getattr(args, "settings", None) or parameters(args.work)
     decoder, conditioner, base, opt, alpha, identity = build_spconv(settings, device)
-    identity["storage"] = "VoD_train_fog_radar5"
+    sweeps = ready["plan"]["radar_frames"]
+    identity["storage"] = f"VoD_train_fog_radar{sweeps}"
     identity["training"].update(input_channels=277, fault_probability="VoD_XGB_block_oof",
         min_voxels=6, radius_m=1.6, cutoff=cutoff, selection="EMA_fault_area_iou_at_0.5",
         max_epochs=MAX_EPOCHS, patience=PATIENCE, gate_plan=sha256(args.cache/"ready.json"),
@@ -111,7 +112,7 @@ def main(args):
         _atomic(folder/"history.json", _json(history))
     else:
         require(not best_path.exists() and not result.exists(), "Missing resume checkpoint")
-    print(f"VoD R2 | R2 from scratch | XGBoost @{cutoff:.4f} | 1.6 m | EMA validation fault-area IoU @0.5"
+    print(f"VoD R2 | R2 from scratch | radar {sweeps} | XGBoost @{cutoff:.4f} | 1.6 m | EMA validation fault-area IoU @0.5"
           f" | {len(history)}/{MAX_EPOCHS} epochs completed, patience {PATIENCE}")
 
     def stopped():
@@ -150,6 +151,10 @@ def main(args):
         if improved:
             atomic_checkpoint(best_path, best)
         _atomic(folder/"history.json", _json(history))
+        c = r["counts"]
+        print(f"EMA @0.5 | exact missing non-ground in-gate IoU {r['in_gate_ng_iou'] or 0:.4%} | "
+              f"recovered {c['ng_hit']:,}/{c['covered_ng']:,} | added {c['hit']+r['false_additions']:,} | "
+              f"empty gates {c['empty_gate']}/{c['views']}")
         print(f"VoD R2 epoch {epoch} | train MSE {stats['x0_mse']:.5f} WBCE {stats['generated_bce']:.5f}"
               f" | val MSE {scores['x0_mse']:.5f} WBCE {scores['wbce']:.5f} | EMA @0.5 scene {r['scene_iou']:.3%}"
               f" fault {metric:.3%} | L0 false additions {r['groups']['L0']['false_additions']:,}"
