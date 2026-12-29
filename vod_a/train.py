@@ -20,7 +20,7 @@ from aura_fog.r2_metrics import GRID, require
 from aura_fog.radius_data import SEED, SHAPE
 from aura_fog.radius_model import FaultInputs, ProbabilityR2, ema_copy
 from aura_fog.run_radius import MAX_EPOCHS, PATIENCE, batches, parameters
-from .inputs import select_sites
+from .inputs import select_sites, sample
 from .release import write
 
 
@@ -35,6 +35,7 @@ class FogRows(torch.utils.data.Dataset):
         self.cache = cache
         self.rows = read(cache.parent/"assignment.json")[split]
         ready = read(cache/"ready.json")
+        self.parent = ready.get("plan", {}).get("reuse_from")
         self.cutoff = ready["cutoff"]
         self.p = np.load(cache/(split+".npy"), allow_pickle=False)
         require(self.p.shape == (len(self.rows), GRID.size), "Invalid probability matrix")
@@ -49,7 +50,7 @@ class FogRows(torch.utils.data.Dataset):
 
     def __getitem__(self, i):
         fid, level = self.rows[i]
-        with np.load(self.cache/(fid+".npz"), allow_pickle=False) as data:
+        with sample(self.cache, fid, self.parent) as data:
             obs, target, ng = data["observed"],data["target"],data["ng"]
             sites = np.argwhere(np.unpackbits(data["support"]).reshape(SHAPE)).astype(np.int32)
             row = select_sites(obs,sites,self.p[i],self.cutoff)
@@ -155,9 +156,11 @@ def main(args):
         print(f"EMA @0.5 | exact missing non-ground in-gate IoU {r['in_gate_ng_iou'] or 0:.4%} | "
               f"recovered {c['ng_hit']:,}/{c['covered_ng']:,} | added {c['hit']+r['false_additions']:,} | "
               f"empty gates {c['empty_gate']}/{c['views']}")
+        control = (f" | L0 false additions {r['groups']['L0']['false_additions']:,}"
+                   if "L0" in r["groups"] else "")
         print(f"VoD R2 epoch {epoch} | train MSE {stats['x0_mse']:.5f} WBCE {stats['generated_bce']:.5f}"
               f" | val MSE {scores['x0_mse']:.5f} WBCE {scores['wbce']:.5f} | EMA @0.5 scene {r['scene_iou']:.3%}"
-              f" fault {metric:.3%} | L0 false additions {r['groups']['L0']['false_additions']:,}"
+              f" fault {metric:.3%}{control}"
               f" | best {best['score']:.3%} epoch {best['epoch']} | stale {epoch-best['epoch']}/{PATIENCE}"
               f" | {time.monotonic()-started:.1f}s")
 

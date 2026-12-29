@@ -1,6 +1,7 @@
 """Inputs and train-only targets for the VoD R2 experiment."""
 import os
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
@@ -120,11 +121,25 @@ def one(task):
              measured=x, lost=lost, intact=~lost & (GRID.count(target)>0))
 
 
+@contextmanager
+def sample(cache, fid, parent=None):
+    """Read L4 observations over immutable clean and radar arrays from the same frame."""
+    name = fid+".npz"
+    with np.load(cache/name, allow_pickle=False) as data:
+        if parent is None:
+            yield data
+        else:
+            with np.load(Path(parent)/"prepared"/name, allow_pickle=False) as original:
+                yield dict(observed=data["observed"], target=original["target"], ng=original["ng"],
+                           radar=original["radar"], support=original["support"])
+
+
 def matrix(cache, rows):
     x, y, intact, unsupported = [], [], [], []
     for fid, _ in rows:
         with np.load(cache/(fid+".npz"), allow_pickle=False) as data:
-            if not len(data["ng"]):
+            bad = bool(data["unsupported"]) if "unsupported" in data else not len(data["ng"])
+            if bad:
                 unsupported.append(fid)
             x.append(data["measured"])
             y.append(data["lost"])
@@ -132,10 +147,15 @@ def matrix(cache, rows):
     return np.stack(x), np.stack(y), np.stack(intact), unsupported
 
 
-def fit(rows, x, y, idx, workers):
+def fit(rows, x, y, idx, workers, reference=None):
     healthy = Healthy(GRID)
     for i in idx:
-        if rows[i][1] == 0:
+        # In L4-only training, reuse the earlier clear calibration observations
+        # only for this fold's fit IDs. They never become classifier examples.
+        if reference is not None:
+            if i in reference:
+                healthy.update(0, reference[i])
+        elif rows[i][1] == 0:
             healthy.update(0, x[i])
     # VoD is front only. Populate the unused profile slot for the shared codec.
     for a in (healthy.n, healthy.profiles, healthy.count, healthy.total):
@@ -178,22 +198,36 @@ def prepare(vod, out, workers, sweeps=5, buffer=4):
     with ProcessPoolExecutor(max_workers=workers) as pool:
         for _ in tqdm(pool.map(one, tasks, chunksize=4),total=len(tasks),desc="VoD support and fog"):
             pass
+    localize(cache, split, plan, workers)
+
+
+def localize(cache, split, plan, workers, reference=None):
     train = split["train"]
+    buffer = plan["buffer"]
     x,y,_,skip = matrix(cache,train)
     p = np.full(y.shape,np.nan,"f4")
     for j,(idx, hold) in enumerate(fold_indices(train, buffer)):
         print(f"XGBoost {j+1}/5 | fitting {len(idx)}, predicting {len(hold)} held-out frames")
-        p[hold] = predict(*fit(train,x,y,idx,workers), x[hold])
+        p[hold] = predict(*fit(train,x,y,idx,workers,reference), x[hold])
     require(np.isfinite(p).all(), "Incomplete cross-fitted predictions")
     save_array(cache/"train.npy",p)
     print("Final train-only XGBoost")
-    healthy, m = fit(train, x,y,np.arange(len(train)),workers)
+    healthy, m = fit(train, x,y,np.arange(len(train)),workers,reference)
     m.save(cache,healthy)
     x,y,intact,skip_val = matrix(cache,split["val"])
     print("Frames without non-ground supervision, excluded from R2 fitting/tuning",len(skip),len(skip_val))
     p = predict(healthy,m,x)
     require(np.isfinite(p).all(), "Invalid tuning scores")
-    cutoff = int(tile_cutoff(p,y,intact))
+    if reference is not None and not intact.any():
+        # Dense fog can leave no intact columns. Only the unrestricted IoU
+        # cutoff is used here, so there is no healthy-area budget to estimate.
+        require(y.any(), "Tuning set has no fog-affected tiles")
+        bins = np.floor(p.astype(float)*SCALE).astype(int)
+        tp, fp = [np.bincount(bins[m], minlength=SCALE+2)[::-1].cumsum()[::-1] for m in (y,~y)]
+        iou = tp[1:]/(tp[0]+fp[1:])
+        cutoff = int(np.flatnonzero(iou==iou.max())[-1])+1
+    else:
+        cutoff = int(tile_cutoff(p,y,intact))
     save_array(cache/"val.npy",p)
     print(f"Inner tuning XGBoost threshold {cutoff/SCALE:.4f}")
     files = ("models.npz","xgboost.json","train.npy","val.npy")

@@ -10,10 +10,12 @@ from vod_a.scores import NAMES, report
 from .stage import EXTENT
 
 
-def clean(det, cfg, empty, name, old, shared, ids, workers):
+def clean(det, cfg, empty, name, old, shared, ids, workers, reuse=None):
     import torch
     previous = old/(name+"-clean.pth")
     current = shared/previous.name
+    if reuse is not None:
+        current = reuse/"detectors"/previous.name
     path = current if current.is_file() else previous
     batch = int(os.getenv("DETECTOR_BATCH", "8"))
     epochs = int(cfg.OPTIMIZATION.NUM_EPOCHS)
@@ -29,6 +31,8 @@ def clean(det, cfg, empty, name, old, shared, ids, workers):
             model.load_state_dict(state["model"],strict=True)
             print(f"Frozen {name} | clean epoch {epochs} | {path}")
             return model,path
+        if reuse is not None:
+            raise RuntimeError(f"Incomplete frozen detector {path}. L4 never trains detectors.")
         batch = meta["batch"]
         print(f"Continuing incomplete clean {name} from {state['epoch']}/{epochs} in {shared}")
         del state
@@ -36,13 +40,15 @@ def clean(det, cfg, empty, name, old, shared, ids, workers):
             shutil.copyfile(previous,current.with_suffix(".part"))
             current.with_suffix(".part").replace(current)
     else:
+        if reuse is not None:
+            raise FileNotFoundError(f"No completed frozen {name} in {old} or {reuse}/detectors")
         print(f"No prior clean {name} found. Training once on clear VoD only.")
     training = det.annotations(empty,ids["train"],"train",shared,workers)
     train = det.VoD(cfg,empty.scans,name,training,True)
     return det.train_clean(cfg,train,shared,workers,batch),current
 
 
-def score(name, old, shared, runs):
+def score(name, old, shared, runs, reuse=None):
     from vod_a import detectors as det
     workers = int(os.getenv("DETECTOR_WORKERS","4"))
     ids = read(old/"ids.json")
@@ -57,7 +63,7 @@ def score(name, old, shared, runs):
     if name=="L4DR":
         model,path = det.official(cfg,empty,scans),Path(files["VoD_KITTI.pth"])
     else:
-        model,path = clean(det,cfg,empty,name,old,shared,ids,workers)
+        model,path = clean(det,cfg,empty,name,old,shared,ids,workers,reuse)
     model.eval().requires_grad_(False)
     infos = det.annotations(empty,frames,"val",shared,workers)
     gt = [v["annos"] for v in infos]
@@ -76,6 +82,13 @@ def score(name, old, shared, runs):
                 target = out/"scores"/file
                 common = shared/"scores"/file if arm=="raw" else target
                 key = dict(**identity, beta=beta,arm=arm,repairs=policy if arm=="repaired" else None)
+                if reuse is not None and arm=="raw" and not common.exists():
+                    baseline = reuse/"detectors/scores"/file
+                    if baseline.is_file():
+                        cached = read(baseline)
+                        if all(cached.get(k)==v for k,v in key.items()):
+                            print("Reusing raw detector scores",baseline)
+                            write(common,cached)
                 if common.exists():
                     row = read(common)
                     if any(row[k]!=v for k,v in key.items()):
@@ -93,12 +106,24 @@ def score(name, old, shared, runs):
                     write(target,row)
 
 
-def compare(parent, runs):
+def compare(parent, runs, reuse=None):
     table = []
     for out in runs:
         report(out)
         with (out/"comparison.csv").open(newline="") as src:
             for row in csv.DictReader(src):
+                if reuse is not None:
+                    # Only compare to an earlier run scored by the identical detector.
+                    name = f"{row['detector']}-{row['level']}-repaired.json"
+                    before = reuse/out.name/"scores"/name
+                    row.update(mild_repaired_mAP="", L4_minus_mild_pp="")
+                    if before.exists():
+                        old, new = read(before), read(out/"scores"/name)
+                        keys = ("ids","beta","checkpoint","config","frames","code","scoring")
+                        if all(old[k]==new[k] for k in keys):
+                            prior = old["AP_3d"]["R40_moderate"]["mAP"]
+                            row.update(mild_repaired_mAP=prior,
+                                       L4_minus_mild_pp=float(row["repaired_mAP"])-prior)
                 table.append(dict(reconstruction=out.name,**row))
     with (parent/"comparison.csv").open("w",newline="") as dest:
         writer = csv.DictWriter(dest,fieldnames=list(table[0]))
@@ -109,10 +134,11 @@ def compare(parent, runs):
 
 if __name__=="__main__":
     parent = Path(os.environ["WIDE"])
+    reuse = Path(os.environ["MILD_RUN"]) if os.environ.get("MILD_RUN") else None
     runs = [parent/k for k in sys.argv[2:]]
     if sys.argv[1]=="report":
-        compare(parent,runs)
+        compare(parent,runs,reuse)
     elif sys.argv[1] in NAMES:
-        score(sys.argv[1],Path(os.environ["OLD"]),parent/"detectors",runs)
+        score(sys.argv[1],Path(os.environ["OLD"]),parent/"detectors",runs,reuse)
     else:
         raise SystemExit("Expected detector name or report")

@@ -77,6 +77,8 @@ def audit(out):
     ready = read(base/"ready.json")
     path = out/"cache/manifest.json"
     if not path.exists():
+        parent = ready.get("plan", {}).get("reuse_from")
+        levels = EVAL if parent else TRAIN
         nonempty, counts = {}, {}
         assignment_plan = read(out/"assignment.json")
         for split in ("train","val"):
@@ -84,7 +86,7 @@ def audit(out):
             count = counts[split] = defaultdict(Counter)
             p = np.load(base/(split+".npy"), allow_pickle=False)
             for i,(fid,level) in enumerate(tqdm(assignment_plan[split],desc="Audit "+split)):
-                with np.load(base/(fid+".npz"), allow_pickle=False) as data:
+                with inputs.sample(base, fid, parent) as data:
                     obs, ng, support = data["observed"],data["ng"],data["support"]
                     for key,a in zip(valid, (obs, data["target"], data["radar"])):
                         if len(a):
@@ -102,7 +104,7 @@ def audit(out):
                 # Compare the field of view with the previous Cartesian crop.
                 xyz = inputs.centers(gated)
                 old_box = ((xyz >= (0,-16,-2)) & (xyz < (32,16,2))).all(1)
-                for key in ("all", TRAIN[level]):
+                for key in ("all", levels[level]):
                     count[key].update(views=1, missing_ng=len(missing), radar_ng=len(after_radar),
                                       gated_ng=after_gate, outside_old_box=int((~old_box).sum()),
                                       positive_views=int(after_gate>0))
@@ -122,18 +124,26 @@ def audit(out):
                 f"No positive targets in {split}. See {path} before training.")
 
 
-def run(phase, sweeps):
+def run(phase, sweeps, parent=None):
     vod, old, out = (Path(os.environ[k]) for k in ("VOD","OLD","OUT"))
-    setup(vod, old, out, sweeps)
+    if parent is None:
+        setup(vod, old, out, sweeps)
+    else:
+        from . import l4
+        l4.setup(vod, parent, out, sweeps)
     workers = int(os.getenv("TRAIN_WORKERS","2"))
     torch.set_num_threads(1)
     if phase=="prepare":
-        inputs.prepare(vod, out, int(os.getenv("GATE_WORKERS","4")), sweeps, BUFFER)
+        gate_workers = int(os.getenv("GATE_WORKERS","4"))
+        if parent is None:
+            inputs.prepare(vod, out, gate_workers, sweeps, BUFFER)
+        else:
+            l4.prepare(vod,parent,out,gate_workers,sweeps)
         audit(out)
     elif phase=="train":
         audit(out)
         from .pretrain import fit
-        fit(out, workers)
+        fit(out, workers, faulty_only=parent is not None)
         settings = parameters(out)
         settings.encoders = out/"models/autoencoders"
         train.main(SimpleNamespace(work=out, cache=out/"prepared", out=out/"r2",
@@ -151,4 +161,4 @@ def run(phase, sweeps):
 
 
 if __name__=="__main__":
-    run(sys.argv[1], int(sys.argv[2]))
+    run(sys.argv[1], int(sys.argv[2]), Path(sys.argv[3]) if len(sys.argv)>3 else None)

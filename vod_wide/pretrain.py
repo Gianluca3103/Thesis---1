@@ -43,11 +43,12 @@ def make_loader(cache, split, batch_size, *, workers, seed, view, collate, **unu
                       collate_fn=collate, worker_init_fn=worker_sockets)
 
 
-def fit(out, workers):
+def fit(out, workers, *, faulty_only=False):
     from HDD_Model.encoders import train_encoders
     from HDD_Model.train_scene_context import train
     device = torch.device("cuda")
-    for phase, epochs in (("clean",5), ("faulty",5), ("radar",100)):
+    phases = (("faulty",5),) if faulty_only else (("clean",5), ("faulty",5), ("radar",100))
+    for phase, epochs in phases:
         torch.manual_seed(SEED)
         print(f"VoD {phase} encoder | {epochs} epochs | {out}")
         args = SimpleNamespace(phase=phase, encoder_epochs=epochs, output=out/"models",

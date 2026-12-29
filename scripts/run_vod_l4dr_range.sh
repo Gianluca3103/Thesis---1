@@ -8,6 +8,18 @@ export BASE=${BASE:-"$SSD1/Gianluca"}
 export ROOT=${ROOT:-"$BASE/VoD_Fog_Official_L4DR"}
 export OLD="$ROOT/experiment_A_r2_5f"
 export WIDE="$ROOT/experiment_A_l4dr_range_v1"
+unset MILD_RUN
+stage_options=()
+case "${1:-}" in
+    --l4)
+        export MILD_RUN="$WIDE"
+        export WIDE="$ROOT/experiment_A_l4dr_L4_only_v1"
+        stage_options=(--l4)
+        echo "L4-only | beta 0.200 | reusing frozen wide-grid clean and radar encoders"
+        ;;
+    "") ;;
+    *) echo "Usage: $0 [--l4]"; exit 2 ;;
+esac
 export VOD=${VOD:-"$SSD1/View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC"}
 export DETECTOR=${DETECTOR:-"$BASE/Object_Detection/SVEFusion"}
 SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -42,7 +54,7 @@ if [[ -f "$AURA/.pipeline.lock" ]]; then
     flock -n 7 || { echo "Waiting for existing AURA GPU job"; flock 7; }
 fi
 echo "VoD L4DR range | $(date -Is) | previous output remains in $OLD"
-(cd "$SRC" && "$BASE/stage2-clean/env/bin/python" -m vod_wide.stage "$ORIGINAL" "$MODEL")
+(cd "$SRC" && "$BASE/stage2-clean/env/bin/python" -m vod_wide.stage "$ORIGINAL" "$MODEL" "${stage_options[@]}")
 stage() (
     source "$BASE/stage2-clean/env.sh" || exit 1
     set -euo pipefail
@@ -53,7 +65,7 @@ stage() (
     "$STAGE2_PY" -u "$@"
 )
 detect() (
-    cd "$D/tools"
+    cd "$D/tools" || exit 1
     export PYTHONPATH="$D:$D/tools:$ORIGINAL/Object_Detection/SVEFusion:$SRC"
     "$DETECTOR/env/bin/python" -u -m vod_wide.score "$@"
 )
@@ -64,11 +76,17 @@ for sweeps in 5 20; do
     arm="radar${sweeps}"
     export OUT="$WIDE/$arm"
     mkdir -p "$OUT"
-    echo "===== $arm | fresh VoD checkpoints or same-arm resume only | $(date -Is) ====="
+    reuse=()
+    if [[ -n "${MILD_RUN:-}" ]]; then
+        reuse=("$MILD_RUN/$arm")
+        echo "===== $arm | L4 | reusing inputs from $MILD_RUN/$arm | $(date -Is) ====="
+    else
+        echo "===== $arm | fresh VoD checkpoints or same-arm resume only | $(date -Is) ====="
+    fi
     ok=1
     for phase in prepare train repair; do
         echo "[$arm $phase] $(date -Is)"
-        if ! stage -m vod_wide.run "$phase" "$sweeps"; then
+        if ! stage -m vod_wide.run "$phase" "$sweeps" "${reuse[@]}"; then
             echo "FAILED $arm $phase. Other arms can still finish. See error above."
             failed+=("$arm")
             ok=0
@@ -78,9 +96,22 @@ for sweeps in 5 20; do
     if ((ok)); then runs+=("$arm"); fi
 done
 if (( ${#runs[@]} > 0 )); then
-    echo "Detector comparison for ${runs[*]}. Finishing any incomplete clean detector just once."
-    for name in L4DR PP_lidar SVEFusion; do detect "$name" "${runs[@]}"; done
-    detect report "${runs[@]}"
+    if [[ -n "${MILD_RUN:-}" ]]; then
+        echo "Detector comparison for ${runs[*]} | frozen checkpoints only"
+        complete=1
+        for name in L4DR PP_lidar SVEFusion; do
+            if ! detect "$name" "${runs[@]}"; then
+                echo "Unable to evaluate $name. Other scores are kept."
+                complete=0
+                failed+=("$name")
+            fi
+        done
+        if ((complete)); then detect report "${runs[@]}"; fi
+    else
+        echo "Detector comparison for ${runs[*]}. Finishing any incomplete clean detector just once."
+        for name in L4DR PP_lidar SVEFusion; do detect "$name" "${runs[@]}"; done
+        detect report "${runs[@]}"
+    fi
 fi
 if (( ${#failed[@]} > 0 )); then
     echo "Incomplete arms: ${failed[*]}. Review diagnostics before retrying."

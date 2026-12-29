@@ -19,7 +19,28 @@ def rewrite(root, name, changes):
     path.write_text(text, encoding="utf-8")
 
 
-def stage(original, dest):
+def use_frozen_voxel_encoders(root):
+    # Keep both the source checkpoints and their original training identities.
+    # Only the faulty VoxelNet and scene codec must match the new L4 manifest.
+    reuse = "    from vod_wide.l4 import frozen, source_digest\n"
+    rewrite(root, "HDD_Model/encoders.py", [
+        ('    best = args.output / "autoencoders/clean_lidar/best.ckpt"',
+         reuse+'    best = frozen(args.cache.parent, "clean_lidar")'),
+        ('teacher["identity"]["manifest_sha256"] != manifest_hash',
+         'teacher["identity"]["manifest_sha256"] != source_digest(args.cache.parent)')])
+    rewrite(root, "HDD_Model/train_scene_context.py", [
+        ('    root = work / TAG', '    from vod_wide.l4 import frozen\n    root = work / TAG'),
+        ('sha256(encoders / "clean_lidar/best.ckpt")', 'sha256(frozen(work, "clean_lidar"))')])
+    rewrite(root, "HDD_Model/train.py", [
+        ('    clean = encoder_root / "clean_lidar/best.ckpt"',
+         reuse+'    clean = frozen(args.cache.parent, "clean_lidar")'),
+        ('radar = encoder_root / "radar_voxel/best.ckpt"', 'radar = frozen(args.cache.parent, "radar_voxel")'),
+        ('            if checkpoint["identity"]["manifest_sha256"] != manifest_hash:',
+         '            expected = manifest_hash if path == faulty else source_digest(args.cache.parent)\n'
+         '            if checkpoint["identity"]["manifest_sha256"] != expected:')])
+
+
+def stage(original, dest, *, l4=False):
     # Import the private copy first in the reconstruction process only.
     # No previously trained states, caches or detector configurations are copied.
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
@@ -50,12 +71,16 @@ def stage(original, dest):
             ("aeva20_5_5_100_x0_t999/models/autoencoders", "models/autoencoders")])
         rewrite(root, "HDD_Model/scene_context.py", [
             ("aeva20_5_5_100_x0_scene_encoder", "scene_encoder")])
+        if l4:
+            use_frozen_voxel_encoders(root)
         root.rename(dest)
 
 
 if __name__ == "__main__":
-    original, dest = map(Path, sys.argv[1:])
+    original, dest = map(Path, sys.argv[1:3])
+    if sys.argv[3:] not in ([],["--l4"]):
+        raise SystemExit("Expected MODEL DEST [--l4]")
     if (original/".ready").read_text().strip() != REV:
         raise ValueError("Wrong pinned R2 revision")
     if not dest.exists():
-        stage(original, dest)
+        stage(original, dest, l4=bool(sys.argv[3:]))
