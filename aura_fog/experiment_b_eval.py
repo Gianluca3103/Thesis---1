@@ -58,7 +58,8 @@ def calibrate(hist, totals):
     return int(best[np.argmin(abs(best-500))])
 
 
-def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, selected=None, out=None):
+def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, selected=None, out=None,
+             point_metrics=None):
     split = loader.dataset.split
     require(not sweep or split == "val", "Calibration is validation only")
     cuts = {"fixed":500}
@@ -85,6 +86,10 @@ def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, sel
             require(np.array_equal(allowed, valid.numpy()), "Measured-site mask differs from cache")
             flags = flags.numpy()
             bins = np.searchsorted(CUT_GRID, p[allowed], side="right")-1
+            if point_metrics is not None:
+                # This observer receives the final predictions, never the network or optimizer.
+                idx = row["fine_zyx"].numpy()[allowed][bins >= cuts["fixed"]]
+                point_metrics.observe(row["frame_id"], gate_keys(idx))
             if sweep:
                 for i, a in enumerate(flags):
                     hist[i] += np.bincount(bins[a], minlength=1001)
@@ -113,6 +118,8 @@ def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, sel
         summary["best_grid"] = dict(threshold=idx/1000, **ratios(stats))
     if out is not None:
         write_csv(out/(split+"_views.csv"), details)
+    if point_metrics is not None:
+        summary["point_metrics_at_0p5"] = point_metrics.finish(len(loader.dataset))
     return summary
 
 

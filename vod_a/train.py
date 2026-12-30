@@ -30,7 +30,9 @@ def xyz(keys):
 
 
 class FogRows(torch.utils.data.Dataset):
-    def __init__(self, cache, split, restriction=None):
+    def __init__(self, cache, split, restriction=None, extra_targets=None):
+        require(extra_targets is None or split=="train", "Future scans are training targets only")
+        self.extra_targets = extra_targets
         self.restriction = restriction
         self.split = split
         self.cache = cache
@@ -62,6 +64,8 @@ class FogRows(torch.utils.data.Dataset):
                 row = select_sites(obs,sites,self.p[i],self.cutoff)
                 if self.restriction is not None:
                     self.restriction.apply(row, fid)
+            if self.extra_targets is not None:
+                target, ng = self.extra_targets(fid,target,ng)
             # Pinned R2 uses even numeric IDs for the front view.
             row.update(frame_id=str(2*int(fid)), radar_target_xyz=xyz(ng),
                        filtered_radar=torch.from_numpy(data["radar"]))
@@ -74,8 +78,9 @@ class FogRows(torch.utils.data.Dataset):
 
 
 def loader(args, split):
-    dataset = FogRows(args.cache, split, getattr(args, "restriction", None))
     train = split == "train"
+    dataset = FogRows(args.cache, split, getattr(args, "restriction", None),
+                      getattr(args, "extra_targets", None) if train else None)
     sampler = RandomSampler(dataset, replacement=False, generator=torch.Generator()) if train else None
     return DataLoader(dataset, batch_size=4 if train else getattr(args, "val_batch", 2), num_workers=args.workers,
                       sampler=sampler, collate_fn=as_rows, worker_init_fn=worker_sockets,
@@ -107,6 +112,9 @@ def main(args):
     identity['dataset'] = ready['plan']['assignments']
     if restriction is not None:
         identity["training"]["restriction"] = restriction.digest
+    geometry = getattr(args, "geometry", None)
+    if getattr(args, "extra_targets", None) is not None:
+        identity["training"]["future_supervision"] = args.target_digest
     net = ProbabilityR2(base)
     fast = FaultInputs(conditioner.eval(), batched=True)
     decoder.eval()
@@ -149,7 +157,9 @@ def main(args):
                     label=f"VoD R2 train {epoch:02d}", conditioner=fast, batch_total=len(train), timing_limit=0)
         finally:
             stream.close()
-        scores = evaluate(val, ema, decoder, fast, alpha, opt, device)
+        observer = geometry(epoch) if geometry and epoch % 5 == 0 else None
+        scores = evaluate(val, ema, decoder, fast, alpha, opt, device, point_metrics=observer)
+        scores["total_loss"] = opt.mse_weight*scores["x0_mse"] + opt.bce_weight*scores["wbce"]
         r = scores["fixed"]
         metric = r["fault_area_iou"]
         require(all(math.isfinite(x) for x in (stats["total_loss"],metric,scores["wbce"],scores["x0_mse"])),
@@ -172,7 +182,8 @@ def main(args):
         control = (f" | L0 false additions {r['groups']['L0']['false_additions']:,}"
                    if "L0" in r["groups"] else "")
         print(f"VoD R2 epoch {epoch} | train MSE {stats['x0_mse']:.5f} WBCE {stats['generated_bce']:.5f}"
-              f" | val MSE {scores['x0_mse']:.5f} WBCE {scores['wbce']:.5f} | EMA @0.5 scene {r['scene_iou']:.3%}"
+              f" | val loss {scores['total_loss']:.5f} MSE {scores['x0_mse']:.5f} WBCE {scores['wbce']:.5f}"
+              f" | EMA @0.5 scene {r['scene_iou']:.3%}"
               f" fault {metric:.3%}{control}"
               f" | best {best['score']:.3%} epoch {best['epoch']} | stale {epoch-best['epoch']}/{PATIENCE}"
               f" | {time.monotonic()-started:.1f}s")
@@ -180,7 +191,9 @@ def main(args):
     del train
     ema.load_state_dict(best["model"])
     print(f"Selected EMA epoch {best['epoch']} | calibrating occupancy on validation only")
-    validation = evaluate(val, ema, decoder, fast, alpha, opt, device, sweep=True, out=folder)
+    validation = evaluate(val, ema, decoder, fast, alpha, opt, device, sweep=True, out=folder,
+                          point_metrics=geometry("best") if geometry else None)
+    validation["total_loss"] = opt.mse_weight*validation["x0_mse"] + opt.bce_weight*validation["wbce"]
     del val
     threshold = round(1000*validation["best_grid"]["threshold"])
     write(result,dict(epoch=best["epoch"], checkpoint=str(best_path), xgb_cutoff=cutoff,
