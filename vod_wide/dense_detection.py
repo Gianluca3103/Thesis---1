@@ -44,20 +44,22 @@ def validated(out, n, h, vod):
                 threshold=policy["threshold"])
 
 
-def comparison(folder, n, h, detector):
+def comparison(folder, n, h, detector, *, use_fixed=False):
     source = read(folder/"source.json")
     records = {}
     for label, level, arm in ARMS:
+        if use_fixed and label == "reconstructed":
+            arm = "repaired_fixed"
         rec = read(folder/f"{detector}-{level}-{arm}.json")
         if (rec["detector"], rec["frames"], rec["beta"], rec["arm"], rec["repairs"]) != (
-                detector, 1296, EVAL[level], arm, source["policy"] if level and arm == "repaired" else None):
+                detector, 1296, EVAL[level], arm, source["policy"] if arm != "raw" else None):
             raise ValueError(f"Unpaired {label} result for {detector}")
         records[label] = rec
     for field in ("checkpoint", "config", "code", "scoring", "ids"):
         if len({r[field] for r in records.values()}) != 1:
             raise ValueError(f"Cannot compare different {field} for {detector}")
     row = dict(radar_sweeps=n, training_future=h, epoch=source["epoch"],
-               threshold=source["threshold"], detector=detector, frames=1296,
+               threshold=0.5 if use_fixed else source["threshold"], detector=detector, frames=1296,
                detector_radar_sweeps=0 if detector == "PP_lidar" else 5,
                detector_weights="released" if detector == "L4DR" else "clean")
     for metric in ("mAP", *CLASSES):
@@ -87,7 +89,7 @@ def report(dest, completed):
     print("Full per-class results", path, flush=True)
 
 
-def worker(root, n, h, name, overlap):
+def worker(root, n, h, name, overlap, *, include_fixed=False):
     if (n, h) not in RUNS or name not in NAMES:
         raise ValueError("Invalid detection job")
     out = run_path(root, n, h)
@@ -102,8 +104,10 @@ def worker(root, n, h, name, overlap):
     # Dense exports contain calibrated L4 additions in *_4 and no clear-scan additions.
     score(name, Path(os.environ["OLD"]), dest/"detectors", [out],
           reuse=Path(os.environ["MILD_RUN"]), levels=(0, 4), raw_only_levels=(0,),
-          score_dirs={out: folder})
+          score_dirs={out: folder}, include_dense_fixed=include_fixed)
     comparison(folder, n, h, name)
+    if include_fixed:
+        comparison(folder, n, h, name, use_fixed=True)
 
 
 def training(root):

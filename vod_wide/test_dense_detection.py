@@ -11,7 +11,7 @@ import numpy as np
 
 import vod_a
 from vod_a.release import read, sha, write
-from . import dense_detection as dd, score
+from . import dense_detection as dd, dense_snapshot as snapshot, score
 
 
 class Detection(unittest.TestCase):
@@ -90,8 +90,15 @@ class Detection(unittest.TestCase):
             for h in (5, 10, 5):
                 dd.worker(self.root, 5, h, "PP_lidar", False)
                 self.assertEqual(load.call_args.args[-1], self.root/"mild")
-        self.assertEqual(calls, [("clear", None), ("0.200", None), ("0.200", 5), ("0.200", 10)])
+            dd.worker(self.root, 5, 5, "PP_lidar", False, include_fixed=True)
+            snapshot.table(self.root, 5, 5)
+        self.assertEqual(calls, [("clear", None), ("0.200", None), ("0.200", 5), ("0.200", 10),
+                                 ("0.200", -1)])
         dest = self.root/"detection"
+        with (dd.run_path(dest, 5, 5)/"comparison.csv").open(newline="") as stream:
+            data = list(csv.DictReader(stream))
+            self.assertEqual([(r["policy"], float(r["threshold"]), float(r["reconstructed_mAP"]))
+                              for r in data], [("fixed", .5, 50.), ("calibrated", .51, 30.)])
         dd.report(dest, {(5, 5, "PP_lidar"), (5, 10, "PP_lidar")})
         with (dest/"comparison.csv").open(newline="") as stream:
             rows = list(csv.DictReader(stream))

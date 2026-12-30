@@ -49,7 +49,7 @@ def clean(det, cfg, empty, name, old, shared, ids, workers, reuse=None):
 
 
 def score(name, old, shared, runs, reuse=None, *, levels=None, score_dirs=None,
-          raw_only_levels=()):
+          raw_only_levels=(), include_dense_fixed=False):
     from vod_a import detectors as det
     workers = int(os.getenv("DETECTOR_WORKERS","4"))
     ids = read(old/"ids.json")
@@ -80,11 +80,14 @@ def score(name, old, shared, runs, reuse=None, *, levels=None, score_dirs=None,
             if levels is not None and i not in levels:
                 continue
             dataset.beta = beta
-            for arm in (("raw",) if i in raw_only_levels else ("raw","repaired")):
+            arms = ("raw",) if i in raw_only_levels else ("raw","repaired")
+            if include_dense_fixed and i == 4 and i not in raw_only_levels:
+                arms += ("repaired_fixed",)
+            for arm in arms:
                 file = f"{name}-{i}-{arm}.json"
                 target = (score_dirs[out] if score_dirs is not None else out/"scores")/file
                 common = shared/"scores"/file if arm=="raw" else target
-                key = dict(**identity, beta=beta,arm=arm,repairs=policy if arm=="repaired" else None)
+                key = dict(**identity, beta=beta,arm=arm,repairs=policy if arm!="raw" else None)
                 if reuse is not None and arm=="raw" and not common.exists():
                     baseline = reuse/"detectors/scores"/file
                     if baseline.is_file():
@@ -97,7 +100,8 @@ def score(name, old, shared, runs, reuse=None, *, levels=None, score_dirs=None,
                     if any(row[k]!=v for k,v in key.items()):
                         raise ValueError("Detector or prediction inputs changed: "+str(common))
                 else:
-                    dataset.added = read_repairs(out,frames,i) if arm=="repaired" else None
+                    field = "fixed" if arm == "repaired_fixed" else i
+                    dataset.added = read_repairs(out,frames,field) if arm!="raw" else None
                     det.trainer.set_random_seed(SEED)
                     print(name, out.name, beta, arm, len(frames))
                     pred,stats = det.trainer.predict(model,dataset,workers,1)
