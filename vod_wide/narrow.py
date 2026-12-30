@@ -99,7 +99,7 @@ def build_one(task, *, vod, source, folder, n, cutoff):
     return counts
 
 
-def verify(vod, source, out, n):
+def verified_source(vod, source, out, n):
     grid_check()
     require(n in (5,20) and inputs.raw.MIN_VOXELS == 6 and inputs.raw.RADIUS == 1.6,
             "Expected 5 or 20 sweeps and the original 6/1.6 support")
@@ -122,6 +122,12 @@ def verify(vod, source, out, n):
         require(sha(cache/name)==digest, "Changed XGBoost file "+name)
     for name in ("ids.json","release.json"):
         fixed(out/name, read(source/name))
+    return ready, assignment
+
+
+def verify(vod, source, out, n):
+    ready, assignment = verified_source(vod, source, out, n)
+    cache = source/"prepared"
     fixed(out/"experiment.json", dict(original=str(source), ready=sha(cache/"ready.json"),
           support=[MINIMUM, RADIUS], conditioning_support=[6,1.6], radar_frames=n,
           source=sha(__file__), trainer=sha(train.__file__)))

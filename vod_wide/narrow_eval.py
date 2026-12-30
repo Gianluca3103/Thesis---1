@@ -57,11 +57,11 @@ def metrics(c):
     return r
 
 
-def load_net(path, settings, summary, digest, cache, device):
+def load_net(path, settings, summary, digest, cache, device, *, radius=RADIUS):
     saved = torch.load(path, map_location="cpu", weights_only=True)
     spec = saved["identity"]["training"]
     require(saved["epoch"]==summary["epoch"] and saved["weights"]=="ema"
-            and spec["radius_m"]==RADIUS and spec["restriction"]==digest
+            and spec["radius_m"]==radius and spec["restriction"]==digest
             and spec["gate_plan"]==sha(cache/"ready.json"), "Wrong R2 or gate")
     decoder,cond,base,opt,alpha,identity = build_spconv(settings,device)
     for k in ("lidar_checkpoint_sha256","faulty_lidar_checkpoint_sha256","radar_checkpoint_sha256"):

@@ -53,10 +53,15 @@ class FogRows(torch.utils.data.Dataset):
         fid, level = self.rows[i]
         with sample(self.cache, fid, self.parent) as data:
             obs, target, ng = data["observed"],data["target"],data["ng"]
-            sites = np.argwhere(np.unpackbits(data["support"]).reshape(SHAPE)).astype(np.int32)
-            row = select_sites(obs,sites,self.p[i],self.cutoff)
-            if self.restriction is not None:
-                self.restriction.apply(row, fid)
+            if hasattr(self.restriction, "expanded_sites"):
+                sites = self.restriction.expanded_sites(fid)
+                row = select_sites(obs, sites, self.p[i], self.cutoff)
+                require(len(sites)==len(row["fine_zyx"]), "Changed fault selection at "+fid)
+            else:
+                sites = np.argwhere(np.unpackbits(data["support"]).reshape(SHAPE)).astype(np.int32)
+                row = select_sites(obs,sites,self.p[i],self.cutoff)
+                if self.restriction is not None:
+                    self.restriction.apply(row, fid)
             # Pinned R2 uses even numeric IDs for the front view.
             row.update(frame_id=str(2*int(fid)), radar_target_xyz=xyz(ng),
                        filtered_radar=torch.from_numpy(data["radar"]))
@@ -160,9 +165,10 @@ def main(args):
             atomic_checkpoint(best_path, best)
         _atomic(folder/"history.json", _json(history))
         c = r["counts"]
-        print(f"EMA @0.5 | exact missing non-ground in-gate IoU {r['in_gate_ng_iou'] or 0:.4%} | "
-              f"recovered {c['ng_hit']:,}/{c['covered_ng']:,} | added {c['hit']+r['false_additions']:,} | "
-              f"empty gates {c['empty_gate']}/{c['views']}")
+        gain = 100*(metric-r["input_fault_area_iou"])
+        print(f"EMA @0.5 | fault-area IoU {r['input_fault_area_iou']:.3%} -> {metric:.3%} "
+              f"({gain:+.3f} pp) | recovered {c['hit']:,}/{c['missing']:,} | "
+              f"outside-fault FP {c['outside_fp']:,} | empty gates {c['empty_gate']}/{c['views']}")
         control = (f" | L0 false additions {r['groups']['L0']['false_additions']:,}"
                    if "L0" in r["groups"] else "")
         print(f"VoD R2 epoch {epoch} | train MSE {stats['x0_mse']:.5f} WBCE {stats['generated_bce']:.5f}"
