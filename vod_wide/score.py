@@ -49,7 +49,7 @@ def clean(det, cfg, empty, name, old, shared, ids, workers, reuse=None):
 
 
 def score(name, old, shared, runs, reuse=None, *, levels=None, score_dirs=None,
-          raw_only_levels=(), include_dense_fixed=False):
+          raw_only_levels=(), include_dense_fixed=False, frozen=None):
     from vod_a import detectors as det
     workers = int(os.getenv("DETECTOR_WORKERS","4"))
     ids = read(old/"ids.json")
@@ -61,14 +61,17 @@ def score(name, old, shared, runs, reuse=None, *, levels=None, score_dirs=None,
     if tuple(cfg.DATA_CONFIG.POINT_CLOUD_RANGE) != EXTENT:
         raise ValueError("Detector has a different range: "+name)
     empty = det.VoD(cfg,scans,name,[])
+    dataset_type = det.VoD
     if name=="L4DR":
         model,path = det.official(cfg,empty,scans),Path(files["VoD_KITTI.pth"])
+    elif frozen is not None:
+        model,path,dataset_type = frozen(det,cfg,empty)
     else:
         model,path = clean(det,cfg,empty,name,old,shared,ids,workers,reuse)
     model.eval().requires_grad_(False)
     infos = det.annotations(empty,frames,"val",shared,workers)
     gt = [v["annos"] for v in infos]
-    dataset = det.VoD(cfg,scans,name,infos)
+    dataset = dataset_type(cfg,scans,name,infos)
     identity = dict(detector=name,checkpoint=sha(path), frames=len(frames),
                     ids=sha(shared/"ids.json"), config=sha(shared/(name+".yaml")),
                     code=sha(Path(det.__file__)), scoring=sha(Path(det.__file__).with_name("scores.py")))
