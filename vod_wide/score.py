@@ -48,7 +48,7 @@ def clean(det, cfg, empty, name, old, shared, ids, workers, reuse=None):
     return det.train_clean(cfg,train,shared,workers,batch),current
 
 
-def score(name, old, shared, runs, reuse=None):
+def score(name, old, shared, runs, reuse=None, *, levels=None, score_dirs=None):
     from vod_a import detectors as det
     workers = int(os.getenv("DETECTOR_WORKERS","4"))
     ids = read(old/"ids.json")
@@ -76,10 +76,12 @@ def score(name, old, shared, runs, reuse=None):
             raise ValueError("Mismatched official validation split or release")
         policy = sha(out/"repairs/policy.json")
         for i,beta in enumerate(EVAL):
+            if levels is not None and i not in levels:
+                continue
             dataset.beta = beta
             for arm in ("raw","repaired"):
                 file = f"{name}-{i}-{arm}.json"
-                target = out/"scores"/file
+                target = (score_dirs[out] if score_dirs is not None else out/"scores")/file
                 common = shared/"scores"/file if arm=="raw" else target
                 key = dict(**identity, beta=beta,arm=arm,repairs=policy if arm=="repaired" else None)
                 if reuse is not None and arm=="raw" and not common.exists():

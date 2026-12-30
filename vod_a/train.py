@@ -30,7 +30,8 @@ def xyz(keys):
 
 
 class FogRows(torch.utils.data.Dataset):
-    def __init__(self, cache, split):
+    def __init__(self, cache, split, restriction=None):
+        self.restriction = restriction
         self.split = split
         self.cache = cache
         self.rows = read(cache.parent/"assignment.json")[split]
@@ -54,6 +55,8 @@ class FogRows(torch.utils.data.Dataset):
             obs, target, ng = data["observed"],data["target"],data["ng"]
             sites = np.argwhere(np.unpackbits(data["support"]).reshape(SHAPE)).astype(np.int32)
             row = select_sites(obs,sites,self.p[i],self.cutoff)
+            if self.restriction is not None:
+                self.restriction.apply(row, fid)
             # Pinned R2 uses even numeric IDs for the front view.
             row.update(frame_id=str(2*int(fid)), radar_target_xyz=xyz(ng),
                        filtered_radar=torch.from_numpy(data["radar"]))
@@ -66,7 +69,7 @@ class FogRows(torch.utils.data.Dataset):
 
 
 def loader(args, split):
-    dataset = FogRows(args.cache, split)
+    dataset = FogRows(args.cache, split, getattr(args, "restriction", None))
     train = split == "train"
     sampler = RandomSampler(dataset, replacement=False, generator=torch.Generator()) if train else None
     return DataLoader(dataset, batch_size=4 if train else getattr(args, "val_batch", 2), num_workers=args.workers,
@@ -88,13 +91,17 @@ def main(args):
     settings = getattr(args, "settings", None) or parameters(args.work)
     decoder, conditioner, base, opt, alpha, identity = build_spconv(settings, device)
     sweeps = ready["plan"]["radar_frames"]
+    restriction = getattr(args, "restriction", None)
+    radius = restriction.radius if restriction is not None else 1.6
     identity["storage"] = f"VoD_train_fog_radar{sweeps}"
     identity["training"].update(input_channels=277, fault_probability="VoD_XGB_block_oof",
-        min_voxels=6, radius_m=1.6, cutoff=cutoff, selection="EMA_fault_area_iou_at_0.5",
+        min_voxels=6, radius_m=radius, cutoff=cutoff, selection="EMA_fault_area_iou_at_0.5",
         max_epochs=MAX_EPOCHS, patience=PATIENCE, gate_plan=sha256(args.cache/"ready.json"),
         assignments=ready["plan"]["assignments"], implementation=sha256(Path(__file__)))
     identity['frozen_encoder_source'] = identity['dataset']
     identity['dataset'] = ready['plan']['assignments']
+    if restriction is not None:
+        identity["training"]["restriction"] = restriction.digest
     net = ProbabilityR2(base)
     fast = FaultInputs(conditioner.eval(), batched=True)
     decoder.eval()
@@ -113,7 +120,7 @@ def main(args):
         _atomic(folder/"history.json", _json(history))
     else:
         require(not best_path.exists() and not result.exists(), "Missing resume checkpoint")
-    print(f"VoD R2 | R2 from scratch | radar {sweeps} | XGBoost @{cutoff:.4f} | 1.6 m | EMA validation fault-area IoU @0.5"
+    print(f"VoD R2 | R2 from scratch | radar {sweeps} | XGBoost @{cutoff:.4f} | {radius} m | EMA validation fault-area IoU @0.5"
           f" | {len(history)}/{MAX_EPOCHS} epochs completed, patience {PATIENCE}")
 
     def stopped():
