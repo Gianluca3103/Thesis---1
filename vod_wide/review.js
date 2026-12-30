@@ -42,6 +42,7 @@ function prepare(f){
   const arrays={};
   for(const [name,v] of Object.entries(f.points))arrays[name]=decode(v);
   for(const [name,v] of Object.entries(f.cells))arrays[name]=centers(v);
+  if(!arrays.ng)arrays.ng=new Float32Array(0);
   const lines=[];
   for(const [,c] of f.boxes)for(let k=0;k<8;k++){
     lines.push(...c[k],...c[(k&4)+((k+1)%4)]);
@@ -136,8 +137,8 @@ function render(){
   }
   ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,width,h);
   if(gl)gl.clear(gl.COLOR_BUFFER_BIT);
-  const mode=$("compare").value,half=Math.floor(width/2);
-  const paneWidth=mode?half:width;
+  const mode=$("compare").value,triple=mode==="triple";
+  const paneWidth=Math.floor(width/(triple?3:mode?2:1));
   panes=[];
   function paint(f,x,layers){
     const t=view(x,paneWidth,h);
@@ -165,12 +166,19 @@ function render(){
     if(mark){ctx.beginPath();ctx.arc(...t.xy(mark),8,0,2*Math.PI);ctx.strokeStyle="white";ctx.lineWidth=1.6;ctx.stroke()}
     ctx.restore();
   }
-  if(mode)paint(mode==="other"&&left?left:right,0,mode==="other"?on:new Set([mode]));
-  paint(right,mode?half:0,on);
-  if(mode){ctx.fillStyle="#405362";ctx.fillRect(half,0,1,h)}
+  if(triple){
+    paint(right,0,new Set(["clean"]));
+    paint(right,paneWidth,new Set(["measured"]));
+  }else if(mode)paint(mode==="other"&&left?left:right,0,mode==="other"?on:new Set([mode]));
+  paint(right,panes.length*paneWidth,on);
+  ctx.fillStyle="#405362";
+  for(const p of panes.slice(1))ctx.fillRect(p.t.x,0,1,h);
   const tag=f=>f.sweeps+" sweeps · "+(preset||"Custom")+(mode==="other"?" · "+fmt(f.stats.eligible??f.stats.support)+(demo?" supported":" eligible"):"");
-  $("tagA").textContent=mode==="other"&&left?tag(left):mode==="clean"?"Clean reference":mode==="measured"?"Measured input":tag(right);
-  $("tagB").hidden=!mode;$("tagB").textContent=tag(right);
+  $("tagA").textContent=mode==="other"&&left?tag(left):mode==="clean"||triple?"Clean reference":mode==="measured"?"Measured input":tag(right);
+  $("tagB").hidden=!mode;$("tagB").textContent=triple?"L4 fog input":tag(right);
+  $("tagB").style.left=(paneWidth+15)+"px";
+  $("tagC").hidden=!triple;$("tagC").textContent=tag(right);
+  $("tagC").style.left=(2*paneWidth+15)+"px";
   $("zval").value=(+$("z").value).toFixed(2)+" m";
 }
 function redraw(){cancelAnimationFrame(frameRequest);frameRequest=requestAnimationFrame(render)}
@@ -216,6 +224,13 @@ function buildUI(){
     info+='<p class="muted">Clean scans and radar support only. Run the viewer on SSD1 to inspect XGBoost and R2 predictions.</p>';
     $("run").textContent="VoD validation · pre-localization gate";
   }else{
+    if(settings.preview){
+      info+='<div class="muted">This frame · fog → repair</div>';
+      info+=row("Fault-area IoU",pct(stats.rawFault)+" → "+pct(stats.repairedFault));
+      info+=row("Fault F@0.2 m",stats.faultF.map(pct).join(" → "));
+      info+=row("Beyond 30 m F@0.2 m",stats.farF.map(pct).join(" → "));
+      info+=row("Outside-fault FP",fmt(stats.outsideFP));
+    }
     info+='<div class="stat">Scene IoU <strong>'+pct(stats.rawIoU)+' → '+pct(stats.repairedIoU)+'</strong></div>';
     info+='<div class="muted">Radar support → XGBoost → eligible</div><b>'+[stats.support,stats.active,stats.eligible].map(fmt).join(" → ")+'</b>';
     info+=row("Hits / added",fmt(stats.hits)+" / "+fmt(stats.added))+bar(stats.hits,stats.added,legend.hit[1]);
@@ -232,6 +247,7 @@ function buildUI(){
          '<p class="muted">Raw → repaired · KITTI moderate R40</p>':'');
     }
     $("run").textContent="L4 training · EMA epoch "+settings.epoch+" · XGB ≥ "+settings.cutoff.toFixed(4)+" · R2 ≥ "+settings.threshold.toFixed(3);
+    if(settings.preview)$("run").textContent+=" · "+index.ids.length+" of "+settings.total+" inner validation frames. Future scans were used only for training targets.";
   }
   $("stats").innerHTML=info;
   $("layers").replaceChildren();
@@ -307,14 +323,17 @@ function controls(){
     const g=c.getContext("2d");g.fillStyle="#09131d";g.fillRect(0,0,c.width,c.height);g.drawImage(scene,0,0);g.drawImage(overlay,0,0);
     g.scale(dpr,dpr);g.font="13px system-ui";g.fillStyle="#e0f2ff";
     g.fillText("VoD   "+right.id+"    L"+right.level+"    "+$("tagA").textContent,12,23);
-    if(!$("tagB").hidden)g.fillText($("tagB").textContent,scene.clientWidth/2+12,23);
+    if(panes.length>1)g.fillText($("tagB").textContent,panes[1].t.x+12,23);
+    if(panes.length>2)g.fillText($("tagC").textContent,panes[2].t.x+12,23);
     let x=12,y=scene.clientHeight-14;
     for(const k of on){
       const [l,col]=legend[k];const w=g.measureText(l).width+20;
       if(x+w>scene.clientWidth){x=12;y-=20}
       g.fillStyle=col;g.fillText(l,x,y);x+=w;
     }
-    const a=document.createElement("a");a.href=c.toDataURL();a.download="VoD-"+right.id+"-L"+right.level+"-radar"+right.sweeps+".png";a.click();
+    const meta=index.arms[right.sweeps];
+    const suffix=meta.preview?"-future"+meta.future+"-ema"+meta.epoch:"";
+    const a=document.createElement("a");a.href=c.toDataURL();a.download="VoD-"+right.id+"-L"+right.level+"-radar"+right.sweeps+suffix+".png";a.click();
   };
   $("prev").onclick=()=>step(i-1);$("next").onclick=()=>step(i+1);
   $("fid").onchange=()=>{
@@ -340,6 +359,14 @@ async function start(){
     $("compare").querySelector('[value="measured"]').remove();$("condition").hidden=true;$("compare").value="other";
   }
   if(Object.keys(index.arms).length===1)$("compare").querySelector('[value="other"]').remove();
+  const meta=Object.values(index.arms)[0];
+  if(meta.preview){
+    $("title").textContent="R2 · EMA "+meta.epoch+" · L4 fog · future +"+meta.future;
+    document.title=$("title").textContent;
+    $("condition").hidden=true;
+    $("compare").add(new Option("Clean / fog / R2","triple"));
+    $("compare").value="triple";
+  }
   for(const n of [20,5])if(index.arms[n])$("arm").add(new Option(n+" sweeps",n));
   index.levels.forEach((v,j)=>$("fog").add(new Option(j?"L"+j+" · "+v:"L0 · clear",j)));
   $("fog").value=demo?"0":"4";

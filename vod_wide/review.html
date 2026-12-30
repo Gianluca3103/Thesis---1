@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VoD · R2 reconstruction review</title>
 <style>
+[hidden]{display:none!important}
 *{box-sizing:border-box} :root{color-scheme:dark;--line:#28333e;--muted:#9cabbc;--a:#64edd2;--ink:#edf5fa}
 body{margin:0;background:#0d141c;color:var(--ink);font:14px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 button,input,select{font:inherit;color:inherit;accent-color:var(--a)}
@@ -72,7 +73,7 @@ details{line-height:1.6}#notice[hidden], [hidden]{display:none!important}
 <div id="viewport">
 <canvas id="scene" aria-label="Orbitable 3D LiDAR and radar scene"></canvas>
 <canvas id="overlay"></canvas>
-<div class="tag" id="tagA"></div><div class="tag" id="tagB" hidden></div>
+<div class="tag" id="tagA"></div><div class="tag" id="tagB" hidden></div><div class="tag" id="tagC" hidden></div>
 <div id="probe" hidden></div>
 <div id="notice" role="status">Loading validation data…</div>
 <div class="row" id="camera"><button id="orbit">3D</button><button id="top">Top</button><button id="side">Side</button><button id="save">Save PNG</button></div>
