@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoD · R2 reconstruction review</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--line:#28333e;--muted:#9cabbc;--a:#64edd2;--ink:#edf5fa}
+body{margin:0;background:#0d141c;color:var(--ink);font:14px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+button,input,select{font:inherit;color:inherit;accent-color:var(--a)}
+button,select,input[type=text]{cursor:pointer;border:1px solid #35414d;border-radius:6px;padding:6px 10px;background:#17232e}
+input[type=text]{cursor:text;width:75px;text-align:center;font-family:monospace}
+button:hover,select:hover{border-color:#8194a7}button[aria-pressed=true]{color:var(--a);border-color:#337b79;background:#123335}
+button:disabled{opacity:.42;cursor:default}input[type=range]{margin:0;cursor:pointer;min-width:50px}
+label,.row,header,nav,footer,.stripe{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{padding:14px 20px;gap:14px;border-bottom:1px solid var(--line)}
+h1{font-size:17px;font-weight:600;letter-spacing:-.3px;margin:0 auto 0 0}
+.logo{background:var(--a);color:#08251f;letter-spacing:-.5px;border-radius:5px;font-weight:800;padding:4px 7px}
+label,.muted,footer{color:var(--muted);font-size:12px}
+select{font-size:13px;color:var(--ink)}
+nav{padding:11px 20px;font-size:13px;background:#101b25}
+nav input[type=range]{flex:1;min-width:90px}#pos{min-width:85px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 310px;border-block:1px solid var(--line)}
+aside{border-left:1px solid var(--line);overflow:auto;background:#111b25}
+section{padding:13px 15px;border-bottom:1px solid var(--line)}
+h2,.kicker{color:#abc0d2;font-size:10.5px;line-height:1.55;letter-spacing:1.3px;text-transform:uppercase;font-weight:650;margin:0 0 8px}
+#layers label{cursor:pointer;flex-wrap:nowrap;min-height:26px;font-size:13px;color:var(--ink)}
+#layers input{margin:0}i{height:9px;width:9px;border-radius:50%;display:inline-block}small{font-size:12px;color:var(--muted);margin-left:auto}
+#layers label:has(input:not(:checked)){color:#93a5b7}#layers label:has(input:not(:checked)) i{opacity:.55}
+#layers h2:not(:first-child){margin-top:13px}
+#viewport{min-width:0;position:relative;background:radial-gradient(ellipse at 50% 45%,#132431,#071019 76%);overflow:hidden}
+main,aside{height:calc(100dvh - 166px);min-height:570px}
+canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}
+#overlay{position:absolute;inset:0;pointer-events:none}
+#probe,#notice,.tag{position:absolute;border:1px solid #344655;border-radius:7px;background:#0b141eea;font-size:12px;padding:6px 10px;pointer-events:none}
+#probe{left:16px;bottom:15px;white-space:pre-line;max-width:90%}
+.tag{top:12px;left:15px;font-weight:600}#tagB{left:calc(50% + 15px)}
+#notice{left:50%;top:43%;transform:translate(-50%,-50%);padding:14px 18px;font-size:14px}
+#notice.error{border-color:salmon;color:#ffaea2;max-width:560px}
+#camera{position:absolute;bottom:15px;right:15px;font-size:12px}
+#camera button{background:#0d1924da}
+#stats{line-height:1.7;font-size:13px}
+#stats strong{font-size:18px;font-weight:550;letter-spacing:-.4px}
+#stats b{font-weight:550;color:var(--a)}
+.stat{display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+.bar{margin:5px 0 9px;display:flex;background:#243744;height:5px;border-radius:4px;overflow:hidden}
+#prefs label{justify-content:space-between;margin-top:8px}
+#prefs input{width:145px}summary{cursor:pointer;font-size:13px}
+p{margin:7px 0 0}#presets{display:flex;gap:5px;flex-wrap:wrap}#presets button{font-size:12px;padding:6px 9px}
+footer{padding:10px 18px;justify-content:space-between}
+details{line-height:1.6}#notice[hidden], [hidden]{display:none!important}
+@media(max-width:930px){main{grid-template-columns:1fr;height:auto}aside{border:0;min-height:0;height:auto;display:grid;grid-template-columns:1fr 1fr}#viewport{height:64vh;min-height:420px}#layers{grid-row:span 2}#probe{bottom:56px}nav,header{padding:10px}#presets{width:100%}}
+@media(max-width:560px){aside{display:block}#pos{min-width:0}.tag{font-size:10px}header{gap:7px}}
+</style>
+</head>
+<body>
+<header>
+<span class="logo">VoD</span><h1 id="title">R2 reconstruction review</h1>
+<label>History <select id="arm"></select></label>
+<label id="condition">LiDAR <select id="fog"></select></label>
+<label>Compare <select id="compare"><option value="">Single view</option><option value="measured">Input on left</option><option value="clean">Clean on left</option><option value="other">Other stack</option></select></label>
+</header>
+<nav>
+<button id="prev" title="Previous frame (←)">←</button>
+<label>Frame <input id="fid" type="text" inputmode="numeric" maxlength="5" list="available" aria-label="VoD frame ID"></label><datalist id="available"></datalist>
+<button id="next" title="Next frame (→)">→</button>
+<span id="pos" class="muted"></span><input id="timeline" type="range" min="0" aria-label="Validation index">
+<div id="presets"></div>
+</nav>
+<main>
+<div id="viewport">
+<canvas id="scene" aria-label="Orbitable 3D LiDAR and radar scene"></canvas>
+<canvas id="overlay"></canvas>
+<div class="tag" id="tagA"></div><div class="tag" id="tagB" hidden></div>
+<div id="probe" hidden></div>
+<div id="notice" role="status">Loading validation data…</div>
+<div class="row" id="camera"><button id="orbit">3D</button><button id="top">Top</button><button id="side">Side</button><button id="save">Save PNG</button></div>
+</div>
+<aside>
+<section id="stats"></section>
+<section id="layers"></section>
+<section id="aggregate" hidden></section>
+<section id="prefs"><h2>Display</h2>
+<label>Point size <input id="size" type="range" min="4" max="26" value="10"></label>
+<label>Gate opacity <input id="opacity" type="range" min="1" max="70" value="16"></label>
+<label>Min Z <output id="zval"></output><input id="z" type="range" min="-3" max="1.75" step=".05" value="-3"></label>
+<label><input type="checkbox" id="grid" checked>5 m grid and axes</label>
+</section>
+<section class="muted"><details><summary>How to read this view</summary><div id="guide"></div></details><p id="run"></p></section>
+</aside>
+</main>
+<footer><span>Drag to orbit · Shift + drag to pan · Wheel to zoom · Click to inspect · Double-click to centre</span><span id="meta"></span></footer>
+<script src="/review.js"></script>
+</body></html>
