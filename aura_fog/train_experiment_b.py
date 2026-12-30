@@ -71,7 +71,7 @@ class FogRows(torch.utils.data.Dataset):
 
 
 def loader(args, split):
-    dataset = FogRows(args.fog, args.cache, split)
+    dataset = getattr(args, "dataset", FogRows)(args.fog, args.cache, split)
     train = split == "train"
     sampler = RandomSampler(dataset, replacement=False, generator=torch.Generator()) if train else None
     return DataLoader(dataset, batch_size=4 if train else 2, num_workers=args.workers,
@@ -90,14 +90,21 @@ def main(args):
     latest, best_path, result = (folder/k for k in ("last.ckpt", "best_fault_area.ckpt", "results.json"))
     ready = read(args.cache/"ready.json")
     cutoff = ready["cutoff"]/SCALE
-    settings = parameters(args.work)
+    settings = getattr(args, "settings", None) or parameters(args.work)
+    name = getattr(args, "label", "Fog B")
+    radius = ready["plan"].get("radius_m", 1.6)
     decoder, conditioner, base, opt, alpha, identity = build_spconv(settings, device)
-    identity["storage"] = "fog_B_fixed_aeva20"
+    identity["storage"] = getattr(args, "storage", "fog_B_fixed_aeva20")
     identity["training"].update(input_channels=277, fault_probability="fog_XGB_scene_oof",
-        min_voxels=6, radius_m=1.6, cutoff=cutoff, selection="EMA_fault_area_iou_at_0.5",
+        min_voxels=6, radius_m=radius, cutoff=cutoff, selection="EMA_fault_area_iou_at_0.5",
         max_epochs=MAX_EPOCHS, patience=PATIENCE, gate_plan=sha256(args.cache/"ready.json"),
         assignments=ready["plan"]["assignments"], implementation=[sha256(Path(__file__).with_name(k+".py"))
         for k in ("train_experiment_b","experiment_b_eval","radius_model","radius_eval","run_radius")])
+    if "level" in ready["plan"]:
+        identity["training"].update(radar_sweeps=ready["plan"]["radar_sweeps"],
+            fog_level=ready["plan"]["level"], conditioning_radius_m=ready["plan"]["conditioning_radius_m"],
+            activation_checkpoint=settings.activation_checkpoint,
+            rows_sha256=sha256(Path(__file__).with_name("l4_train.py")))
     net = ProbabilityR2(base)
     fast = FaultInputs(conditioner.eval(), batched=True)
     decoder.eval()
@@ -116,7 +123,7 @@ def main(args):
         _atomic(folder/"history.json", _json(history))
     else:
         require(not best_path.exists() and not result.exists(), "Missing resume checkpoint")
-    print(f"Fog B | R2 from scratch | XGBoost @{cutoff:.4f} | 1.6 m | EMA validation fault-area IoU @0.5"
+    print(f"{name} | R2 from scratch | XGBoost @{cutoff:.4f} | {radius} m | EMA validation fault-area IoU @0.5"
           f" | {len(history)}/{MAX_EPOCHS} epochs completed, patience {PATIENCE}")
 
     def stopped():
@@ -134,10 +141,14 @@ def main(args):
         torch.manual_seed(SEED+epoch)
         train.sampler.generator.manual_seed(SEED+epoch)
         started = time.monotonic()
-        stream = batches(train, opt, args.sites)
+        source = train
+        if "level" in ready["plan"]:
+            nonempty = ([r for r in rows if len(r["fine_zyx"])] for rows in train)
+            source = (batch for batch in nonempty if batch)
+        stream = batches(source, opt, args.sites)
         try:
             stats = core._epoch(stream, decoder, net, optimizer, alpha, device, opt, epoch,
-                    label=f"Fog B train {epoch:02d}", conditioner=fast, batch_total=len(train), timing_limit=0)
+                    label=f"{name} train {epoch:02d}", conditioner=fast, batch_total=len(train), timing_limit=0)
         finally:
             stream.close()
         scores = evaluate(val, ema, decoder, fast, alpha, opt, device)
@@ -155,9 +166,11 @@ def main(args):
         if improved:
             atomic_checkpoint(best_path, best)
         _atomic(folder/"history.json", _json(history))
-        print(f"Fog B epoch {epoch} | train MSE {stats['x0_mse']:.5f} WBCE {stats['generated_bce']:.5f}"
+        extra = (f"L0 false additions {r['groups']['L0']['false_additions']:,}" if "L0" in r["groups"]
+                 else f"in-gate NG {r['in_gate_ng_iou'] or 0:.3%} | gate recall {r['gate_recall']:.3%}")
+        print(f"{name} epoch {epoch} | train MSE {stats['x0_mse']:.5f} WBCE {stats['generated_bce']:.5f}"
               f" | val MSE {scores['x0_mse']:.5f} WBCE {scores['wbce']:.5f} | EMA @0.5 scene {r['scene_iou']:.3%}"
-              f" fault {metric:.3%} | L0 false additions {r['groups']['L0']['false_additions']:,}"
+              f" fault {metric:.3%} | {extra}"
               f" | best {best['score']:.3%} epoch {best['epoch']} | stale {epoch-best['epoch']}/{PATIENCE}"
               f" | {time.monotonic()-started:.1f}s")
 

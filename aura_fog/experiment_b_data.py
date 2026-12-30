@@ -172,10 +172,14 @@ def features(healthy, rows, x, indices):
     return np.stack([healthy.features(int(rows[i][1])%2, x[i]) for i in indices]).reshape(-1,len(FEATURES))
 
 
-def fit(rows, x, y, indices, workers):
+def fit(rows, x, y, indices, workers, reference=None):
     healthy = Healthy(GRID)
     for i in indices:
-        if rows[i][3] == 0:
+        if reference is not None:
+            # L4-only training uses the paired clear scans for the fit fold's
+            # reference profile only. The classifier still receives L4 inputs.
+            healthy.update(int(rows[i][1])%2, reference[i])
+        elif rows[i][3] == 0:
             healthy.update(int(rows[i][1])%2, x[i])
     healthy.finish()
     model = Fusion()
@@ -193,10 +197,17 @@ def tile_cutoff(p, y, intact):
     hist = np.zeros((1,5,SCALE+2), np.int64)
     for j, mask in enumerate((y, ~y, intact)):
         hist[0,j] = np.bincount(bins[mask.ravel()], minlength=SCALE+2)
-    return select(hist)["iou"]
+    if intact.any():
+        return select(hist)["iou"]
+    # In severe fog there need not be any intact occupied tiles. Tile IoU
+    # remains defined even though the intact-surface budget metrics do not.
+    require(y.any(), "No affected validation tiles")
+    tp, fp = hist[0,:2,::-1].cumsum(axis=1)[:,::-1]
+    score = tp / (tp[0]+fp)
+    return int(np.flatnonzero(score[1:] == score[1:].max())[-1]+1)
 
 
-def localize(out, splits, workers):
+def localize(out, splits, workers, reference=None):
     """Fit on assigned levels only, including the clear reference for each fold."""
     train = splits["train"]
     folds = scene_folds(r[2] for r in train)
@@ -209,13 +220,13 @@ def localize(out, splits, workers):
         path = out/f"heldout-{j}.npy"
         if not path.exists():
             print(f"Fog XGBoost fold {j+1}/{FOLDS} | {len(fit_idx)} train, {len(hold)} held out")
-            healthy, model = fit(train, x, y, fit_idx, workers)
+            healthy, model = fit(train, x, y, fit_idx, workers, reference)
             save_array(path, predict(healthy, model, train, x, hold))
         p[hold] = np.load(path,allow_pickle=False)
     require(np.isfinite(p).all(), "Incomplete cross-fitted predictions")
     save_array(out/"train.npy",p)
     print("Fitting fog XGBoost on all assigned training views")
-    healthy, model = fit(train, x, y, np.arange(len(train)), workers)
+    healthy, model = fit(train, x, y, np.arange(len(train)), workers, reference)
     model.save(out, healthy)
     for split in ("val","test"):
         rows = splits[split]

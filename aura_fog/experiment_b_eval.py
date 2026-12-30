@@ -69,8 +69,16 @@ def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, sel
     details = []
     loss = np.zeros(4)
     hist = np.zeros((len(NAMES), 1001), np.int64)
-    for rows in tqdm(loader, desc="Fog B EMA "+split, unit="batch"):
-        predictions, batch_loss = safe_inference(rows, net, decoder, fast, alpha, opt, device, split=="val")
+    for rows in tqdm(loader, desc=getattr(loader.dataset,"label","Fog B")+" EMA "+split, unit="batch"):
+        # A five-sweep view can have no radar at all. Score it as unchanged
+        # without sending an empty cloud to the radar encoder.
+        active = [r for r in rows if "fine_zyx" not in r or len(r["fine_zyx"])]
+        if active:
+            pred, batch_loss = safe_inference(active, net, decoder, fast, alpha, opt, device, split=="val")
+        else:
+            pred, batch_loss = [], (0.,0.,0,0)
+        by_frame = {r["frame_id"]:v for r,v in zip(active,pred,strict=True)}
+        predictions = [by_frame.get(r["frame_id"], (np.empty(0,"f4"),np.empty(0,bool))) for r in rows]
         loss += batch_loss
         for row, (p, allowed) in zip(rows, predictions):
             fixed, valid, flags = row["labels"]
