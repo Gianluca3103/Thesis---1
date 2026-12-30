@@ -35,7 +35,14 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}canvas
 .corner button{padding:4px 9px;background:#132433}
 .bar{border-top:1px solid var(--line);gap:14px}
 #depth{flex:1}#future{font-size:15px;min-width:112px;color:var(--a);font-weight:600}
-#legend{gap:16px;padding:10px 20px 11px;background:var(--panel);border-bottom:1px solid var(--line)}
+#legend{gap:14px;padding:8px 20px 9px;background:var(--panel);border-bottom:1px solid var(--line)}
+#swatches{gap:4px}#swatches button{display:inline-flex;align-items:center;gap:6px;padding:5px 7px;font-size:12px}
+#swatches button[aria-pressed=true]{border-color:#344858;background:#122231}
+#swatches button[aria-pressed=false]{background:transparent;color:var(--sub);text-decoration:line-through}
+#swatches button[aria-pressed=false] i{background:transparent;border:1px solid var(--color)}
+#swatches button:disabled{opacity:.3}#swatches button:hover:not(:disabled){border-color:var(--color)}
+#swatches i{width:11px;height:11px;background:var(--color)}
+#showAll{padding:5px 8px;font-size:12px}
 #legend label{cursor:pointer;gap:5px;color:var(--fg)}#legend input{margin:0}
 i{border-radius:50%;width:9px;height:9px}
 #gain{color:var(--a);font-weight:600;margin-right:auto}
@@ -70,9 +77,8 @@ i{border-radius:50%;width:9px;height:9px}
 <div class="buttons" id="jump"><button data-n="0">Current</button><button data-n="5">+5</button><button data-n="10">+10</button></div>
 <span id="window" class="muted"></span></div>
 <div class="row" id="legend">
-<label><input id="base" type="checkbox" checked><i style="background:var(--base)"></i>Current</label>
-<label><input id="early" type="checkbox" checked><i style="background:var(--a)"></i>+1 to +5</label>
-<label><input id="late" type="checkbox" checked><i style="background:var(--b)"></i>+6 to +10</label>
+<div class="row" id="swatches" role="group" aria-label="Toggle individual scans in the stack pane"></div>
+<button id="showAll" title="Restore all scans in the selected window">Show all</button>
 <span id="gain"></span>
 <label>Size <input id="size" type="range" min="6" max="40" value="13"></label>
 <label>Min Z <output id="zval"></output><input id="z" type="range" min="-3" max="1.75" step=".05" value="-3"></label>
@@ -86,7 +92,11 @@ i{border-radius:50%;width:9px;height:9px}
 const $=id=>document.getElementById(id),fmt=n=>n.toLocaleString("en-US");
 const scene=$("scene"),gl=scene.getContext("webgl",{antialias:true,preserveDrawingBuffer:true});
 const ctx=gl?null:scene.getContext("2d");
-const colors=["#c2d7ee","#53ebcb","#ffb36b","#233d50"];
+// Fixed by frame offset, shared by both panes, all display modes and PNGs.
+const colors=["#edf4ff","#25dfd0","#ff8c35","#a585ff","#a6eb3d","#ff579e",
+              "#51baff","#ffda42","#29de75","#ff534a","#ed89ff"];
+const frameLabel=j=>j?"+"+j:"Current";
+const enabled=colors.map(()=>true);
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],add=(a,b,f)=>a.map((v,k)=>v+b[k]*f);
 let ids=[],data=null,index=0,key="points",requested=10,revision=0,panes=[],pending,pointer;
 let center=[25.6,0,-.8],yaw=.15,pitch=.68,zoom=1,program,vars={},dpr=1;
@@ -127,9 +137,9 @@ function setup(){
 }
 function draw(t,l,k){
   const {p}=l;if(!p.length)return;
-  const lines=k===3,low=lines?-5:+$("z").value,r2=lines||!$("far").checked?0:900;
+  const lines=l===floor,low=lines?-5:+$("z").value,r2=lines||!$("far").checked?0:900;
   const size=+$("size").value/10*(key==="points"?1:1.55)*Math.min(3,Math.sqrt(zoom));
-  const color=colors[k];
+  const color=lines?"#233d50":colors[k];
   if(gl){
     if(!l.buf){l.buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,l.buf);gl.bufferData(gl.ARRAY_BUFFER,p,gl.STATIC_DRAW)}
     else gl.bindBuffer(gl.ARRAY_BUFFER,l.buf);
@@ -172,18 +182,18 @@ function render(){
       gl.uniform3fv(vars.u,u.map(q=>2*q*scale/span));gl.uniform3fv(vars.v,v.map(q=>2*q*scale/h));
       gl.uniform3fv(vars.w,z);gl.uniform3fv(vars.o,center);
     }else{ctx.save();ctx.beginPath();ctx.rect(x,0,span,h);ctx.clip()}
-    if($("grid").checked)draw(t,floor,3);
+    if($("grid").checked)draw(t,floor);
     let count=0,gain=0;
     for(let j=0;j<=n;j++){
-      const group=!j?0:j<=5?1:2;
-      if(label==="b"&&!$(["base","early","late"][group]).checked)continue;
+      if(label==="b"&&!enabled[j])continue;
       const l=data.arrays[j][key];
       const num=far?l.far:l.p.length/3;
       count+=num;if(j)gain+=num;
-      draw(t,l,group);t.layers.push([j,l.p]);
+      draw(t,l,j);t.layers.push([j,l.p]);
     }
     if(ctx)ctx.restore();
-    $(label).innerHTML=(n?"Current + "+n:"Current scan")+'<span>'+fmt(count)+(key==="points"?" points":" voxels")+'</span>';
+    const title=t.layers.length===n+1?(n?"Current + "+n:"Current scan"):t.layers.length+" of "+(n+1)+" scans";
+    $(label).innerHTML=title+' <span>'+fmt(count)+(key==="points"?" points":" voxels")+'</span>';
     if(label==="b")$("gain").textContent="+"+fmt(gain)+(key==="points"?" returns":" voxels");
   }
   if(split)paint(0,Math.min(ref,max),"a");
@@ -191,6 +201,12 @@ function render(){
   $("zval").textContent=(+$("z").value).toFixed(2)+" m";
   $("future").textContent=(depth+1)+(depth?" scans":" scan")+" · +"+depth;
   $("window").textContent=data.id+(depth?" → "+data.frames[depth]:"");
+  Array.from($("swatches").children).forEach((b,j)=>{
+    b.disabled=j>depth;
+    b.setAttribute("aria-pressed",enabled[j]);
+    b.title=data.frames[j]?"Frame "+data.frames[j]+" · "+(b.disabled?"Increase the stack depth":"Toggle in stack · Shift-click to isolate"):"Outside this window";
+  });
+  $("showAll").disabled=enabled.every(Boolean);
   document.querySelectorAll("[data-n]").forEach(b=>{b.disabled=+b.dataset.n>max;b.setAttribute("aria-pressed",+b.dataset.n===depth)});
   document.querySelectorAll("[data-key]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.key===key));
   const status=data.checked?"Cache verified":"On-demand preview";
@@ -212,6 +228,7 @@ function inspect(x,y,focus){
   }
   $("probe").hidden=!hit;
   if(hit){
+    $("probe").style.color=colors[age];
     $("probe").textContent=data.frames[age]+" · t+"+age+" · XYZ   "+hit.map(q=>q.toFixed(2)).join("   ")+" m";
     if(focus){center=hit;zoom=Math.max(zoom,3);redraw()}
   }
@@ -267,15 +284,39 @@ function controls(){
   $("depth").oninput=()=>{requested=+$("depth").value;$("probe").hidden=true;redraw()};
   document.querySelectorAll("[data-n]").forEach(b=>b.onclick=()=>{$("depth").value=b.dataset.n;$("depth").oninput()});
   document.querySelectorAll("[data-key]").forEach(b=>b.onclick=()=>{key=b.dataset.key;$("probe").hidden=true;redraw()});
-  for(const name of ["compare","size","z","base","early","late","far","grid"])$(name).oninput=()=>{$("probe").hidden=true;redraw()};
+  colors.forEach((color,j)=>{
+    const b=document.createElement("button");
+    b.style.setProperty("--color",color);
+    b.append(document.createElement("i"),frameLabel(j));
+    b.onclick=e=>{
+      if(e.shiftKey){enabled.fill(false);enabled[j]=true}
+      else enabled[j]=!enabled[j];
+      $("probe").hidden=true;redraw();
+    };
+    $("swatches").append(b);
+  });
+  $("showAll").onclick=()=>{enabled.fill(true);$("probe").hidden=true;redraw()};
+  for(const name of ["compare","size","z","far","grid"])$(name).oninput=()=>{$("probe").hidden=true;redraw()};
   $("save").onclick=()=>{
     if(!data)return;
-    const c=document.createElement("canvas");c.width=scene.width;c.height=scene.height;
+    render();
+    const entries=[...new Set(panes.flatMap(t=>t.layers.map(([j])=>j)))].sort((a,b)=>a-b);
+    const cols=Math.max(1,Math.floor((scene.clientWidth-16)/114));
+    const c=document.createElement("canvas");c.width=scene.width;
+    c.height=scene.height+Math.ceil(dpr*(12+24*Math.ceil(entries.length/cols)));
     const g=c.getContext("2d");g.fillStyle="#07131e";g.fillRect(0,0,c.width,c.height);g.drawImage(scene,0,0);
     g.scale(dpr,dpr);g.font="13px system-ui";g.fillStyle="white";
     const title="VoD "+data.id+" · "+document.querySelector('[data-key="'+key+'"]').textContent+" · ";
-    if(!$("a").hidden)g.fillText(title+$("a").innerText.replace("\n"," "),14,26);
-    g.fillText(title+$("b").innerText.replace("\n"," "),($("a").hidden?0:scene.clientWidth/2)+14,26);
+    const caption=label=>title+$(label).firstChild.textContent.trim()+" · "+$(label).lastChild.textContent;
+    const width=scene.clientWidth/($("a").hidden?1:2);
+    if(!$("a").hidden)g.fillText(caption("a"),14,26,width-28);
+    g.fillText(caption("b"),scene.clientWidth-width+14,26,width-28);
+    g.font="12px system-ui";
+    entries.forEach((j,i)=>{
+      const x=14+(i%cols)*114,y=scene.clientHeight+21+Math.floor(i/cols)*24;
+      g.fillStyle=colors[j];g.fillRect(x,y-9,10,10);
+      g.fillText("t+"+j+"  "+data.frames[j],x+15,y);
+    });
     const a=document.createElement("a");a.href=c.toDataURL();a.download="VoD-"+data.id+"-"+key+"-plus"+$("depth").value+".png";a.click();
   };
   document.onkeydown=e=>{
