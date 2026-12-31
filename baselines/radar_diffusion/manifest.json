@@ -1,0 +1,15 @@
+{
+  "paper": "ICRA 2024 Luan et al. https://arxiv.org/abs/2404.06012v1",
+  "status": "Unofficial reconstruction. No verified author source, supplement with implementation, VoD weights or matching third-party reproduction found. Excludes ZJU FAST Lab.",
+  "official": null,
+  "repo": "Algolzw/image-restoration-sde",
+  "commit": "2598d73cde3a1e2cf78c4ba4923414e1f4b90393",
+  "weights": {},
+  "original": "VoD 7831/635 (IDs unspecified), RadarHD separate. Five radar frames. LiDAR Patchwork++ removal. Radar coordinates lateral [-15,15), forward [0,30), height [-0.8,1.7), highest z in 256² BEV. Mean reverting SDE, sigma 50, gamma_i=1, Eq 13 target + 2 blank reverse-step residual. Lion 4e-5, batch 8, epochs unknown.",
+  "adaptation": "IR-SDE ConditionalUNet 1 channel nf64 depth4, cosine T100 eps .01, L1 masked sums averaged over all pixels, gamma=-0.8, 8-bit height normalized to 0..1, decode above 0.5/255 at pixel centers. These and 50 epochs are declared assumptions. Patchwork++ optional faithful target. Default restoration includes ground. Reverse sampled once per frame independently of degradation.",
+  "lr": 0.00004,
+  "batch": 8,
+  "epochs": 50,
+  "steps": 100,
+  "protocol": "VoD restoration-v1. See docs/protocol.md for split, ground, supervision and region changes. No split-verified VoD checkpoint located."
+}

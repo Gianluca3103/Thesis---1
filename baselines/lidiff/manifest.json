@@ -1,0 +1,24 @@
+{
+  "paper": "CVPR 2024 https://arxiv.org/abs/2403.13470",
+  "repo": "PRBonn/LiDiff",
+  "commit": "570e73c5c8200813adf834822f0151f12dcef105",
+  "weights": {
+    "diff_net.ckpt": [
+      "https://www.ipb.uni-bonn.de/html/projects/lidiff/diff_net.ckpt",
+      392533172
+    ],
+    "refine_net.ckpt": [
+      "https://www.ipb.uni-bonn.de/html/projects/lidiff/refine_net.ckpt",
+      260928079
+    ]
+  },
+  "original": "SemanticKITTI 00–07,09,10 vs 08, accumulated maps within 50m, no additional ground filter. MinkGlobalEnc/MinkUNetDiff .05m, 180k/18k, noise MSE + 5 mean/std regularization, classifier-free .1 guidance 6. 1000 linear betas .000035–.007, DPM-Solver++ 50. Adam .0001 batch 2 20 epochs halve every 5. Separate MinkUNet 6x jittered refinement, PyTorch3D Chamfer, Adam .0001 batch 8 5 epochs.",
+  "adaptation": "Single clean frame replaces accumulated map. Repeat sparse frames before collation, clean jitter for refinement, no privileged completion targets in inference. Both outputs use the released pipeline.",
+  "batch": 2,
+  "epochs": 20,
+  "lr": 0.0001,
+  "steps": 50,
+  "refine_batch": 8,
+  "refine_epochs": 5,
+  "protocol": "VoD restoration-v1. See docs/protocol.md for split, ground, supervision and region changes. No split-verified VoD checkpoint located."
+}

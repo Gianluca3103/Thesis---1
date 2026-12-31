@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Read-only access to existing datasets and reconstruction source.
+set -euo pipefail
+ssd=/mnt/3D10B36523559581
+mountpoint -q "$ssd" || { echo "SSD1 is not mounted"; exit 1; }
+base="$ssd/Gianluca"
+root="$base/VoD_Fog_Official_L4DR"
+src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+out="$root/geometric_benchmarks_v1"
+action=${1:-pilot}
+if (( $# )); then shift; fi
+staged="$root/experiment_A_l4dr_L4_only_v1/r2-source"
+[[ -s "$staged/vod_fog/cache.py" ]] || { echo "Missing wide R2 source $staged"; exit 1; }
+[[ "$(realpath -m "$out")" == "$(realpath "$ssd")/"* ]] || exit 1
+mkdir -p "$out"/{runtime,logs}
+export TMPDIR=/dev/shm TEMP=/dev/shm TMP=/dev/shm
+if [[ -n "${BENCH_PY:-}" ]]; then
+    exe=$BENCH_PY
+else
+    source "$base/stage2-clean/env.sh"
+    exe=$STAGE2_PY
+fi
+export OUT="$out" SOURCE5="$root/experiment_A_l4dr_L4_only_v1/radar5"
+export VOD="$ssd/View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBLIC"
+export PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+export TMPDIR=/dev/shm TEMP=/dev/shm TMP=/dev/shm
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
+export XDG_CACHE_HOME="$OUT/runtime" TORCH_HOME="$OUT/runtime/torch"
+export CUDA_CACHE_PATH="$OUT/runtime/cuda" NUMBA_CACHE_DIR="$OUT/runtime/numba"
+export MPLCONFIGDIR="$OUT/runtime/mpl" GIT_TERMINAL_PROMPT=0
+export PYTHONPATH="$staged:$src:$OUT/runtime/deps"
+cd "$out"
+exec 8>>"$OUT/job.lock"
+flock -n 8 || { echo "Another geometry job is active"; exit 1; }
+df -h "$out" /dev/shm
+free=$(df -Pk "$out" | awk 'END {print $4}')
+(( free > 5242880 )) || { echo "Less than 5 GiB free"; exit 1; }
+"$exe" --version
+case "$action" in
+    train|infer|smoke)
+        exec 9>>"$root/experiment-A.lock"
+        flock -n 9 || { echo "Waiting for existing GPU job"; flock 9; }
+        nvidia-smi --query-gpu=name,memory.free --format=csv
+        ;;
+    test) exec "$exe" -m unittest discover -s "$src/baselines/tests" -v ;;
+esac
+if [[ "$action" == train && "${GPUS:-1}" -gt 1 ]]; then
+    exec "$exe" -m torch.distributed.run --standalone --nproc_per_node="$GPUS" -m baselines.run train "$@"
+fi
+exec "$exe" -u -m baselines.run "$action" "$@"

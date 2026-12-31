@@ -1,0 +1,8 @@
+{
+  "paper": "Electronics Letters https://doi.org/10.1049/ell2.70568",
+  "repo": null,
+  "commit": null,
+  "weights": {},
+  "status": "Blocked. No verified official repository or VoD checkpoint located. Reconstruction-only dual-view radar component requested. Exact architecture, loss, optimizer, LR, batch, epochs, filtering, split, region and reconstruction parameters unverified. No substitute.",
+  "protocol": "VoD restoration-v1. See docs/protocol.md for split, ground, supervision and region changes. No split-verified VoD checkpoint located."
+}

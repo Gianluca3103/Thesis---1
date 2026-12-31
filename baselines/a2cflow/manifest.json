@@ -1,0 +1,24 @@
+{
+  "paper": "RA-L 2026 https://arxiv.org/abs/2612.10841v1",
+  "repo": "bonjour-npy/A2CFlow",
+  "commit": "be4c32358cfc67c9325facd107777919494febac",
+  "weights": {
+    "a2cflow-teacher.pt": [
+      "https://github.com/bonjour-npy/A2CFlow/releases/download/v1.0.0/a2cflow-teacher.pt",
+      324271125,
+      "cd653e5da3976b7188b37cbc1b3bd74194958e12d16531f91db4131bfcf9928a"
+    ],
+    "a2cflow-student.pt": [
+      "https://github.com/bonjour-npy/A2CFlow/releases/download/v1.0.0/a2cflow-student.pt",
+      324271125,
+      "f7da245000367c5e6ce5d4e6433b89d0abc20bd3e5b717eb023d002ec2a219e0"
+    ]
+  },
+  "original": "Adverse-KITTI holdouts 00/05/10/15. All ground. 64x1024 nearest depth and reflectance, 1.45–80m. HDiT 128, flow velocity MSE, RAFS 256 Euler steps. ReFlow OT-CFM then two-step student pseudo-Huber. TrainConfig AdamW .0001 batch 8, 320k steps incl 10k warmup cosine, EMA .995.",
+  "adaptation": "VoD XYZI mapped to released Velodyne 64 lattice. Approximate angular rays. Teacher, single-GPU ReFlow and distillation with cached parent EMA endpoints per frame and fog level. Released teacher and student for zero shot.",
+  "lr": 0.0001,
+  "batch": 8,
+  "updates": 320000,
+  "steps": 256,
+  "protocol": "VoD restoration-v1. See docs/protocol.md for split, ground, supervision and region changes. No split-verified VoD checkpoint located."
+}

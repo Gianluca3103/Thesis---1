@@ -1,0 +1,24 @@
+{
+  "seed": 3103,
+  "buffer": 19,
+  "development_from": 9518,
+  "train_sha256": "ae850084706801f1ce092846cf882478d034f12037cf5611b834a08ba1a66481",
+  "val_sha256": "69edaa24ce83570f43f646b74d38c2aefe20dfe85767e8bf9d9258815f38f5a0",
+  "fog": {
+    "L0": "clear",
+    "L1": "0.030",
+    "L2": "0.060",
+    "L3": "0.100",
+    "L4": "0.200",
+    "beta005": "0.005",
+    "beta010": "0.010",
+    "beta020": "0.020"
+  },
+  "train_levels": [
+    "L1",
+    "L2",
+    "L3",
+    "L4"
+  ],
+  "repair_deficit": 0.5
+}

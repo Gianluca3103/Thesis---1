@@ -1,0 +1,19 @@
+{
+  "paper": "CVPR 2026 https://arxiv.org/abs/2606.03915",
+  "repo": "AFARI-Research/PatchScene",
+  "commit": "49de6d848663956e57cdd2f95d3b364e7a7afbe6",
+  "weights": {
+    "epoch=99.ckpt": [
+      "https://drive.google.com/drive/folders/1n0qbbaoHPn98z7ad6McuhpNIzgQbLH-Y",
+      951132653,
+      "1_yxKzjf-fF5V5h_9ATedcpe-i4NWkfLv"
+    ]
+  },
+  "original": "SemanticKITTI train 00–07,09,10, validation 08. Accumulated maps, no additional ground filter. 100x100x7.5 m, 128x128x48 random crops at .15625 m, position conditioning, linear log SNR, x0 MSE, mask .5, EMA .999, AdamW .0004 batch 14, config 1000 epochs, released epoch 99. Ring_Spread_V2 50 steps.",
+  "adaptation": "Single clean frame replaces map. Reuse released annular generation, overlapping patch fusion and spatial position. Independent frames, no temporal propagation or clean conditioning. Upstream optional temporal guidance is unset. No license file observed, fetch from author only.",
+  "batch": 14,
+  "lr": 0.0004,
+  "epochs": 1000,
+  "steps": 50,
+  "protocol": "VoD restoration-v1. See docs/protocol.md for split, ground, supervision and region changes. No split-verified VoD checkpoint located."
+}
