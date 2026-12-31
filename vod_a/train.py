@@ -30,7 +30,9 @@ def xyz(keys):
 
 
 class FogRows(torch.utils.data.Dataset):
-    def __init__(self, cache, split, restriction=None, extra_targets=None):
+    def __init__(self, cache, split, restriction=None, extra_targets=None, include_ground=False):
+        require(not include_ground or extra_targets is None, "Use a single reference for ground supervision")
+        self.include_ground = include_ground
         require(extra_targets is None or split=="train", "Future scans are training targets only")
         self.extra_targets = extra_targets
         self.restriction = restriction
@@ -67,7 +69,7 @@ class FogRows(torch.utils.data.Dataset):
             if self.extra_targets is not None:
                 target, ng = self.extra_targets(fid,target,ng)
             # Pinned R2 uses even numeric IDs for the front view.
-            row.update(frame_id=str(2*int(fid)), radar_target_xyz=xyz(ng),
+            row.update(frame_id=str(2*int(fid)), radar_target_xyz=xyz(target if self.include_ground else ng),
                        filtered_radar=torch.from_numpy(data["radar"]))
             if self.split=="train":
                 row["full_clean_xyz"] = xyz(target)
@@ -80,12 +82,35 @@ class FogRows(torch.utils.data.Dataset):
 def loader(args, split):
     train = split == "train"
     dataset = FogRows(args.cache, split, getattr(args, "restriction", None),
-                      getattr(args, "extra_targets", None) if train else None)
+                      getattr(args, "extra_targets", None) if train else None,
+                      include_ground=getattr(args, "include_ground", False))
     sampler = RandomSampler(dataset, replacement=False, generator=torch.Generator()) if train else None
     return DataLoader(dataset, batch_size=4 if train else getattr(args, "val_batch", 2), num_workers=args.workers,
                       sampler=sampler, collate_fn=as_rows, worker_init_fn=worker_sockets,
                       drop_last=False, pin_memory=True, persistent_workers=args.workers>0 and split!="test",
                       prefetch_factor=1 if args.workers else None)
+
+
+def enable_ground(opt, identity, digest):
+    from models.radar_lidar_stage2.radar_ground_targets import RadarReconstruction
+    require(digest and opt.ground_reconstruction.remove_ground_from_target,
+            "Expected the original non-ground R2 settings")
+    opt.ground_reconstruction = RadarReconstruction.ablation("A")
+    require(not opt.ground_reconstruction.remove_ground_from_target and
+            opt.ground_reconstruction.active_penalty == 0, "Ground suppression still enabled")
+    identity["training"].update(ground_ablation="A", full_ground_supervision=digest)
+
+
+def compare_baseline(identity, baseline):
+    for k in ("architecture", "widths", "diffusion_channels", "lr", "lidar_checkpoint_sha256",
+              "faulty_lidar_checkpoint_sha256", "radar_checkpoint_sha256"):
+        require(identity[k] == baseline[k], "Different epoch-26 setting: "+k)
+    def settings_of(item):
+        return {k:v for k,v in item["training"].items()
+                if k not in ("ground_ablation", "implementation", "full_ground_supervision")}
+    current, old = map(settings_of,(identity,baseline))
+    changed = sorted(k for k in current.keys() | old.keys() if current.get(k) != old.get(k))
+    require(not changed, "Different epoch-26 parameters: "+str(changed))
 
 
 def main(args):
@@ -110,6 +135,10 @@ def main(args):
         assignments=ready["plan"]["assignments"], implementation=sha256(Path(__file__)))
     identity['frozen_encoder_source'] = identity['dataset']
     identity['dataset'] = ready['plan']['assignments']
+    if getattr(args, "include_ground", False):
+        enable_ground(opt, identity, args.ground_digest)
+        compare_baseline(identity,args.baseline)
+        print("Ground included in clean x0 and WBCE targets | no ground suppression")
     if restriction is not None:
         identity["training"]["restriction"] = restriction.digest
     geometry = getattr(args, "geometry", None)

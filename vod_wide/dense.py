@@ -75,7 +75,7 @@ def fit(vod,source,out,root,n,h):
     write_csv(out/"epochs.csv",log)
 
 
-def predict(scans, fid, n, localizer, cutoff, model, threshold):
+def predict(scans, fid, n, localizer, cutoff, model, threshold, *, return_active=False):
     # No extra targets, clean scans, poses or labels participate in inference.
     t = inputs.geometry(scans,fid)
     radar,sites = inputs.support(scans,fid,t,n)
@@ -85,7 +85,10 @@ def predict(scans, fid, n, localizer, cutoff, model, threshold):
     row = inputs.select_sites(observed,sites,p,cutoff)
     row.update(frame_id=str(2*int(fid)),filtered_radar=torch.from_numpy(radar))
     predictions,_ = safe_inference([row],*model)
-    return tuple(additions(row,observed,*predictions[0],cut) for cut in (.5,threshold))
+    result = tuple(additions(row,observed,*predictions[0],cut) for cut in (.5,threshold))
+    if return_active:
+        return (*result, inputs.gate_keys(row["fine_zyx"].numpy()))
+    return result
 
 
 def exact(clean, measured, variants):
