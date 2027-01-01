@@ -12,6 +12,8 @@ from baselines import overnight as run
 from baselines.common.data import save
 from baselines.evaluation.report import aggregate
 from baselines.released import na2d,match
+from baselines import handoff
+from baselines.lidiff.adapter import Model as LiDiff
 
 
 class Overnight(unittest.TestCase):
@@ -85,23 +87,106 @@ class Overnight(unittest.TestCase):
             calls = []
 
             def worker(cmd,**kwargs):
-                job = cmd[-2]
+                job = cmd[-1]
+                self.assertIn('utf8',cmd)
+                self.assertEqual(kwargs['env']['PYTHONUTF8'],'1')
+                self.assertNotIn('timeout',kwargs)
                 calls.append(job)
                 if job=='a2c_teacher':
                     raise RuntimeError('test error')
-                fid,level = pairs[calls.count(job)-1]
-                for tag in run.tags(job):
-                    path = root/'predictions'/(run.RUN+'_'+tag)/'final'/level/(fid+'.npy')
-                    save(path,np.ones((2,3),'f'))
-                    write(path.with_suffix('.json'),{})
+                for fid,level in pairs:
+                    for tag in run.tags(job):
+                        path = root/'predictions'/run.prediction_name(tag)/'final'/level/(fid+'.npy')
+                        save(path,np.ones((2,3),'f'))
+                        write(path.with_suffix('.json'),{})
 
             with patch.object(run,'setup',return_value=root),patch.object(run,'space'), \
                     patch.object(run.subprocess,'run',side_effect=worker), \
                     patch.object(run.traceback,'print_exc'),patch.dict('os.environ',PYTHONPATH=str(root)):
-                errors = run.gpu(data,pairs,root)
+                signals = {job:SimpleNamespace(wait=lambda job=job:calls.append(job+' scored'))
+                           for job in run.JOBS}
+                errors = run.gpu(data,pairs,root,signals)
                 self.assertEqual(set(errors),{'a2c_teacher'})
-                self.assertEqual(calls[:4],list(run.JOBS))
-                self.assertEqual(calls.count('lidiff'),2)
+                self.assertEqual(calls,['a2c_student','a2c_student scored','a2c_teacher',
+                                       'lidiff','lidiff scored','patchscene','patchscene scored'])
                 calls.clear()
                 run.gpu(data,pairs,root)
                 self.assertEqual(calls,['a2c_teacher'])
+
+    def test_scheduler_restarts_on_cpu(self):
+        class Schedule:
+            config = {'steps':50}
+            cuda = False
+
+            @classmethod
+            def from_config(cls,config):
+                assert config==cls.config
+                return cls()
+
+            def set_timesteps(self,steps):
+                assert not self.cuda and steps==50
+
+        model = LiDiff.__new__(LiDiff)
+        model.steps = 50
+        def complete(points):
+            self.assertFalse(model.net.dpm_scheduler.cuda)
+            model.net.dpm_scheduler.cuda = True
+            return points,points
+        model.net = SimpleNamespace(hparams={'data':{'num_points':10}},dpm_scheduler=Schedule(),
+                                    complete_scan=complete)
+        for _ in range(2):
+            old = model.net.dpm_scheduler
+            old.cuda = True
+            model.predict(np.array([[6,0,0]],'f'),'00003')
+            self.assertIsNot(old,model.net.dpm_scheduler)
+
+    def test_checkpoint_and_plan_guards(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root/'radar5/reports/released_v1'
+            plan = dict(weights={},code={'overnight.py':'new'},inputs='fixed')
+            write(folder/'serial_plan.json',plan)
+            handoff.check_plan(folder,plan)
+            with self.assertRaises(ValueError):
+                handoff.check_plan(folder,dict(plan,inputs='modified'))
+            path = root/'radar5/predictions/released_v1_a2c_teacher/final/L1/00012.npy'
+            save(path,np.ones((1,3),'f'))
+            write(path.with_suffix('.json'),dict(points=1))
+            write(path.with_name('00013.json'),dict(points=1))
+            dest = handoff.snapshot(root,folder,plan,'test')
+            self.assertEqual(read(dest/'resume.json')['counts'],{'released_v1_a2c_teacher':1})
+            self.assertEqual(read(dest/'serial_plan.json'),plan)
+            self.assertTrue(path.is_file())
+
+    def test_reject_gpu_pid(self):
+        with TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc/'cmdline').write_bytes(b'python\x00-u\x00-m\x00baselines.overnight\x00patchscene\x00480\x00')
+            with self.assertRaises(ValueError):
+                handoff.controller(proc,proc)
+
+    def test_handoff_leaves_inflight_gpu_alone(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cmd = [b'python',b'-u',b'-m',b'baselines.overnight']
+            tasks = root/'10/task/10'
+            tasks.mkdir(parents=True)
+            (tasks/'children').write_text('11 12 13 14 15 16 17')
+            for pid in range(11,18):
+                proc = root/str(pid)
+                proc.mkdir()
+                args = cmd+([b'a2c_teacher',b'480'] if pid==17 else [])
+                (proc/'cmdline').write_bytes(b'\0'.join(args))
+                (proc/'stat').write_text(f'{pid} (python) S 10 0')
+            with (patch.object(handoff,'Path',return_value=root),
+                  patch.object(handoff,'controller',return_value=(cmd,'log')),
+                  patch.object(handoff.os,'pidfd_open',create=True,side_effect=lambda n:n),
+                  patch.object(handoff.os,'close'),
+                  patch.object(handoff.signal,'pidfd_send_signal',create=True) as send):
+                handoff.retire(10,root)
+                self.assertEqual([call.args[0] for call in send.call_args_list],list(range(10,17)))
+                send.reset_mock()
+                (tasks/'children').write_text('11 17')
+                with self.assertRaises(ValueError):
+                    handoff.retire(10,root)
+                send.assert_not_called()

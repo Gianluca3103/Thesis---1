@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from threading import Event
 import traceback
 from types import SimpleNamespace
 import numpy as np
@@ -66,7 +67,12 @@ def tags(job):
     return [job,job+'_refined'] if job=='lidiff' else [job]
 
 
-def predict(job,seconds):
+def prediction_name(tag):
+    # The original LiDiff probe created identities before failing at step zero.
+    return RUN+('_v2_' if tag in ('lidiff','lidiff_refined') else '_')+tag
+
+
+def predict(job):
     from .run import parse
     from .common.engine import infer
     data = Data()
@@ -77,71 +83,65 @@ def predict(job,seconds):
     args = parse(['infer','--run',job,'--model',model,'--released','--patch-batch','1',
                   '--split','final','--levels',*LEVELS]+(['--student'] if job=='a2c_student' else []))
     args.overnight = True
-    args.name = RUN+'_'+job
+    args.name = prediction_name(job)
     dev = data.home/'predictions'/args.name/'dev'/'L4'/(data.ids['dev'][0]+'.json')
     if not dev.exists():
         print('Checking one development scan before held-out inference',job)
         probe = SimpleNamespace(**vars(args))
         probe.split,probe.limit,probe.levels = 'dev',1,['L4']
         infer(probe,data)
-    deadline = time.monotonic()+seconds
     def stop():
         space(data.out)
-        return time.monotonic()>=deadline
+        return False
     infer(args,data,order=order(data),stop=stop)
 
 
 def ready(data,job,pair):
     fid,level = pair
     for tag in tags(job):
-        path = data.home/'predictions'/(RUN+'_'+tag)/'final'/level/(fid+'.json')
+        path = data.home/'predictions'/prediction_name(tag)/'final'/level/(fid+'.json')
         if not path.is_file() or not path.with_suffix('.npy').is_file():
             return False
     return True
 
 
-def gpu(data,pairs,folder):
+def gpu(data,pairs,folder,scored=None,cancel=None):
+    """One process per release. Its entire split and scoring finish before advancing."""
     errors,paths = {},{}
-    active = dict.fromkeys(JOBS,0)
-    first = True
-    while active:
-        for job in list(active):
-            pos = active[job]
-            while pos<len(pairs) and ready(data,job,pairs[pos]):
-                pos += 1
-            if pos==len(pairs):
-                print(job,'inference complete')
-                del active[job]
-                continue
-            active[job] = pos
-            model = JOBS[job]
-            log = folder/(job+'.log')
-            try:
+    for job,model in JOBS.items():
+        if cancel is not None and cancel.is_set():
+            break
+        pos = next((i for i,pair in enumerate(pairs) if not ready(data,job,pair)),len(pairs))
+        log = folder/(job+'.log')
+        try:
+            if pos<len(pairs):
                 space(data.out)
                 if model not in paths:
                     print('Preparing isolated dependencies',model)
                     paths[model] = setup(data.out,model)
-                env = dict(os.environ,PYTHONPATH=str(paths[model])+os.pathsep+os.environ['PYTHONPATH'])
-                # First tour gives every model an early result. Never interrupt a normal scan.
-                seconds = 30 if first else 480
+                env = dict(os.environ,PYTHONUTF8='1',PYTHONPATH=str(paths[model])+os.pathsep+os.environ['PYTHONPATH'])
                 print(time.ctime(),job,pos,'/',len(pairs),'next',pairs[pos],'log',log)
-                with log.open('a') as f:
-                    subprocess.run([sys.executable,'-u','-m','baselines.overnight',job,str(seconds)],
-                                   env=env,stdout=f,stderr=subprocess.STDOUT,check=True,timeout=3600,
-                                   pass_fds=(8,9))
-                if not ready(data,job,pairs[pos]):
-                    raise RuntimeError('No new prediction')
-            except Exception as exc:
-                errors[job] = repr(exc)
-                del active[job]
-                traceback.print_exc()
-                if log.exists():
-                    with log.open('rb') as f:
-                        f.seek(max(0,log.stat().st_size-1800))
-                        print(f.read().decode(errors='replace'))
-                print('FAILED',job,'continuing with other releases')
-                write(folder/'gpu_errors.json',errors)
-        first = False
+                write(folder/'queue.json',dict(active=job,order=list(JOBS),starting_at=pos))
+                with log.open('a',encoding='utf-8') as f:
+                    print(time.ctime(),'serial worker, starting at',pos,file=f,flush=True)
+                    subprocess.run([sys.executable,'-X','utf8','-u','-m','baselines.overnight',job],
+                                   env=env,stdout=f,stderr=subprocess.STDOUT,check=True,pass_fds=(8,9))
+                missing = next((p for p in pairs if not ready(data,job,p)),None)
+                if missing:
+                    raise RuntimeError(f'Missing prediction {missing}')
+            print(job,'inference complete. Checking scores.')
+            if scored is not None:
+                scored[job].wait()
+        except Exception as exc:
+            errors[job] = repr(exc)
+            traceback.print_exc()
+            if log.exists():
+                with log.open('rb') as f:
+                    f.seek(max(0,log.stat().st_size-1800))
+                    print(f.read().decode(errors='replace'))
+            print('FAILED',job,'continuing with other releases')
+            write(folder/'gpu_errors.json',errors)
+    write(folder/'queue.json',dict(active=None,order=list(JOBS)))
     return errors
 
 
@@ -176,14 +176,14 @@ def score(task):
     if path.exists():
         return read(path)
     controls = job==CONTROL
-    methods = [] if controls else [RUN+'_'+tag for tag in tags(job)]
+    methods = [] if controls else [prediction_name(tag) for tag in tags(job)]
     args = SimpleNamespace(split='final',levels=[level],methods=methods,skip_controls=not controls)
     if controls and use_r2:
         i = data.ids['final'].index(fid)
         args.r2_chunk = Path(os.environ['SOURCE5'])/'repairs'/f'{i//48*48:05d}.npz'
     rows = frame_rows(args,data,fid,expected,folder,show=show,export=False)
     for row in rows:
-        row['method'] = row['method'].removeprefix(RUN+'_')
+        row['method'] = row['method'].removeprefix(RUN+'_').removeprefix('v2_')
     write(path,rows)
     return rows
 
@@ -256,7 +256,7 @@ def fault_table(rows):
     return result
 
 
-def monitor(data,pairs,folder,pool,future,has_r2=True):
+def monitor(data,pairs,folder,pool,future,has_r2=True,scored=None):
     progress = dict.fromkeys([CONTROL,*JOBS],0)
     errors = {} if has_r2 else {'r2':'Unavailable or incompatible repair cache'}
     totals = Means()
@@ -294,7 +294,9 @@ def monitor(data,pairs,folder,pool,future,has_r2=True):
                 joint.add('all_models',read(shard(folder,job,pairs[common])))
             common += 1
         done = finished and not changed
-        if time.monotonic()-last>30 or done:
+        notify = [job for job,signal in (scored or {}).items() if not signal.is_set()
+                  and (progress[job]==len(pairs) or job in errors or CONTROL in errors)]
+        if time.monotonic()-last>30 or done or notify:
             last = time.monotonic()
             n = len(data.ids['final'])
             paired = totals.summary(n)
@@ -310,10 +312,20 @@ def monitor(data,pairs,folder,pool,future,has_r2=True):
                           errors=errors,gpu_errors=read(folder/'gpu_errors.json'),updated=time.ctime())
             write(folder/'status.json',status)
             print(status)
+            for job in notify:
+                write(folder/(job+'.progress.json'),dict(scored=progress[job],target=len(pairs),
+                      error=errors.get(job) or errors.get(CONTROL),updated=status['updated']))
+                scored[job].set()
         if done:
             return state=='complete'
         if not changed:
             time.sleep(3)
+
+
+def make_plan(data,meta):
+    return dict(ids=order(data),levels=LEVELS,weights=HASHES,r2=meta,
+        inputs=sha(data.out/'inputs.json'),locator=sha(data.out/'locator.json'),
+        code={p.relative_to(BASE).as_posix():sha(p) for p in BASE.rglob('*.py')})
 
 
 def main():
@@ -333,25 +345,36 @@ def main():
         traceback.print_exc()
         print('R2 unavailable, proceeding with observed and radar controls')
         meta = None
-    ids = order(data)
-    pairs = [(fid,level) for fid in ids for level in LEVELS]
-    fixed(folder/'plan.json',dict(ids=ids,levels=LEVELS,weights=HASHES,r2=meta,
-        inputs=sha(data.out/'inputs.json'),locator=sha(data.out/'locator.json'),
-        code={str(p.relative_to(BASE)):sha(p) for p in BASE.rglob('*.py')}))
+    plan = make_plan(data,meta)
+    pairs = [(fid,level) for fid in plan['ids'] for level in LEVELS]
+    from .handoff import check_plan,snapshot
+    check_plan(folder,plan)
+    snapshot(data.out,folder,plan,'serial')
+    fixed(folder/'serial_plan.json',plan)
+    print('Sequential evaluation order:',list(JOBS))
     write(folder/'gpu_errors.json',{})
     # Fork CPU scorers before any CUDA initialization. Only subprocesses use the GPU.
     with mp.get_context('fork').Pool(6,initializer=init_worker,
             initargs=(data,folder,np.asarray(loc['expected']),bool(meta))) as pool:
         with ThreadPoolExecutor(1) as launch:
-            future = launch.submit(gpu,data,pairs,folder)
-            ok = monitor(data,pairs,folder,pool,future,bool(meta))
+            scored = {job:Event() for job in JOBS}
+            cancel = Event()
+            future = launch.submit(gpu,data,pairs,folder,scored,cancel)
+            try:
+                ok = monitor(data,pairs,folder,pool,future,bool(meta),scored)
+            finally:
+                cancel.set()
+                for signal in scored.values():
+                    signal.set()
     if not ok or not meta:
         raise SystemExit('Partial run. See status.json and model logs. Relaunch the same command to resume.')
     print('All releases and controls complete',folder/'comparison.csv')
 
 
 if __name__=='__main__':
-    if len(sys.argv)==3:
-        predict(sys.argv[1],int(sys.argv[2]))
+    if len(sys.argv)==2 and sys.argv[1] in JOBS:
+        predict(sys.argv[1])
+    elif len(sys.argv)!=1:
+        raise SystemExit('Expected a single release name or no arguments')
     else:
         main()

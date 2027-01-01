@@ -80,6 +80,12 @@ class Model:
             return {'raw':p,'refined':p}
         # Open3D FPS can reject a request larger than the input on dense fog.
         p = repeat_to(p,int(self.net.hparams['data']['num_points']/10))
-        self.net.dpm_scheduler.set_timesteps(self.steps)
+        # The previous scan leaves the scheduler on CUDA. Diffusers 0.18 uses
+        # NumPy when constructing the time grid. Rebuild on CPU, also clearing
+        # all multistep history. Upstream completion_loop moves it to CUDA.
+        old = self.net.dpm_scheduler
+        fresh = type(old).from_config(old.config)
+        fresh.set_timesteps(self.steps)
+        self.net.dpm_scheduler = fresh
         refined, standard = self.net.complete_scan(p)
         return {'raw':standard,'refined':refined}
