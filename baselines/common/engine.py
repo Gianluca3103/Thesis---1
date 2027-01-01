@@ -48,6 +48,10 @@ def build(a,data):
         for name in cfg['weights']:
             if a.model!='a2cflow' or ('student' in name)==a.student:
                 check(a.weights/name)
+                if getattr(a,'overnight',False):
+                    from baselines.overnight import HASHES
+                    if read(a.weights/(name+'.json'))['sha256'] != HASHES[name]:
+                        raise ValueError('Unexpected release '+name)
     if a.model=='lidiff' and a.action=='infer':
         if a.released:
             a.lidiff_paths = [a.weights/k for k in ('diff_net.ckpt','refine_net.ckpt')]
@@ -239,7 +243,7 @@ def train(a,data):
         torch.distributed.destroy_process_group()
 
 
-def infer(a,data):
+def infer(a,data,*,order=None,stop=None):
     model,cfg = build(a,data)
     if a.model=='lidiff':
         paths = a.lidiff_paths
@@ -258,12 +262,18 @@ def infer(a,data):
     model.net.eval()
     radar = a.model=='radar_diffusion'
     ids = data.ids[a.split][:a.limit or None]
+    if order is not None:
+        if sorted(order) != sorted(ids):
+            raise ValueError('Expected a permutation of the entire split')
+        ids = order
     name = a.name or a.run
     dest = data.home/'predictions'
     signature = dict(model=a.model,weights=[sha(p) for p in paths],released=a.released,
                      input=sha(data.out/'inputs.json'),sweeps=data.sweeps,commit=cfg['commit'],
                      seed=CFG['seed'],patch_batch=a.patch_batch,adapter=sha(BASE/a.model/'adapter.py'))
     tags = ['raw','refined'] if a.model=='lidiff' else ['raw']
+    if getattr(a,'overnight',False):
+        signature.update(runtime=sha(BASE/'released.py'),torch=str(torch.__version__))
     def folder(tag):
         return dest/(name if tag=='raw' else name+'_refined')
     for tag in tags:
@@ -290,3 +300,5 @@ def infer(a,data):
                         save(p,points)
                         write(p.with_suffix('.json'),dict(latency_ms=latency,points=len(points),
                               peak_mib=torch.cuda.max_memory_allocated()/2**20))
+                if stop and stop():
+                    return

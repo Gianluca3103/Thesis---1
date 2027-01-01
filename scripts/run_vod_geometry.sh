@@ -38,13 +38,19 @@ free=$(df -Pk "$out" | awk 'END {print $4}')
 (( free > 5242880 )) || { echo "Less than 5 GiB free"; exit 1; }
 "$exe" --version
 case "$action" in
-    train|infer|smoke)
+    train|infer|smoke|overnight)
         exec 9>>"$root/experiment-A.lock"
         flock -n 9 || { echo "Waiting for existing GPU job"; flock 9; }
         nvidia-smi --query-gpu=name,memory.free --format=csv
         ;;
     test) exec "$exe" -m unittest discover -s "$src/baselines/tests" -v ;;
 esac
+if [[ "$action" == overnight ]]; then
+    export SWEEPS=5 PIP_CACHE_DIR="$OUT/runtime/pip"
+    export TORCHINDUCTOR_CACHE_DIR="$OUT/runtime/inductor" TRITON_CACHE_DIR="$OUT/runtime/triton"
+    "$exe" -m unittest discover -s "$src/baselines/tests" -b
+    exec "$exe" -u -m baselines.overnight
+fi
 if [[ "$action" == train && "${GPUS:-1}" -gt 1 ]]; then
     exec "$exe" -m torch.distributed.run --standalone --nproc_per_node="$GPUS" -m baselines.run train "$@"
 fi

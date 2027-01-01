@@ -22,13 +22,18 @@ class Model:
         self.steps = cfg['steps']
         self.source = source
         if args.action=='infer':
-            from lidiff.tools.diff_completion_pipeline import DiffCompletion
+            if getattr(args,'overnight',False):
+                from baselines.released import lidiff
+                DiffCompletion = lidiff(source)
+            else:
+                from lidiff.tools.diff_completion_pipeline import DiffCompletion
             diff, ref = args.lidiff_paths
             self.net = DiffCompletion(str(diff),str(ref),self.steps,6.)
             # The upstream loader uses strict=False for the two disjoint state dicts.
             # Verify coverage of every trainable tensor after both loads.
             for path, prefixes in ((diff,('model.','partial_enc.')),(ref,('model_refine.',))):
-                state = torch.load(str(path),map_location='cpu')['state_dict']
+                from baselines.common.engine import load
+                state = load(path)['state_dict']
                 for k,v in self.net.named_parameters():
                     if k.startswith(prefixes) and (k not in state or state[k].shape != v.shape):
                         raise ValueError('Missing LiDiff parameter '+k)

@@ -72,6 +72,10 @@ def variants(args, data, fid, level, observed, radar, inv, expected):
     start = time.perf_counter()
     joined = np.concatenate((observed,radar))
     yield 'radar_insert', joined, len(radar), dict(latency_ms=1000*(time.perf_counter()-start))
+    if getattr(args,'r2_chunk',None):
+        with np.load(args.r2_chunk,allow_pickle=False) as archive:
+            added = crop(xyz(archive[f'{fid}_{int(level[1])}']),inv)
+        yield 'r2_repaired', np.concatenate((observed,added)), len(added), {}
     for name in args.methods:
         directory = data.home/'predictions'/name/args.split/level
         raw = xyz(np.load(directory/(fid+'.npy'),allow_pickle=False))
@@ -84,6 +88,44 @@ def variants(args, data, fid, level, observed, radar, inv, expected):
             repaired = repair(observed, points, expected)
             cost = 1000*(time.perf_counter()-start)
             yield name+'_repair', repaired, len(repaired)-len(observed), dict(stats, repair_ms=cost)
+
+
+def frame_rows(args,data,fid,expected,folder,show=False,export=True):
+    rows = []
+    camera, _ = data.calib(fid)
+    cloud, mat = data.radar(fid)
+    inv = np.linalg.inv(mat)
+    full_radar = transform(cloud,mat)
+    radar = crop(full_radar,inv)
+    gate_radar = full_radar if data.sweeps == 5 else transform(data.scans.radar5(fid),mat)
+    clean = crop(data.observed(fid,'L0'),inv)
+    labels = boxes(data.scans.lidar/'label_2'/(fid+'.txt'))
+    for level in args.levels:
+        observed = crop(data.observed(fid,level),inv)
+        masks = Masks(clean,observed,gate_radar,camera,labels,fid)
+        total = len(masks.missing)
+        passed = int(masks.supported.sum())
+        for name,p,n,stats in variants(args,data,fid,level,observed,radar,inv,expected):
+            if getattr(args,'skip_controls',False) and name in ('observed','radar_insert'):
+                continue
+            dest = folder/'clouds'/level/name
+            if export and (name.endswith('_repair') or name in ('observed','radar_insert')):
+                save(dest/(fid+'.npy'),p)
+            if show:
+                viz = folder/'preview'/level
+                viz.mkdir(parents=True,exist_ok=True)
+                preview(viz/(name+'.png'),clean,observed,p)
+            kept = preservation(p,observed,clean)
+            for region, selected in masks.groups(p).items():
+                row = dict(fid=fid, level=level, method=name, region=region,
+                           generated_points=n, healthy_preservation=kept,
+                           ground_supported=int(masks.plane is not None),
+                           missing_cells=total, supported_missing=passed,
+                           gate_ceiling=passed/total if total else None,
+                           latency_ms=stats.get('latency_ms'), peak_mib=stats.get('peak_mib'),
+                           repair_ms=stats.get('repair_ms'))
+                rows.append(dict(row, **metrics(selected,masks.clean[region])))
+    return rows
 
 
 def evaluate(args,data):
@@ -104,37 +146,7 @@ def evaluate(args,data):
                                   split=args.split,pilot=pilot,sweeps=data.sweeps))
     rows = []
     for fid in tqdm(ids,desc='Paired geometry'):
-        camera, _ = data.calib(fid)
-        cloud, mat = data.radar(fid)
-        inv = np.linalg.inv(mat)
-        full_radar = transform(cloud,mat)
-        radar = crop(full_radar,inv)
-        gate_radar = full_radar if data.sweeps == 5 else transform(data.scans.radar5(fid),mat)
-        clean = crop(data.observed(fid,'L0'),inv)
-        labels = boxes(data.scans.lidar/'label_2'/(fid+'.txt'))
-        for level in args.levels:
-            observed = crop(data.observed(fid,level),inv)
-            masks = Masks(clean,observed,gate_radar,camera,labels,fid)
-            total = len(masks.missing)
-            passed = int(masks.supported.sum())
-            for name,p,n,stats in variants(args,data,fid,level,observed,radar,inv,expected):
-                dest = folder/'clouds'/level/name
-                if name.endswith('_repair') or name in ('observed','radar_insert'):
-                    save(dest/(fid+'.npy'),p)
-                if fid == ids[0]:
-                    viz = folder/'preview'/level
-                    viz.mkdir(parents=True,exist_ok=True)
-                    preview(viz/(name+'.png'),clean,observed,p)
-                kept = preservation(p,observed,clean)
-                for region, selected in masks.groups(p).items():
-                    row = dict(fid=fid, level=level, method=name, region=region,
-                               generated_points=n, healthy_preservation=kept,
-                               ground_supported=int(masks.plane is not None),
-                               missing_cells=total, supported_missing=passed,
-                               gate_ceiling=passed/total if total else None,
-                               latency_ms=stats.get('latency_ms'), peak_mib=stats.get('peak_mib'),
-                               repair_ms=stats.get('repair_ms'))
-                    rows.append(dict(row, **metrics(selected,masks.clean[region])))
+        rows.extend(frame_rows(args,data,fid,expected,folder,show=fid==ids[0]))
     table(folder,'frames',rows)
     summary = aggregate(rows)
     table(folder,'comparison',summary)

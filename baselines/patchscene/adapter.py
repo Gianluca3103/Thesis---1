@@ -23,9 +23,13 @@ def chunked(forward, size):
 
 class Model:
     def __init__(self,args,source,cfg,device):
-        import ipdb
-        ipdb.set_trace = lambda *a, **k: None  # upstream interactive breakpoints
-        import test_semantickitti as api
+        if getattr(args,'overnight',False):
+            from baselines.released import patchscene
+            api,self.net = patchscene(source,args.weights/'epoch=99.ckpt')
+        else:
+            import ipdb
+            ipdb.set_trace = lambda *a, **k: None  # upstream interactive breakpoints
+            import test_semantickitti as api
         self.api = api
         self.device = device
         self.steps = cfg['steps']
@@ -34,10 +38,10 @@ class Model:
         for key in ('continue_training','save_last'):
             conf.pop(key,None)
         conf.update(dataset_folder='',num_workers=0,attention_resolutions='4, 8')
-        if args.released:
+        if args.released and not getattr(args,'overnight',False):
             self.net = api.DiffusionModel.load_from_checkpoint(str(args.weights/'epoch=99.ckpt'),
                                                                map_location='cpu')
-        else:
+        elif not args.released:
             self.net = api.DiffusionModel(**conf)
         self.net.to(device)
         # The release accepts manual_batching_size but does not use it.
