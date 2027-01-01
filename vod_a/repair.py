@@ -19,8 +19,12 @@ from .release import SEED, EVAL, read_repairs, Scans, sha, fixed, read, write
 def additions(row, observed, probabilities, allowed, cutoff):
     voxels = gate_keys(row["fine_zyx"].numpy())
     require(np.array_equal(allowed, ~np.isin(voxels, observed)), "Measured-site mask mismatch")
-    selected = voxels[allowed & (probabilities >= np.float32(cutoff))]
+    selected_mask = allowed & (probabilities >= np.float32(cutoff))
+    selected = voxels[selected_mask]
     require(len(np.unique(selected))==len(selected), "Duplicate additions")
+    if "predicted_offsets" in row:
+        from vod_wide.loss_trials import place
+        return place(selected, row["predicted_offsets"][selected_mask])
     return centers(selected).astype("f4")
 
 

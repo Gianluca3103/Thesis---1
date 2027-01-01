@@ -17,6 +17,10 @@ TIMED = 64  # Longer than the largest loader's entire prefetch queue.
 # Active sites per forward, DDIM passes recomputed in backward. Always 4 views/update.
 MEMORY = ((90000,4), (60000,4), (150000,4), (240000,4),
           (90000,2), (150000,2), (90000,0), (60000,0))
+if os.getenv("VOD_LOSS_TRIAL"):
+    # Include the 5090 winner but stress-test it against the actual Ubuntu VRAM.
+    MEMORY += ((150000,0), (240000,0), (320000,0), (480000,0),
+               (240000,2), (320000,2), (480000,2), (480000,4))
 
 
 def config(workers, sites, recompute):
@@ -116,12 +120,19 @@ def sweep():
     if (out/"r2/last.ckpt").exists():
         raise RuntimeError("Restore the benchmark winner for this run before resuming.")
     cap = min(32,len(os.sched_getaffinity(0)))
+    if os.getenv("VOD_LOSS_TRIAL"):
+        cap = min(cap, 24)
     fixed(folder/"hardware.json",dict(gpu=torch.cuda.get_device_name(0),
           vram=torch.cuda.get_device_properties(0).total_memory, workers=cap, torch=str(torch.__version__),
           experiment=digest, benchmark=sha(__file__), warmup=WARMUP, timed=TIMED))
     stress = folder/"stress.json"
     if not stress.exists():
-        write(stress,stress_indices(u.train.FogRows(source/"prepared", "train", include_ground=True)))
+        labels = None
+        if os.getenv("VOD_LOSS_TRIAL") == "wbce_offset":
+            from vod_wide.loss_trials import OffsetLabels
+            labels = OffsetLabels(vod, out/"centroid_labels")
+        write(stress,stress_indices(u.train.FogRows(source/"prepared", "train",
+                                                   include_ground=True, offset_labels=labels)))
     print(f"Benchmark | 4 views/update | {WARMUP} warmup + {TIMED} timed + dense stress | worker limit",cap)
     results = []
 

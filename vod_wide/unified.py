@@ -24,7 +24,13 @@ def setup(vod, source, out):
     ready, split = dense.source_check(vod, source, out, 5)
     baseline = single_meta(source,5,vod)
     require(baseline["epoch"] == 26 and EVAL[4]=="0.200","Expected radar5 +0 epoch 26 on L4")
-    fixed(out/"experiment.json", dict(source=str(source), baseline=baseline,
+    variant = os.getenv("VOD_LOSS_TRIAL")
+    extra = {}
+    if variant:
+        from . import loss_trials
+        extra = dict(loss_variant=variant, loss_weights=list(loss_trials.VARIANTS[variant]),
+                     loss_code=sha(loss_trials.__file__))
+    fixed(out/"experiment.json", dict(source=str(source), baseline=baseline, **extra,
           gate=sha(source/"prepared/ready.json"), support=[6,1.6], radar_frames=5,
           supervision="full_clean_single_scan", train=sha(train.__file__), code=sha(__file__),
           points=sha(pm.__file__), inference=sha(dense.__file__)))
@@ -64,6 +70,7 @@ def fit(vod, source, out, ready, split, digest, *, workers=2, val_workers=2,
     def geometry(epoch):
         return pm.Validation(out/"geometry"/f"inner_{epoch}.csv",scans,allowed)
     train.main(SimpleNamespace(work=source,cache=source/"prepared",out=out/"r2",
+        vod=vod,loss_variant=os.getenv("VOD_LOSS_TRIAL"),
         settings=settings(source),workers=workers,sites=sites,val_batch=1,val_workers=val_workers,
         recompute=recompute,speed_probe=speed_probe,
         include_ground=True,ground_digest=digest,geometry=geometry,baseline=original["identity"]))
@@ -101,7 +108,7 @@ def export(scans, source, out, frames, ready, digest, summary):
             inputs.save_npz(dest,**data)
 
 
-def counts(clean, fog, variants, active, ground_mask):
+def counts(clean, fog, variants, active, ground_mask, *, offsets=False):
     # Classify mixed ground/non-ground voxels as non-ground, just like the separate head.
     true, seen = np.unique(keys(clean)), np.unique(keys(fog))
     missing = np.setdiff1d(true,seen,assume_unique=True)
@@ -115,7 +122,13 @@ def counts(clean, fog, variants, active, ground_mask):
         labels = {"ground":missing[~is_ng],"non_ground":missing[is_ng]}
     rows = {}
     for name,extra in dict(measured=np.empty((0,3)),**variants).items():
-        add = repaired_keys(extra)
+        if offsets and name.startswith("unified_"):
+            from .review import LOW, HIGH
+            require(np.all((extra >= LOW) & (extra < HIGH)), "Out-of-grid offset")
+            add = keys(extra)
+            require(len(add) == len(np.unique(add)), "Duplicate offset prediction")
+        else:
+            add = repaired_keys(extra)
         require(not np.isin(add,seen).any(),"Repair overwrote a measurement")
         if name != "dual":
             require(active[add].all(),"R2 prediction outside saved active gate")
@@ -137,6 +150,7 @@ def counts(clean, fog, variants, active, ground_mask):
 
 
 def compare(scans,source,out,frames,dual):
+    offsets = os.getenv("VOD_LOSS_TRIAL") == "wbce_offset"
     totals = defaultdict(Counter)
     report = pm.Report(out/"geometry/official.csv")
     use_dual = (dual/"export.json").is_file() and all((dual/(fid+".npy")).is_file() for fid in frames)
@@ -163,7 +177,7 @@ def compare(scans,source,out,frames,dual):
                         variants["dual"] = both
                     active = np.unpackbits(new[fid+"_active"],count=TOTAL).astype(bool)
                     g = inputs.raw.clean_ground_mask(clean,seed=SEED+int(fid))
-                    for name,c in counts(clean,fog,variants,active,g).items():
+                    for name,c in counts(clean,fog,variants,active,g,offsets=offsets).items():
                         totals[name].update(c)
                     report.add(fid,clean,fog,variants)
                     bar.update()

@@ -30,7 +30,9 @@ def xyz(keys):
 
 
 class FogRows(torch.utils.data.Dataset):
-    def __init__(self, cache, split, restriction=None, extra_targets=None, include_ground=False):
+    def __init__(self, cache, split, restriction=None, extra_targets=None, include_ground=False,
+                 offset_labels=None):
+        self.offset_labels = offset_labels
         require(not include_ground or extra_targets is None, "Use a single reference for ground supervision")
         self.include_ground = include_ground
         require(extra_targets is None or split=="train", "Future scans are training targets only")
@@ -76,6 +78,8 @@ class FogRows(torch.utils.data.Dataset):
             else:
                 row["level"] = level
                 row["labels"] = describe(obs, target, ng, row["fine_zyx"].numpy())
+            if self.offset_labels is not None:
+                self.offset_labels(row, fid, target, obs)
         return row
 
 
@@ -84,7 +88,8 @@ def loader(args, split):
     workers = args.workers if train else getattr(args, "val_workers", args.workers)
     dataset = FogRows(args.cache, split, getattr(args, "restriction", None),
                       getattr(args, "extra_targets", None) if train else None,
-                      include_ground=getattr(args, "include_ground", False))
+                      include_ground=getattr(args, "include_ground", False),
+                      offset_labels=getattr(args, "offset_labels", None))
     sampler = RandomSampler(dataset, replacement=False, generator=torch.Generator()) if train else None
     return DataLoader(dataset, batch_size=4 if train else getattr(args, "val_batch", 2), num_workers=workers,
                       sampler=sampler, collate_fn=as_rows, worker_init_fn=worker_sockets,
@@ -141,13 +146,21 @@ def main(args):
     if getattr(args, "include_ground", False):
         enable_ground(opt, identity, args.ground_digest)
         compare_baseline(identity,args.baseline)
-        print("Ground included in clean x0 and WBCE targets | no ground suppression")
+        print("Ground included in clean x0 and occupancy targets | no ground suppression")
+    trial = getattr(args, "loss_variant", None)
+    if trial:
+        from vod_wide import loss_trials
+        loss_trials.configure(trial, opt, identity)
+    loss_name = "BCE" if getattr(opt, "occupied_weight", 3.5) == 1. else "WBCE"
     if restriction is not None:
         identity["training"]["restriction"] = restriction.digest
     geometry = getattr(args, "geometry", None)
     if getattr(args, "extra_targets", None) is not None:
         identity["training"]["future_supervision"] = args.target_digest
     net = ProbabilityR2(base)
+    if trial and opt.point_offset_weight:
+        loss_trials.attach(net, device)
+        args.offset_labels = loss_trials.OffsetLabels(args.vod, folder.parent/"centroid_labels")
     net.k_recompute = getattr(args, "recompute", 4)
     fast = FaultInputs(conditioner.eval(), batched=True)
     decoder.eval()
@@ -196,7 +209,7 @@ def main(args):
             stream.close()
         observer = geometry(epoch) if geometry and epoch % 5 == 0 else None
         scores = evaluate(val, ema, decoder, fast, alpha, opt, device, point_metrics=observer)
-        scores["total_loss"] = opt.mse_weight*scores["x0_mse"] + opt.bce_weight*scores["wbce"]
+        scores["total_loss"] = validation_loss(opt, scores)
         r = scores["fixed"]
         metric = r["fault_area_iou"]
         require(all(math.isfinite(x) for x in (stats["total_loss"],metric,scores["wbce"],scores["x0_mse"])),
@@ -218,8 +231,11 @@ def main(args):
               f"outside-fault FP {c['outside_fp']:,} | empty gates {c['empty_gate']}/{c['views']}")
         control = (f" | L0 false additions {r['groups']['L0']['false_additions']:,}"
                    if "L0" in r["groups"] else "")
-        print(f"VoD R2 epoch {epoch} | train MSE {stats['x0_mse']:.5f} WBCE {stats['generated_bce']:.5f}"
-              f" | val loss {scores['total_loss']:.5f} MSE {scores['x0_mse']:.5f} WBCE {scores['wbce']:.5f}"
+        offsets = (f" | offset train {stats['point_offset_loss']:.5f} val {scores['point_offset_loss']:.5f}"
+                   if getattr(opt, "point_offset_weight", 0.) else "")
+        print(f"VoD R2 epoch {epoch} | train MSE {stats['x0_mse']:.5f} {loss_name} {stats['generated_bce']:.5f}"
+              f" | val loss {scores['total_loss']:.5f} MSE {scores['x0_mse']:.5f} {loss_name} {scores['wbce']:.5f}"
+              f"{offsets}"
               f" | EMA @0.5 scene {r['scene_iou']:.3%}"
               f" fault {metric:.3%}{control}"
               f" | best {best['score']:.3%} epoch {best['epoch']} | stale {epoch-best['epoch']}/{PATIENCE}"
@@ -230,12 +246,22 @@ def main(args):
     print(f"Selected EMA epoch {best['epoch']} | calibrating occupancy on validation only")
     validation = evaluate(val, ema, decoder, fast, alpha, opt, device, sweep=True, out=folder,
                           point_metrics=geometry("best") if geometry else None)
-    validation["total_loss"] = opt.mse_weight*validation["x0_mse"] + opt.bce_weight*validation["wbce"]
+    validation["total_loss"] = validation_loss(opt, validation)
     del val
     threshold = round(1000*validation["best_grid"]["threshold"])
     write(result,dict(epoch=best["epoch"], checkpoint=str(best_path), xgb_cutoff=cutoff,
                       threshold=threshold/1000, inner_tuning=validation))
     print("Selected R2 occupancy threshold", threshold/1000)
+
+
+def validation_loss(opt, scores):
+    total = opt.mse_weight*scores["x0_mse"] + opt.bce_weight*scores["wbce"]
+    if getattr(opt, "occupied_weight", 3.5) == 1.:
+        scores["bce"] = scores["wbce"]
+    if getattr(opt, "point_offset_weight", 0.):
+        total += opt.point_offset_weight*scores["point_offset_loss"]
+    require(math.isfinite(total), "Nonfinite validation loss")
+    return total
 
 
 if __name__ == "__main__":

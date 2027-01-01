@@ -69,6 +69,9 @@ def ema_copy(model, optimizer, device, decay):
     base.fusion.use_radar_pair()
     attach_context(base,"R2",device)
     ema = ProbabilityR2(base).eval().requires_grad_(False)
+    if hasattr(model, "point_offset_head"):
+        from copy import deepcopy
+        ema.point_offset_head = deepcopy(model.point_offset_head).eval().requires_grad_(False)
     ema.load_state_dict(model.state_dict())
     source = dict(model.named_parameters())
     destination = dict(ema.named_parameters())

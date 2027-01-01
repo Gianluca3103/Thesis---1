@@ -114,7 +114,7 @@ class Validation(Report):
         super().__init__(path)
         self.scans,self.allowed = scans,allowed
 
-    def observe(self,frame_id,added):
+    def observe(self,frame_id,added,positions=None):
         require(int(frame_id)%2==0,"Invalid VoD view")
         fid = f"{int(frame_id)//2:05d}"
         require(fid in self.allowed,"Expected an inner validation frame")
@@ -122,4 +122,4 @@ class Validation(Report):
         clean = inputs.region(self.scans.scan(fid,"clear"),inv)[:,:3]
         measured = inputs.region(self.scans.scan(fid,EVAL[4]),inv)[:,:3]
         require(not np.isin(added, keys(measured)).any(),"Prediction on a measured cell")
-        self.add(fid,clean,measured,{"fixed":centers(added).astype("f4")})
+        self.add(fid,clean,measured,{"fixed":centers(added).astype("f4") if positions is None else positions})

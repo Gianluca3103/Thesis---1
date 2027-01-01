@@ -69,6 +69,9 @@ def load_net(path, settings, summary, digest, cache, device, *, radius=RADIUS,
         require(identity[k]==saved["identity"][k],"Different encoder "+k)
     require(identity["training"]["scene_sha256"]==spec["scene_sha256"], "Different scene encoder")
     net = ProbabilityR2(base)
+    if spec.get("point_offset_weight", 0):
+        from .loss_trials import attach
+        attach(net, device)
     net.load_state_dict(saved["model"],strict=True)
     return net.eval(), decoder.eval(), FaultInputs(cond.eval(),batched=True), alpha, opt, device, False
 

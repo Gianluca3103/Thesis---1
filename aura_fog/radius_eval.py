@@ -109,6 +109,19 @@ def inference(rows, net, decoder, fast, alpha, opt, device, losses):
     probs = logits.sigmoid().cpu().numpy()
     allowed = (~observed).cpu().numpy()
     bounds = np.cumsum(sizes)[:-1]
+    if hasattr(net, "point_offset_head"):
+        offsets = net.point_offset_head(x0)
+        require(torch.isfinite(offsets).all().item(), "Nonfinite point offsets")
+        if losses:
+            from vod_wide.loss_trials import targets
+            positive = ~observed & labels.bool()
+            expected = targets(rows, fine[positive], device)
+            error = torch.nn.functional.smooth_l1_loss(
+                offsets[positive], expected, beta=.2, reduction="none")
+            for r, values in zip(rows, error.split([len(r["offset_hits"]) for r in rows])):
+                r["offset_stats"] = (float(values.sum()), values.numel())
+        for r, values in zip(rows, np.split(offsets.cpu().numpy(), bounds)):
+            r["predicted_offsets"] = values
     return list(zip(np.split(probs,bounds), np.split(allowed,bounds))), detail
 
 

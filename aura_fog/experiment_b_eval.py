@@ -69,6 +69,7 @@ def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, sel
     totals = {k:defaultdict(Counter) for k in cuts}
     details = []
     loss = np.zeros(4)
+    offset_sum, offset_n = 0., 0
     hist = np.zeros((len(NAMES), 1001), np.int64)
     for rows in tqdm(loader, desc=getattr(loader.dataset,"label","Fog B")+" EMA "+split, unit="batch"):
         # A five-sweep view can have no radar at all. Score it as unchanged
@@ -82,6 +83,9 @@ def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, sel
         predictions = [by_frame.get(r["frame_id"], (np.empty(0,"f4"),np.empty(0,bool))) for r in rows]
         loss += batch_loss
         for row, (p, allowed) in zip(rows, predictions):
+            value, count = row.get("offset_stats", (0., 0))
+            offset_sum += value
+            offset_n += count
             fixed, valid, flags = row["labels"]
             require(np.array_equal(allowed, valid.numpy()), "Measured-site mask differs from cache")
             flags = flags.numpy()
@@ -89,7 +93,13 @@ def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, sel
             if point_metrics is not None:
                 # This observer receives the final predictions, never the network or optimizer.
                 idx = row["fine_zyx"].numpy()[allowed][bins >= cuts["fixed"]]
-                point_metrics.observe(row["frame_id"], gate_keys(idx))
+                ids = gate_keys(idx)
+                if "predicted_offsets" in row:
+                    from vod_wide.loss_trials import place
+                    delta = row["predicted_offsets"][allowed][bins >= cuts["fixed"]]
+                    point_metrics.observe(row["frame_id"], ids, place(ids, delta))
+                else:
+                    point_metrics.observe(row["frame_id"], ids)
             if sweep:
                 for i, a in enumerate(flags):
                     hist[i] += np.bincount(bins[a], minlength=1001)
@@ -111,6 +121,9 @@ def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, sel
                              groups={k:ratios(c) for k,c in sorted(totals[name].items())})
     if loss[2]:
         summary.update(x0_mse=float(loss[0]/loss[2]), wbce=float(loss[1]/max(loss[3], 1)))
+    if isinstance(getattr(net, "point_offset_head", None), torch.nn.Module) and split == "val":
+        require(offset_n > 0, "No positive centroid labels on validation")
+        summary.update(point_offset_loss=offset_sum/offset_n, offset_voxels=offset_n//3)
     if sweep:
         stats = summary["fixed"]["counts"].copy()
         idx = calibrate(hist, stats)
