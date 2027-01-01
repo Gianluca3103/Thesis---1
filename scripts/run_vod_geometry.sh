@@ -31,17 +31,23 @@ export CUDA_CACHE_PATH="$OUT/runtime/cuda" NUMBA_CACHE_DIR="$OUT/runtime/numba"
 export MPLCONFIGDIR="$OUT/runtime/mpl" GIT_TERMINAL_PROMPT=0
 export PYTHONPATH="$staged:$src:$OUT/runtime/deps"
 cd "$out"
-if [[ "$action" == serial || "$action" == overnight ]]; then
+if [[ "$action" == serial || "$action" == overnight || "$action" == optimize ]]; then
     export PYTHONUTF8=1 LC_ALL=C.UTF-8 LANG=C.UTF-8 SWEEPS=5 PIP_CACHE_DIR="$OUT/runtime/pip"
     export TORCHINDUCTOR_CACHE_DIR="$OUT/runtime/inductor" TRITON_CACHE_DIR="$OUT/runtime/triton"
     "$exe" -m unittest discover -s "$src/baselines/tests" -b
+    if [[ "$action" == optimize ]]; then
+        "$exe" -m unittest discover -s "$src/tests" -p 'test_geometry_speed.py' -b
+    fi
 fi
 exec 8>>"$OUT/job.lock"
 if ! flock -n 8; then
-    if [[ "$action" != serial || ! ${1:-} =~ ^[1-9][0-9]+$ ]]; then
+    if [[ "$action" == optimize && "${1:-}" == --switch-serial ]]; then
+        "$exe" -u -m geometry_speed.switch
+    elif [[ "$action" == serial && ${1:-} =~ ^[1-9][0-9]+$ ]]; then
+        "$exe" -u -m baselines.handoff "$1"
+    else
         echo "Another geometry job is active"; exit 1
     fi
-    "$exe" -u -m baselines.handoff "$1"
     echo "Waiting for the previous GPU turn to finish and release its lock"
     flock -w 3700 8 || { echo "Previous GPU worker still holds the lock"; exit 1; }
 fi
@@ -50,13 +56,16 @@ free=$(df -Pk "$out" | awk 'END {print $4}')
 (( free > 5242880 )) || { echo "Less than 5 GiB free"; exit 1; }
 "$exe" --version
 case "$action" in
-    train|infer|smoke|overnight|serial)
+    train|infer|smoke|overnight|serial|optimize)
         exec 9>>"$root/experiment-A.lock"
         flock -n 9 || { echo "Waiting for existing GPU job"; flock 9; }
         nvidia-smi --query-gpu=name,memory.free --format=csv
         ;;
     test) exec "$exe" -m unittest discover -s "$src/baselines/tests" -v ;;
 esac
+if [[ "$action" == optimize ]]; then
+    exec "$exe" -u -m geometry_speed.runner
+fi
 if [[ "$action" == serial || "$action" == overnight ]]; then
     exec "$exe" -u -m baselines.overnight
 fi
