@@ -1,0 +1,9 @@
+# Ubuntu 24.04 x86-64, Python 3.12. Install torch 2.9.1+cu128 first.
+numpy==1.26.4
+scipy==1.15.3
+tqdm==4.67.1
+xgboost-cpu==3.1.3
+setuptools==80.9.0
+cumm-cu128 @ https://github.com/rathaROG/cumm-gpu/releases/download/v0.9.1/cumm_cu128-0.9.1-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl#sha256=478a80b60f62ccf4418a233f83c071a25f0dd003d7eca0b06c604eb334b81339
+spconv-cu128 @ https://github.com/rathaROG/spconv-gpu/releases/download/v2.4.1/spconv_cu128-2.4.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=4e4c6e4dd8a91bf3bc9bb813475cbcf8509a7166caf481890a32c29ca4ba85c7
+MinkowskiEngine @ https://github.com/alpsaur/MinkowskiEngine/releases/download/v0.5.9/minkowskiengine-0.5.9-cp312-cp312-linux_x86_64.whl#sha256=e82fb436a2c46af128a721171e2b1d3436e61daf8f0cd7d6a3e9196eb5b2107a

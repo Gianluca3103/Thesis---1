@@ -81,14 +81,15 @@ class FogRows(torch.utils.data.Dataset):
 
 def loader(args, split):
     train = split == "train"
+    workers = args.workers if train else getattr(args, "val_workers", args.workers)
     dataset = FogRows(args.cache, split, getattr(args, "restriction", None),
                       getattr(args, "extra_targets", None) if train else None,
                       include_ground=getattr(args, "include_ground", False))
     sampler = RandomSampler(dataset, replacement=False, generator=torch.Generator()) if train else None
-    return DataLoader(dataset, batch_size=4 if train else getattr(args, "val_batch", 2), num_workers=args.workers,
+    return DataLoader(dataset, batch_size=4 if train else getattr(args, "val_batch", 2), num_workers=workers,
                       sampler=sampler, collate_fn=as_rows, worker_init_fn=worker_sockets,
-                      drop_last=False, pin_memory=True, persistent_workers=args.workers>0 and split!="test",
-                      prefetch_factor=1 if args.workers else None)
+                      drop_last=False, pin_memory=True, persistent_workers=workers>0 and split!="test",
+                      prefetch_factor=1 if workers else None)
 
 
 def enable_ground(opt, identity, digest):
@@ -119,7 +120,9 @@ def main(args):
     torch.manual_seed(SEED)
     device = torch.device("cuda")
     folder = args.out
-    folder.mkdir(parents=True, exist_ok=True)
+    probe = getattr(args, "speed_probe", None)
+    if probe is None:
+        folder.mkdir(parents=True, exist_ok=True)
     latest, best_path, result = (folder/k for k in ("last.ckpt", "best_fault_area.ckpt", "results.json"))
     ready = read(args.cache/"ready.json")
     cutoff = ready["cutoff"]/SCALE
@@ -145,10 +148,15 @@ def main(args):
     if getattr(args, "extra_targets", None) is not None:
         identity["training"]["future_supervision"] = args.target_digest
     net = ProbabilityR2(base)
+    net.k_recompute = getattr(args, "recompute", 4)
     fast = FaultInputs(conditioner.eval(), batched=True)
     decoder.eval()
     optimizer = torch.optim.AdamW(net.parameters(), lr=settings.lr, weight_decay=.01)
     ema = ema_copy(net, optimizer, device, settings.ema_decay)
+    if probe is not None:
+        # A separate process exercises the real update including EMA. Never
+        # open a resume checkpoint or write trial weights to the experiment.
+        return probe(loader(args, "train"), opt, decoder, net, optimizer, alpha, device, fast)
     history, best = [], None
     if latest.is_file():
         last = torch.load(latest, map_location="cpu", weights_only=True)

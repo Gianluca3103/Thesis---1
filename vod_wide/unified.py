@@ -52,7 +52,8 @@ def preflight(source, out, split, ready):
     print(f"Active gate covers {covered:,}/{ground:,} missing ground voxels ({covered/max(1,ground):.2%})")
 
 
-def fit(vod, source, out, ready, split, digest):
+def fit(vod, source, out, ready, split, digest, *, workers=2, val_workers=2,
+        sites=90000, recompute=4, speed_probe=None):
     original = torch.load(source/"r2/best_fault_area.ckpt", map_location="meta", weights_only=True)
     require(original["epoch"]==26 and original["identity"]["training"]["ground_ablation"]=="B",
             "Expected non-ground epoch 26")
@@ -63,7 +64,8 @@ def fit(vod, source, out, ready, split, digest):
     def geometry(epoch):
         return pm.Validation(out/"geometry"/f"inner_{epoch}.csv",scans,allowed)
     train.main(SimpleNamespace(work=source,cache=source/"prepared",out=out/"r2",
-        settings=settings(source),workers=2,sites=90000,val_batch=1,
+        settings=settings(source),workers=workers,sites=sites,val_batch=1,val_workers=val_workers,
+        recompute=recompute,speed_probe=speed_probe,
         include_ground=True,ground_digest=digest,geometry=geometry,baseline=original["identity"]))
 
 
