@@ -60,11 +60,12 @@ def parent(proc):
 
 
 def validate(proc,out,log,command):
-    if (args(proc)!=command or proc.stat().st_uid!=os.getuid() or
-            not (proc/'cwd').samefile(out) or not (proc/'fd/1').samefile(log)
-            or not (proc/'fd/8').samefile(out/'job.lock')
-            or not (proc/'fd/9').samefile(out.parent/'experiment-A.lock')):
-        raise RuntimeError('Unexpected process identity or lock. Refusing switch.')
+    if args(proc)!=command or proc.stat().st_uid!=os.getuid():
+        raise RuntimeError(f'PID {proc.name} has an unexpected command or owner. Refusing switch.')
+    for item,expected in [('cwd',out),('fd/1',log),('fd/8',out/'job.lock'),
+                          ('fd/9',out.parent/'experiment-A.lock')]:
+        if not (proc/item).samefile(expected):
+            raise RuntimeError(f'PID {proc.name} {item} does not match {expected}. Refusing switch.')
     env = dict(s.split(b'=',1) for s in (proc/'environ').read_bytes().split(b'\0') if b'=' in s)
     paths = [Path(os.fsdecode(s)) for s in env.get(b'PYTHONPATH',b'').split(b':')]
     if (env.get(b'OUT')!=os.fsencode(out) or not any(
@@ -113,7 +114,10 @@ def switch(data,old,plan):
         def identity(p,cmd):
             fd = open_process(p)
             stack.callback(os.close,fd)
-            validate(p,data.out,log,cmd)
+            # The serial launcher redirects only the GPU subprocess to its
+            # model log. Forked CPU scorers inherit the controller's stdout.
+            expected_log = old/(job+'.log') if cmd==worker else log
+            validate(p,data.out,expected_log,cmd)
             # Verify the signal path without delivering a signal.
             signal_process(fd,0)
             return fd

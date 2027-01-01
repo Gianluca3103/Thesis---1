@@ -155,7 +155,7 @@ class Speed(unittest.TestCase):
         import pathlib
         resolve = lambda s:self.root if s=='/proc' else pathlib.Path(s)
         with (patch.object(switch,'find',return_value=(proc,'log')),
-              patch.object(switch,'validate'),patch.object(switch,'snapshot'),
+              patch.object(switch,'validate') as validate,patch.object(switch,'snapshot'),
               patch.object(switch,'Path',side_effect=resolve),
               patch.object(switch.os,'pidfd_open',create=True,side_effect=lambda n:n),
               patch.object(switch.os,'close'),
@@ -165,8 +165,21 @@ class Speed(unittest.TestCase):
               patch.object(switch,'boundary',side_effect=TimeoutError)):
             with self.assertRaises(TimeoutError):
                 switch.switch(NS(out=self.root),self.root,{})
+            logs = {c.args[0].name:c.args[2] for c in validate.call_args_list}
+            self.assertEqual(logs.pop('107'),self.root/'lidiff.log')
+            self.assertEqual(logs,{str(n):'log' for n in range(100,107)})
             self.assertEqual([x.args for x in send.call_args_list if x.args[1]],[(100,19),(100,18)])
             self.assertEqual(sorted(x.args[0] for x in send.call_args_list if not x.args[1]),list(range(100,108)))
+
+    def test_reject_wrong_worker_log(self):
+        proc = self.root/'107'
+        proc.mkdir()
+        cmd = [b'-X',b'utf8',*switch.CONTROL,b'lidiff']
+        with (patch.object(switch,'args',return_value=cmd),
+              patch.object(switch.os,'getuid',return_value=proc.stat().st_uid,create=True),
+              patch.object(Path,'samefile',side_effect=[True,False])):
+            with self.assertRaisesRegex(RuntimeError,'107 fd/1 .*lidiff.log'):
+                switch.validate(proc,self.root,self.root/'lidiff.log',cmd)
 
     def test_missing_python_pidfd(self):
         with (patch.object(switch.os,'pidfd_open',None,create=True),
