@@ -18,7 +18,9 @@ RUNTIME="$ROOT/runtime"
 mkdir -p "$OUT" "$RUNTIME"/{deps,cuda,numba,torch}
 exec 9>>"$OUT/run.lock"
 flock -n 9 || { echo "Unified R2 is already running"; exit 1; }
-for file in "$MODEL/HDD_Model/train.py" "$ROOT/experiment_A_l4dr_L4_only_v1/radar5/repairs/policy.json" "$VOD/lidar/ImageSets/val.txt"; do
+RADAR5="$ROOT/experiment_A_l4dr_L4_only_v1/radar5"
+for file in "$MODEL/HDD_Model/train.py" "$RADAR5/repairs/policy.json" "$VOD/lidar/ImageSets/val.txt" \
+            "$RADAR5"/prepared/{models.npz,xgboost.json,train.npy,val.npy}; do
     test -s "$file" || { echo "Missing $file"; exit 1; }
 done
 export TMPDIR=/dev/shm TEMP=/dev/shm TMP=/dev/shm
@@ -31,9 +33,30 @@ echo "VoD L4 radar5 | R2 full occupancy | single clean scan | 1.6 m | $(date -Is
 # Keep the original staged model intact, isolating the unused AURA reader imports.
 OVERLAY=$(mktemp -d "$OUT/code-XXXXXX")
 "$STAGE2_PY" "$SRC/vod_wide/vod_only.py" "$MODEL" "$OVERLAY"
-export PYTHONPATH="$OVERLAY:$MODEL:$SRC:$RUNTIME/deps${PYTHONPATH:+:$PYTHONPATH}"
+XGB_DEPS="$OUT/xgboost-cpu-3.1.3"
+export PYTHONPATH="$XGB_DEPS:$OVERLAY:$MODEL:$SRC:$RUNTIME/deps${PYTHONPATH:+:$PYTHONPATH}"
 cd "$OVERLAY"
-"$STAGE2_PY" -c 'import torch, spconv.pytorch, MinkowskiEngine, xgboost; from vod_wide.run import grid_check; grid_check(); print(torch.cuda.get_device_name(0), "XGBoost", xgboost.__version__)'
+# Training reads saved probabilities. Official validation needs the fitted booster.
+# Keep the wheel private to this experiment and preserve the CUDA environment.
+if ! "$STAGE2_PY" -c 'import xgboost, sys; sys.exit(xgboost.__version__ != "3.1.3")' 2>/dev/null; then
+    echo "Installing CPU XGBoost 3.1.3 into $XGB_DEPS"
+    "$STAGE2_PY" -m pip install --no-cache-dir --disable-pip-version-check --only-binary=:all: \
+        --no-deps --upgrade --target "$XGB_DEPS" xgboost-cpu==3.1.3
+fi
+"$STAGE2_PY" - "$RADAR5/prepared" <<'PY'
+import sys
+import torch, spconv.pytorch, MinkowskiEngine, xgboost
+from aura_fog.localization import Fusion
+from vod_wide.run import grid_check
+
+grid_check()
+if xgboost.__version__ != "3.1.3":
+    raise RuntimeError(f"Unexpected XGBoost version at {xgboost.__file__}")
+_, localizer = Fusion.load(sys.argv[1])
+if localizer.booster is None:
+    raise RuntimeError("Missing radar5 XGBoost localizer")
+print(torch.cuda.get_device_name(0), "XGBoost", xgboost.__version__, "| saved radar5 localizer loaded")
+PY
 "$STAGE2_PY" -u -m vod_wide.unified train
 "$STAGE2_PY" -u -m vod_wide.unified evaluate
 echo "Finished $(date -Is) | $OUT/comparison.csv"
