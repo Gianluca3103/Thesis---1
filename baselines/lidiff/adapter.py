@@ -1,7 +1,6 @@
 """LiDiff and 6x refinement, with clean single-frame VoD supervision."""
 import numpy as np
 import torch
-import yaml
 
 
 def partial(x):
@@ -38,6 +37,9 @@ class Model:
                     if k.startswith(prefixes) and (k not in state or state[k].shape != v.shape):
                         raise ValueError('Missing LiDiff parameter '+k)
             return
+        # Training reads YAML configs. Preflight runs before the isolated
+        # inference worker with its own PyYAML dependency is launched.
+        import yaml
         from lidiff.utils.collations import SparseSegmentCollation
         self.collate = SparseSegmentCollation('refine' if self.refine else 'diffusion')
         if self.refine:

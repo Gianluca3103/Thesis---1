@@ -13,7 +13,6 @@ from baselines.common.data import save
 from baselines.evaluation.report import aggregate
 from baselines.released import na2d,match
 from baselines import handoff
-from baselines.lidiff.adapter import Model as LiDiff
 
 
 class Overnight(unittest.TestCase):
@@ -114,6 +113,10 @@ class Overnight(unittest.TestCase):
                 self.assertEqual(calls,['a2c_teacher'])
 
     def test_scheduler_restarts_on_cpu(self):
+        # The shared Stage II interpreter does not need the LiDiff packages.
+        with patch.dict('sys.modules',yaml=None):
+            from baselines.lidiff.adapter import Model as LiDiff
+
         class Schedule:
             config = {'steps':50}
             cuda = False
