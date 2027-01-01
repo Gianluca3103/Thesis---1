@@ -1,8 +1,11 @@
 """Switch a verified cc29f26 serial job at a completed scan boundary."""
 from contextlib import ExitStack
+import ctypes
+import errno
 import os
 from pathlib import Path
 import signal
+import sys
 import time
 
 from vod_a.release import read
@@ -12,6 +15,40 @@ from .runner import verify
 
 
 CONTROL = [b'-u',b'-m',b'baselines.overnight']
+
+
+def open_process(proc):
+    """Keep a stable reference on Linux even if Python lacks pidfd_open."""
+    opener = getattr(os,'pidfd_open',None)
+    if opener is not None:
+        try:
+            return opener(int(proc.name))
+        except OSError as exc:
+            if exc.errno!=errno.ENOSYS:
+                raise
+    # pidfd_send_signal(2) also accepts an open /proc/<pid> directory.
+    return os.open(proc,os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+
+
+def signal_process(fd,sig):
+    sender = getattr(signal,'pidfd_send_signal',None)
+    if sender is not None:
+        return sender(fd,sig)
+    libc = ctypes.CDLL(None,use_errno=True)
+    sender = getattr(libc,'pidfd_send_signal',None)
+    if sender is not None:
+        rc = sender(fd,int(sig),None,0)
+    elif (sys.platform=='linux' and os.uname().machine=='x86_64'
+          and ctypes.sizeof(ctypes.c_void_p)==8):
+        # Linux x86-64 syscall table, for older glibc without a wrapper.
+        syscall = libc.syscall
+        syscall.restype = ctypes.c_long
+        rc = syscall(424,fd,int(sig),None,0)
+    else:
+        raise RuntimeError('No supported Linux descriptor signal interface')
+    if rc==-1:
+        code = ctypes.get_errno()
+        raise OSError(code,os.strerror(code))
 
 
 def args(proc):
@@ -74,21 +111,23 @@ def switch(data,old,plan):
     worker = [b'-X',b'utf8',*CONTROL,job.encode()]
     with ExitStack() as stack:
         def identity(p,cmd):
-            fd = os.pidfd_open(int(p.name))
+            fd = open_process(p)
             stack.callback(os.close,fd)
             validate(p,data.out,log,cmd)
+            # Verify the signal path without delivering a signal.
+            signal_process(fd,0)
             return fd
         def send(fd,sig):
             try:
-                signal.pidfd_send_signal(fd,sig)
+                signal_process(fd,sig)
             except ProcessLookupError:
                 pass
         controller = identity(proc,CONTROL)
         snapshot(data.out,old,plan,'before_switch')
         # Freeze scheduling only. If any check fails, continue the original
         # controller. Never send a process-group signal or rely on PID reuse.
-        signal.pidfd_send_signal(controller,signal.SIGSTOP)
         try:
+            signal_process(controller,signal.SIGSTOP)
             for _ in range(100):
                 if (proc/'stat').read_text().rsplit(')',1)[1].split()[0]=='T':
                     break

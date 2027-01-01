@@ -165,7 +165,27 @@ class Speed(unittest.TestCase):
               patch.object(switch,'boundary',side_effect=TimeoutError)):
             with self.assertRaises(TimeoutError):
                 switch.switch(NS(out=self.root),self.root,{})
-            self.assertEqual([x.args for x in send.call_args_list],[(100,19),(100,18)])
+            self.assertEqual([x.args for x in send.call_args_list if x.args[1]],[(100,19),(100,18)])
+            self.assertEqual(sorted(x.args[0] for x in send.call_args_list if not x.args[1]),list(range(100,108)))
+
+    def test_missing_python_pidfd(self):
+        with (patch.object(switch.os,'pidfd_open',None,create=True),
+              patch.object(switch.os,'O_DIRECTORY',65536,create=True),
+              patch.object(switch.os,'O_CLOEXEC',524288,create=True),
+              patch.object(switch.os,'open',return_value=43) as opened,
+              patch.object(switch.signal,'pidfd_send_signal',None,create=True),
+              patch.object(switch.ctypes,'CDLL') as libc):
+            fd = switch.open_process(Path('/proc/123'))
+            self.assertEqual(opened.call_args.args[0],Path('/proc/123'))
+            switch.signal_process(fd,0)
+            libc.return_value.pidfd_send_signal.assert_called_once_with(43,0,None,0)
+
+    def test_descriptor_permission_error_is_preserved(self):
+        with (patch.object(switch.os,'pidfd_open',side_effect=PermissionError(),create=True),
+              patch.object(switch.os,'open') as opened):
+            with self.assertRaises(PermissionError):
+                switch.open_process(Path('/proc/123'))
+            opened.assert_not_called()
 
     def test_reuse_and_resume(self):
         data = NS(home=self.root)
