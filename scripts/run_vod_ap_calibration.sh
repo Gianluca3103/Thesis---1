@@ -56,9 +56,10 @@ generate() (
         "$STAGE2_PY" -u -m vod_wide.ap_points "$@"
     fi
 )
-if [[ ${1:-} == pp-control ]]; then
+if [[ ${1:-} == pp-control || ${1:-} == pp-features ]]; then
     cd "$D/tools"
     export PYTHONPATH="$D:$D/tools:$ORIGINAL:$SRC"
+    if [[ $1 == pp-features ]]; then exec "$PY" -u -m vod_wide.pp_features; fi
     exec "$PY" -u -m vod_wide.pp_diagnostic
 fi
 echo "VoD A/B/C mAP calibration | $(date -Is)"
