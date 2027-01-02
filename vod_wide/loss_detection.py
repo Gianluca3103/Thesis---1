@@ -50,7 +50,8 @@ def worker(suite, name, policy):
     elif name != "L4DR":
         from .clean_detectors import frozen_loader
         work = Path(os.environ["ROOT"])/"clean_detectors_v1"
-        loader = frozen_loader(name, work, Path(os.environ["DETECTOR"]), ids, runs[0])
+        loader = frozen_loader(name, work, Path(os.environ["DETECTOR"]), ids, runs[0],
+                               dest/"shared"/(name+".yaml"))
     # The first export supplies the original release manifest. No training or downloading.
     dd.score(name, runs[0], dest/"shared", runs, levels=(0, 4), raw_only_levels=(0,),
              score_dirs=folders, fixed_only=policy == "fixed", frozen=loader,

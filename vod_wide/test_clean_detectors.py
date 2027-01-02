@@ -81,6 +81,24 @@ class CleanDetectors(unittest.TestCase):
         np.testing.assert_array_equal(radar, [[4, 5, 6, 1, 1, 1, -4]])
         dataset.scans.scan.assert_called_once_with("00009", "0.200")
 
+    def test_pp_rejects_partial_and_finds_completed_baseline(self):
+        work = self.root/"clean_detectors_v1"
+        previous = work/"detectors/PP_lidar-clean.pth"
+        latest = self.root/"clean_lidar_baselines_v1/PP_lidar/latest.pth"
+        for path in (previous, latest):
+            path.parent.mkdir(parents=True)
+        config = latest.with_suffix(".yaml")
+        config.write_text("test")
+        state = dict(self.state, identity=dict(self.state["identity"],
+                     detector="PP_lidar", config=sha(config)))
+        torch.save(dict(state, epoch=1), previous)
+        torch.save(state, latest)
+        args = work, self.detector, self.ids, self.root, 80, config
+        self.assertEqual(cd.pointpillars_state(*args)[0], latest)
+        config.write_text("wrong")
+        with self.assertRaises(RuntimeError):
+            cd.pointpillars_state(*args)
+
     def test_clean_only_training_and_resume(self):
         out = self.root/"detectors"
         def config(upstream, shared, scans, name):

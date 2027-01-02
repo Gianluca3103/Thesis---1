@@ -147,7 +147,39 @@ def train_pp(out, detector, ids, scans, workers, batch):
     print("PointPillars saved", path)
 
 
-def frozen_loader(name, work, detector, ids, src):
+def pointpillars_state(work, detector, ids, src, epochs, config=None):
+    """Prefer the original completed checkpoint. Also support the clean baseline trainer."""
+    root = work.parent
+    clean = root/"clean_lidar_baselines_v1/PP_lidar"
+    explicit = os.getenv("PP_CKPT")
+    candidates = [Path(explicit)] if explicit else [
+        work/"detectors/PP_lidar-clean.pth", clean/"latest.pth",
+        root/"experiment_A_l4dr_range_v1/detectors/PP_lidar-clean.pth",
+        root/"experiment_A_r2_5f/PP_lidar-clean.pth", clean/"best_map.pth"]
+    for path in candidates:
+        if not path.is_file():
+            print("PointPillars missing", path)
+            continue
+        try:
+            state = torch.load(path, map_location="cpu", weights_only=True)
+            mode = check_state(path, state, "PP_lidar", ids, sha(src/"ids.json"), detector,
+                               epochs, allow_earlier=path.name == "best_map.pth")
+            if config is not None and state["identity"]["config"] != sha(config):
+                raise ValueError("PointPillars configuration hash mismatch")
+            if state["epoch"] < epochs:
+                # Only use a selected earlier epoch from a finished clean training run.
+                history = read(path.parent/"metrics.json")
+                if history[-1]["epoch"] != epochs or not any(
+                        row["epoch"] == state["epoch"] and
+                        row["AP_3d"]["R40_moderate"]["mAP"] == state["best"] for row in history):
+                    raise ValueError("Unverified clean validation selection")
+            return path, state, mode
+        except Exception as exc:
+            print(f"PointPillars rejected {path} | {type(exc).__name__} {exc}")
+    raise RuntimeError("No compatible completed clean PointPillars. See paths above or set PP_CKPT.")
+
+
+def frozen_loader(name, work, detector, ids, src, config=None):
     """Use the selected clean weights and their original input preprocessing."""
     if name == "SVEFusion":
         spec = read(work/"selected_sve.json")
@@ -156,19 +188,22 @@ def frozen_loader(name, work, detector, ids, src):
         path = Path(spec["path"])
         if sha(path) != spec["sha256"]:
             raise ValueError("The selected SVEFusion checkpoint changed. Run discovery again.")
-    else:
-        path = work/"detectors/PP_lidar-clean.pth"
     def frozen(det, cfg, empty):
-        state = torch.load(path, map_location="cpu", weights_only=True)
-        mode = check_state(path, state, name, ids, sha(src/"ids.json"), detector,
-                           cfg.OPTIMIZATION.NUM_EPOCHS, allow_earlier=name=="SVEFusion")
-        if name == "SVEFusion" and any(spec[k] != v for k, v in mode.items()):
-            raise ValueError("Selected SVEFusion metadata changed")
-        print(f"Frozen {name} | {mode['format']} | clean epoch {mode['epoch']} | {path}")
+        if name == "PP_lidar":
+            selected, state, mode = pointpillars_state(work, detector, ids, src,
+                                                       cfg.OPTIMIZATION.NUM_EPOCHS, config)
+        else:
+            selected = path
+            state = torch.load(path, map_location="cpu", weights_only=True)
+            mode = check_state(path, state, name, ids, sha(src/"ids.json"), detector,
+                               cfg.OPTIMIZATION.NUM_EPOCHS, allow_earlier=True)
+            if any(spec[k] != v for k, v in mode.items()):
+                raise ValueError("Selected SVEFusion metadata changed")
+        print(f"Frozen {name} | {mode['format']} | clean epoch {mode['epoch']} | {selected}")
         model = det.trainer.training_model(cfg, empty, "fp32")
         model.load_state_dict(state["model"], strict=True)
         cls = legacy_dataset(det, mode) if mode["format"] == "legacy_centroids" else det.VoD
-        return model, path, cls
+        return model, selected, cls
     return frozen
 
 
