@@ -147,12 +147,8 @@ def train_pp(out, detector, ids, scans, workers, batch):
     print("PointPillars saved", path)
 
 
-def evaluate(name, work, detector, ids, snapshot, n, h):
-    src = dd.run_path(snapshot, n, h)
-    dest = snapshot/"clean_detectors"
-    folder = dd.run_path(dest/"detection", n, h)
-    source = dd.validated(src, n, h, Path(os.environ["VOD"]))
-    fixed(folder/"source.json", source)
+def frozen_loader(name, work, detector, ids, src):
+    """Use the selected clean weights and their original input preprocessing."""
     if name == "SVEFusion":
         spec = read(work/"selected_sve.json")
         if not spec:
@@ -173,6 +169,16 @@ def evaluate(name, work, detector, ids, snapshot, n, h):
         model.load_state_dict(state["model"], strict=True)
         cls = legacy_dataset(det, mode) if mode["format"] == "legacy_centroids" else det.VoD
         return model, path, cls
+    return frozen
+
+
+def evaluate(name, work, detector, ids, snapshot, n, h):
+    src = dd.run_path(snapshot, n, h)
+    dest = snapshot/"clean_detectors"
+    folder = dd.run_path(dest/"detection", n, h)
+    source = dd.validated(src, n, h, Path(os.environ["VOD"]))
+    fixed(folder/"source.json", source)
+    frozen = frozen_loader(name, work, detector, ids, src)
     # Keep outputs separate from both the original snapshot and the live R2 training.
     score(name, src, dest/"shared", [src], levels=(0, 4), raw_only_levels=(0,),
           score_dirs={src: folder}, include_dense_fixed=True, frozen=frozen)
