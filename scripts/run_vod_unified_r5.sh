@@ -14,10 +14,11 @@ export VOD=/mnt/3D10B36523559581/View-of-Delft/view_of_delft_detection_PUBLIC/vi
 export OUT="$ROOT/unified_L4_radar5_v1"
 unset VOD_LOSS_TRIAL
 case "${1:-}" in
+    --adaptive) export OUT="$ROOT/adaptive_voxel_radar5_v1" ;;
     --loss-suite) export OUT="$ROOT/unified_L4_radar5_losses_v1" ;;
     --intensity-suite) export OUT="$ROOT/unified_L4_radar5_intensity_v1" ;;
     "") ;;
-    *) echo "Usage: $0 [--loss-suite|--intensity-suite]"; exit 2 ;;
+    *) echo "Usage: $0 [--loss-suite|--intensity-suite|--adaptive ...]"; exit 2 ;;
 esac
 SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 MODEL="$ROOT/experiment_A_l4dr_L4_only_v1/r2-source"
@@ -25,7 +26,7 @@ RUNTIME="$ROOT/runtime"
 mkdir -p "$OUT" "$RUNTIME"/{deps,cuda,numba,torch}
 exec 9>>"$OUT/run.lock"
 flock -n 9 || { echo "Unified R2 is already running"; exit 1; }
-if [[ ${1:-} == --intensity-suite ]]; then
+if [[ ${1:-} == --intensity-suite || ${1:-} == --adaptive ]]; then
     exec 8>>"$ROOT/experiment-A.lock"
     flock -n 8 || { echo "Waiting for the current VoD GPU evaluation"; flock 8; }
 fi
@@ -47,7 +48,7 @@ OVERLAY=$(mktemp -d "$OUT/code-XXXXXX")
 XGB_DEPS="$OUT/xgboost-cpu-3.1.3"
 export PYTHONPATH="$XGB_DEPS:$OVERLAY:$MODEL:$SRC:$ROOT/unified_L4_radar5_v1/xgboost-cpu-3.1.3:$RUNTIME/deps${PYTHONPATH:+:$PYTHONPATH}"
 cd "$OVERLAY"
-if [[ ${1:-} == --intensity-suite ]]; then
+if [[ ${1:-} == --intensity-suite || ${1:-} == --adaptive ]]; then
     export PYTHONPATH="$ROOT/unified_L4_radar5_losses_v1/xgboost-cpu-3.1.3:$PYTHONPATH"
 fi
 # Training reads saved probabilities. Official validation needs the fitted booster.
@@ -71,6 +72,13 @@ if localizer.booster is None:
     raise RuntimeError("Missing radar5 XGBoost localizer")
 print(torch.cuda.get_device_name(0), "XGBoost", xgboost.__version__, "| saved radar5 localizer loaded")
 PY
+if [[ ${1:-} == --adaptive ]]; then
+    shift
+    unset VOD_POD_R1
+    "$STAGE2_PY" -m unittest vod_adaptive.test_adaptive
+    "$STAGE2_PY" -u -m vod_adaptive.run "$@"
+    exit 0
+fi
 if [[ ${1:-} == --intensity-suite ]]; then
     SUITE=$OUT
     unset VOD_POD_R1

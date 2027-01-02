@@ -1,0 +1,70 @@
+{
+  "defaults": {
+    "steps": 1,
+    "hidden_dim": 64,
+    "radii": [
+      0.2,
+      0.4,
+      0.6,
+      0.8
+    ],
+    "weights": [
+      1,
+      0.8,
+      0.6,
+      0.4,
+      0.2
+    ],
+    "normalization_m": 0.2,
+    "beta": 0.2,
+    "offset_weight": 0.1,
+    "latent_weight": 1,
+    "positive_weight": 3.5,
+    "epsilon": 0.0001,
+    "ste": "gradient_separated",
+    "merge_radius_m": 0.002,
+    "threshold": 0.5,
+    "epochs": 40,
+    "patience": 5,
+    "batch": 1,
+    "recompute": true
+  },
+  "variants": {
+    "baseline": {
+      "radius_m": 0,
+      "initial_bce": 1,
+      "final_bce": 0,
+      "offset_weight": 0.2
+    },
+    "A": {
+      "radius_m": 0.2,
+      "initial_bce": 0,
+      "final_bce": 1
+    },
+    "B": {
+      "radius_m": 0.4,
+      "initial_bce": 0,
+      "final_bce": 1
+    },
+    "C": {
+      "radius_m": 0.6,
+      "initial_bce": 0,
+      "final_bce": 1
+    },
+    "D": {
+      "radius_m": 0.8,
+      "initial_bce": 0,
+      "final_bce": 1
+    },
+    "E": {
+      "radius_m": 0.8,
+      "initial_bce": 1,
+      "final_bce": 0
+    },
+    "F": {
+      "radius_m": 0.8,
+      "initial_bce": 0.5,
+      "final_bce": 1
+    }
+  }
+}
