@@ -120,7 +120,7 @@ def sweep():
     if (out/"r2/last.ckpt").exists():
         raise RuntimeError("Restore the benchmark winner for this run before resuming.")
     cap = min(32,len(os.sched_getaffinity(0)))
-    if os.getenv("VOD_LOSS_TRIAL"):
+    if os.getenv("VOD_LOSS_TRIAL") and not os.getenv("VOD_POD_R1"):
         cap = min(cap, 24)
     fixed(folder/"hardware.json",dict(gpu=torch.cuda.get_device_name(0),
           vram=torch.cuda.get_device_properties(0).total_memory, workers=cap, torch=str(torch.__version__),
@@ -184,7 +184,7 @@ if __name__=="__main__":
     elif sys.argv[1]=="train":
         module, job = workload()
         selected = read(job[2]/"benchmark/winner.json")
-        print("Training unified R2 with",selected)
+        print("Training WBCE R1 with" if os.getenv("VOD_POD_R1") else "Training unified R2 with",selected)
         module.fit(*job,**selected)
     else:
         raise ValueError("Expected benchmark or train")

@@ -49,6 +49,13 @@ class Pod(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             f.checked(self.ssd,Path("../escape"))
 
+    def test_inventory(self):
+        with patch.object(f,"required",return_value=[f.SOURCE/"assignment.json"]):
+            f.inventory(self.ssd)
+            (self.src/"assignment.json").write_text("")
+            with self.assertRaisesRegex(ValueError,"Empty transfer"):
+                f.inventory(self.ssd)
+
     def test_wrong_checkpoint(self):
         (self.src/"r2/results.json").write_text('{"epoch": 25}')
         with self.assertRaisesRegex(ValueError,"epoch 26"):

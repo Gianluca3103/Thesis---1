@@ -10,6 +10,12 @@ export VOD="$SSD/View-of-Delft/view_of_delft_detection_PUBLIC/view_of_delft_PUBL
 export OUT="$JOB/unified_L4_radar5_v1"
 REV=e07530fd24d7d844a7da7d1377b7fbe2bdd7be22
 STAGE="$JOB/stage-$(basename "$SRC")"
+unset VOD_LOSS_TRIAL VOD_POD_R1
+if [[ ${1:-setup} == r1 ]]; then
+    export OUT="$JOB/unified_L4_radar5_wbce_R1_v1"
+    export VOD_LOSS_TRIAL=wbce VOD_POD_R1=1
+    STAGE="$STAGE-r1"
+fi
 MODEL="$STAGE/wide"
 OVERLAY="$STAGE/overlay"
 ENV="$JOB/py312"
@@ -41,7 +47,9 @@ setup() {
         apt-get install -y --no-install-recommends python3.12-venv libopenblas0 rsync curl ca-certificates
     fi
     if [[ ! -x "$PY" ]]; then /usr/bin/python3.12 -m venv "$ENV"; fi
-    if [[ ! -s "$ENV/installed" ]] || ! cmp -s "$SRC/vod_pod/requirements.txt" "$ENV/installed"; then
+    if [[ ! -s "$ENV/installed" ]] || ! cmp -s "$SRC/vod_pod/requirements.txt" "$ENV/installed" ||
+        ! "$PY" -c 'import torch, spconv, MinkowskiEngine, xgboost' >/dev/null 2>&1; then
+        echo "Installing the pinned Python 3.12 / CUDA 12.8 environment"
         "$PY" -m pip install --retries 5 --timeout 120 --only-binary=:all: torch==2.9.1 --index-url https://download.pytorch.org/whl/cu128
         "$PY" -m pip install --retries 5 --timeout 120 --only-binary=:all: -r "$SRC/vod_pod/requirements.txt"
         "$PY" -m pip check
@@ -49,10 +57,11 @@ setup() {
         cp "$SRC/vod_pod/requirements.txt" "$ENV/installed"
     fi
     if [[ ! -d "$MODEL" ]]; then
+        echo "Preparing the pinned model source for the VoD grid"
         local temp
         temp=$(mktemp -d "$STAGE/src.XXXXXX")
         curl -fsSL --retry 4 "https://codeload.github.com/Gianluca3103/Thesis---1/tar.gz/$REV" |
-            tar -xz --strip-components=1 -C "$temp"
+            tar -xz --no-same-owner --no-same-permissions --strip-components=1 -C "$temp"
         printf '%s\n' "$REV" > "$temp/.ready"
         PYTHONPATH="$SRC" "$PY" -m vod_wide.stage "$temp" "$MODEL" --l4
     fi
@@ -60,6 +69,9 @@ setup() {
         local work
         work=$(mktemp -d "$STAGE/code.XXXXXX")
         "$PY" "$SRC/vod_wide/vod_only.py" "$MODEL" "$work"
+        if [[ ${VOD_POD_R1:-} == 1 ]]; then
+            PYTHONPATH="$SRC" "$PY" -m vod_pod.context "$work"
+        fi
         mv -T "$work" "$OVERLAY"
     fi
 }
@@ -75,7 +87,36 @@ runtime() {
     cd "$OVERLAY"
 }
 
+link_inputs() {
+    # Keep the original absolute paths in the frozen encoder and gate metadata.
+    if [[ ! -e "$SSD" && ! -L "$SSD" ]]; then ln -sT "$JOB/ssd1" "$SSD"; fi
+    [[ -L "$SSD" && $(readlink "$SSD") == "$JOB/ssd1" ]] || { echo "Existing SSD path conflict"; exit 1; }
+}
+
 case "${1:-setup}" in
+  r1)
+    trap 'echo "VoD WBCE R1 exited with status $? at $(date -Is)"' EXIT
+    echo "VoD WBCE R1 | no direct 2 x 64 radar or presence bit | 1.6 m + XGBoost | $(date -Is)"
+    [[ -s "$JOB/ssd1/Gianluca/VoD_Fog_Official_L4DR/experiment_A_l4dr_L4_only_v1/radar5/prepared/ready.json" ]] ||
+        { echo "Missing prepared radar5 transfer under $JOB/ssd1. Attach the original volume."; exit 1; }
+    link_inputs
+    setup
+    runtime
+    echo "Testing CUDA, MinkowskiEngine and SpConv"
+    "$PY" -m vod_pod.check
+    if [[ -s "$JOB/manifest.json" ]]; then
+        echo "Verifying private VoD transfer"
+        "$PY" -m vod_pod.files verify "$JOB/manifest.json"
+    else
+        echo "Transfer has no source manifest. Checking required paths and sizes only."
+        "$PY" -m vod_pod.files inventory
+    fi
+    "$PY" -m vod_pod.files fog
+    "$PY" -m vod_pod.benchmark benchmark
+    "$PY" -m vod_pod.benchmark train
+    "$PY" -m vod_wide.unified evaluate
+    echo "WBCE R1 results | $OUT/comparison.csv"
+    ;;
   setup)
     setup
     runtime
@@ -87,8 +128,7 @@ case "${1:-setup}" in
     # and baseline identity intact. Never replace an existing mount or link.
     test -s "$JOB/manifest.json"
     test -x "$PY"
-    if [[ ! -e "$SSD" && ! -L "$SSD" ]]; then ln -sT "$JOB/ssd1" "$SSD"; fi
-    [[ -L "$SSD" && $(readlink "$SSD") == "$JOB/ssd1" ]] || { echo "Existing SSD path conflict"; exit 1; }
+    link_inputs
     log="$JOB/training.log"
     # The background subshell inherits fd 8, including after SSH disconnects.
     nohup bash "$SRC/vod_pod/pod.sh" worker >> "$log" 2>&1 < /dev/null &

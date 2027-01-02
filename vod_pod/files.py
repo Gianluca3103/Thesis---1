@@ -100,13 +100,24 @@ def manifest(ssd, folder):
     print(f"Private SSH selection | {len(entries):,} files | {total/2**30:.2f} GiB before compression")
 
 
+def inventory(ssd):
+    for i, rel in enumerate(required(ssd), 1):
+        if not checked(ssd, rel).stat().st_size:
+            raise ValueError(f"Empty transfer file {rel}")
+        if i % 2500 == 0:
+            print(f"Found {i:,} nonempty files", flush=True)
+    print(f"Found {i:,} required nonempty files")
+
+
 def verify(ssd, path):
     entries = read(path)
     if set(entries) != {p.as_posix() for p in required(ssd)}:
         raise ValueError("Incomplete or unexpected transfer manifest")
-    for name,digest in entries.items():
+    for i, (name,digest) in enumerate(entries.items(), 1):
         if sha(checked(ssd,Path(name)))!=digest:
             raise ValueError(f"Transfer mismatch at {name}. Rerun the Ubuntu transfer.")
+        if i % 1000 == 0:
+            print(f"Verified {i:,}/{len(entries):,} files", flush=True)
     print("Verified",len(entries),"private input files")
 
 
@@ -126,9 +137,11 @@ def fog():
 if __name__=="__main__":
     if sys.argv[1]=="list":
         manifest(SSD,Path(sys.argv[2]))
+    elif sys.argv[1]=="inventory":
+        inventory(SSD)
     elif sys.argv[1]=="verify":
         verify(SSD,Path(sys.argv[2]))
     elif sys.argv[1]=="fog":
         fog()
     else:
-        raise ValueError("Expected list, verify or fog")
+        raise ValueError("Expected list, inventory, verify or fog")

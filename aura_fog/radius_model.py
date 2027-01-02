@@ -1,4 +1,4 @@
-"""R2 with a 277th feature on each active site at all four denoising steps."""
+"""Append the XGBoost probability to each active site at all four denoising steps."""
 from unittest.mock import patch
 
 import torch
@@ -28,9 +28,12 @@ class ProbabilityR2(nn.Module):
         self.net = base
         self.diffusion_channels = base.diffusion_channels
         f = base.fusion
-        require(f.input.in_features == 276 and base.scene_residuals.variant == "R2",
-                "Expected dual-adapter R2")
-        f.input = nn.Linear(277, f.input.out_features, device=f.input.weight.device,
+        width = {"R1": 147, "R2": 276}.get(base.scene_residuals.variant)
+        require(f.input.in_features == width, "Unexpected radar context or fusion width")
+        if width == 147:
+            require(f.radar_channels == 0 and f.radar_adapter is None and
+                    f.extra_radar_adapter is None, "Direct radar still connected in R1")
+        f.input = nn.Linear(width + 1, f.input.out_features, device=f.input.weight.device,
                             dtype=f.input.weight.dtype)
 
     @property
@@ -67,7 +70,7 @@ class ProbabilityR2(nn.Module):
 def ema_copy(model, optimizer, device, decay):
     base = new_denoiser(device)
     base.fusion.use_radar_pair()
-    attach_context(base,"R2",device)
+    attach_context(base,model.scene_residuals.variant,device)
     ema = ProbabilityR2(base).eval().requires_grad_(False)
     if hasattr(model, "point_offset_head"):
         from copy import deepcopy
