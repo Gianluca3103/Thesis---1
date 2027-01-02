@@ -31,7 +31,7 @@ def validate(out, ids):
                 threshold=policy["threshold"], chunks={p.name: sha(p) for p in parts})
 
 
-def worker(suite, name):
+def worker(suite, name, policy):
     if name not in DETECTORS + rel.NAMES:
         raise ValueError(name)
     ids = splits(Path(os.environ["VOD"]))
@@ -41,7 +41,8 @@ def worker(suite, name):
     for out, folder in folders.items():
         meta = validate(out, ids)
         fixed(folder/"source.json", meta)
-        print(f"{out.name} | EMA {meta['epoch']} | fixed 0.500 and calibrated {meta['threshold']:.3f}")
+        cutoff = .5 if policy == "fixed" else meta["threshold"]
+        print(f"{out.name} | EMA {meta['epoch']} | {policy} {cutoff:.3f}")
     loader = None
     if name in rel.NAMES:
         path = rel.checkpoints(Path(os.environ["ROOT"]))[name]
@@ -52,26 +53,25 @@ def worker(suite, name):
         loader = frozen_loader(name, work, Path(os.environ["DETECTOR"]), ids, runs[0])
     # The first export supplies the original release manifest. No training or downloading.
     dd.score(name, runs[0], dest/"shared", runs, levels=(0, 4), raw_only_levels=(0,),
-             score_dirs=folders, include_dense_fixed=True, frozen=loader,
+             score_dirs=folders, fixed_only=policy == "fixed", frozen=loader,
              config_name="L4DR" if name in rel.NAMES else None)
 
 
-def report(dest, completed, filename="comparison.csv"):
+def report(dest, completed, policy):
     rows = []
     print("\nOfficial VoD L4 | KITTI 3D AP_R40 Moderate (%) | gain over fog in pp")
     print("Detector     Run Epoch Policy       Cut   Clean    Fog Repaired    Gain     Car     Ped     Cyc")
     for detector in completed:
         for arm, (letter, _) in TRIALS.items():
-            for policy in ("fixed", "calibrated"):
-                r = dd.comparison(dest/arm, 5, 0, detector, use_fixed=policy == "fixed")
-                if detector in rel.NAMES:
-                    r["detector_weights"] = "independent_" + detector[4:]
-                rows.append(dict(run=letter, loss=arm, policy=policy, **r))
-                print(f"{detector:12} {letter:>3} {r['epoch']:5} {policy:10} {r['threshold']:5.3f}"
-                      f" {r['clean_mAP']:7.2f} {r['faulty_mAP']:6.2f} {r['reconstructed_mAP']:8.2f}"
-                      f" {r['gain_mAP_pp']:+7.2f} {r['reconstructed_Car']:7.2f}"
-                      f" {r['reconstructed_Pedestrian']:7.2f} {r['reconstructed_Cyclist']:7.2f}")
-    path = dest/filename
+            r = dd.comparison(dest/arm, 5, 0, detector, use_fixed=policy == "fixed")
+            if detector in rel.NAMES:
+                r["detector_weights"] = "independent_" + detector[4:]
+            rows.append(dict(run=letter, loss=arm, policy=policy, **r))
+            print(f"{detector:12} {letter:>3} {r['epoch']:5} {policy:10} {r['threshold']:5.3f}"
+                  f" {r['clean_mAP']:7.2f} {r['faulty_mAP']:6.2f} {r['reconstructed_mAP']:8.2f}"
+                  f" {r['gain_mAP_pp']:+7.2f} {r['reconstructed_Car']:7.2f}"
+                  f" {r['reconstructed_Pedestrian']:7.2f} {r['reconstructed_Cyclist']:7.2f}")
+    path = dest/"comparison_single.csv"
     with path.with_suffix(".tmp").open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
@@ -80,26 +80,61 @@ def report(dest, completed, filename="comparison.csv"):
     print("Per-class metrics and gains", path)
 
 
-def scored(dest, name):
+def scored(dest, name, policy):
+    repair = "4-repaired_fixed" if policy == "fixed" else "4-repaired"
     return all((dest/arm/f"{name}-{suffix}.json").is_file() for arm in TRIALS
-               for suffix in ("0-raw", "4-raw", "4-repaired", "4-repaired_fixed"))
+               for suffix in ("0-raw", "4-raw", repair))
+
+
+def choose(dest):
+    """Use one policy across all trials. Prior official scores are exploratory."""
+    deltas = []
+    for name in DETECTORS + rel.NAMES:
+        if not all(scored(dest, name, p) for p in ("fixed", "calibrated")):
+            continue
+        for arm in TRIALS:
+            a, b = [dd.comparison(dest/arm, 5, 0, name, use_fixed=f)["reconstructed_mAP"]
+                    for f in (True, False)]
+            deltas.append(b-a)
+    if deltas:
+        n = len(deltas)
+        plus = sum(v > 0 for v in deltas)
+        minus = sum(v < 0 for v in deltas)
+        avg = sum(deltas)/n
+        print(f"Prior official validation scores | calibrated wins {plus}/{n}, fixed wins {minus}/{n}"
+              f" | mean calibrated minus fixed {avg:+.3f} pp. Exploratory selection.")
+        if n >= 2*len(TRIALS):
+            if minus > n/2 and avg < 0:
+                return "fixed"
+            if plus > n/2 and avg > 0:
+                return "calibrated"
+    print("No clear multi-detector winner. Using inner-validation calibrated occupancy.")
+    return "calibrated"
 
 
 def main():
     suite = Path(os.environ["SUITE"])
     dest = suite/"detection"
     args = sys.argv[1:]
-    if len(args) == 1 and args[0] in DETECTORS + rel.NAMES:
-        worker(suite, sys.argv[1])
+    if len(args) == 2 and args[0] in DETECTORS + rel.NAMES and args[1] in ("fixed", "calibrated"):
+        worker(suite, *args)
         return
-    if args not in ([], ["--with-rel"], ["--rel-only"]):
-        raise SystemExit("Expected --with-rel or --rel-only")
+    if args not in ([], ["--with-rel"], ["--rel-only"], ["--report-only"]):
+        raise SystemExit("Expected --with-rel, --rel-only or --report-only")
+    policy = choose(dest)
+    print("Single reconstruction policy:", policy)
+    if args == ["--report-only"]:
+        available = [name for name in DETECTORS + rel.NAMES if scored(dest, name, policy)]
+        if not available:
+            raise SystemExit("No complete A/B/C scores yet.")
+        report(dest, available, policy)
+        return
     completed, failed = [], []
     jobs = list(DETECTORS)
     if args:
         if args == ["--rel-only"]:
             jobs = []
-            completed = [name for name in DETECTORS if scored(dest, name)]
+            completed = [name for name in DETECTORS if scored(dest, name, policy)]
         for name, path in rel.checkpoints(Path(os.environ["ROOT"])).items():
             if path.is_file():
                 jobs.append(name)
@@ -109,15 +144,15 @@ def main():
             failed.append("no independent REL checkpoints found")
     for name in jobs:
         print("Evaluating", name, flush=True)
-        if subprocess.call([sys.executable, "-u", "-m", "vod_wide.loss_detection", name]):
+        if subprocess.call([sys.executable, "-u", "-m", "vod_wide.loss_detection", name, policy]):
             failed.append(name)
             print("Failed", name, "Continuing with remaining detectors.")
         else:
             completed.append(name)
-            report(dest, completed, "comparison_with_rel.csv" if args else "comparison.csv")
+            report(dest, completed, policy)
     if failed:
         raise SystemExit(f"Incomplete detectors {failed}. Fix and rerun to reuse completed scores.")
-    print(f"Finished {6*len(completed)} reconstructed comparisons plus clean and fog baselines.")
+    print(f"Finished {3*len(completed)} reconstructed comparisons plus clean and fog baselines.")
 
 
 if __name__ == "__main__":

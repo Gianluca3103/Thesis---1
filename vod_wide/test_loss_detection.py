@@ -88,6 +88,16 @@ class LossDetection(unittest.TestCase):
         with self.assertRaises(ValueError):
             rel.validate("REL_L4", fog, state, src, cfg, "model")
 
+    def test_selection_requires_agreement(self):
+        def result(deltas):
+            scores = [{"reconstructed_mAP": x} for d in deltas for x in (20., 20.+d)]
+            with patch.object(ld, "DETECTORS", ("d1","d2")), patch.object(rel,"NAMES", ()), \
+                    patch.object(ld,"scored",return_value=True), patch.object(ld.dd,"comparison",side_effect=scores):
+                return ld.choose(self.root)
+        self.assertEqual(result([-1,-1,-1,-1,1,1]), "fixed")
+        self.assertEqual(result([-1,-1,-1,-1,1,9]), "calibrated")
+        self.assertEqual(result([0]*6), "calibrated")
+
     def test_all_comparisons_and_resume(self):
         det = Mock()
         det.__file__ = str(Path(vod_a.__file__).with_name("detectors.py"))
@@ -108,33 +118,41 @@ class LossDetection(unittest.TestCase):
         with patch.object(vod_a, "detectors", det, create=True), patch.object(score, "Scans"), \
                 patch("vod_wide.clean_detectors.frozen_loader", return_value=frozen), \
                 patch.object(score, "clean", side_effect=AssertionError("unexpected training")):
+            self.assertEqual(ld.choose(self.root/"detection"), "calibrated")
             for name in (*ld.DETECTORS, "L4DR"):
-                ld.worker(self.root, name)
+                ld.worker(self.root, name, "calibrated")
         self.assertEqual(calls, ([("clear", None), ("0.200", None)] +
-                         [("0.200", x) for x in (1.125, -1, 2.125, -2, 3.125, -3)])*3)
+                         [("0.200", x) for x in (1.125, 2.125, 3.125)])*3)
         dest = self.root/"detection"
-        ld.report(dest, ld.DETECTORS)
-        with (dest/"comparison.csv").open(newline="") as stream:
+        ld.report(dest, ld.DETECTORS, "calibrated")
+        with (dest/"comparison_single.csv").open(newline="") as stream:
             rows = list(csv.DictReader(stream))
-        self.assertEqual(len(rows), 18)
-        self.assertEqual([float(r["gain_mAP_pp"]) for r in rows], [2,1,4,3,6,5]*3)
+        self.assertEqual(len(rows), 9)
+        self.assertEqual([float(r["gain_mAP_pp"]) for r in rows], [1,2,3]*3)
         self.assertEqual({r["run"] for r in rows}, set("ABC"))
-        self.assertEqual(rows[0]["threshold"], "0.5")
-        self.assertEqual(rows[1]["threshold"], "0.1")
+        self.assertEqual(rows[0]["threshold"], "0.1")
+        self.assertFalse(ld.scored(dest, "L4DR", "fixed"))
         self.assertEqual(rows[-1]["detector_radar_sweeps"], "0")
         with patch.object(vod_a, "detectors", det, create=True), patch.object(score, "Scans"), \
                 patch.object(rel, "frozen_loader", return_value=frozen):
             for name in rel.NAMES:
-                ld.worker(self.root, name)
+                ld.worker(self.root, name, "calibrated")
                 self.assertEqual(det.config.call_args.args[-1], "L4DR")
-                self.assertTrue(ld.scored(dest, name))
-        self.assertEqual(len(calls), 40)
-        ld.report(dest, ld.DETECTORS + rel.NAMES, "comparison_with_rel.csv")
-        with (dest/"comparison_with_rel.csv").open(newline="") as stream:
+                self.assertTrue(ld.scored(dest, name, "calibrated"))
+        self.assertEqual(len(calls), 25)
+        with patch.object(vod_a, "detectors", det, create=True), patch.object(score, "Scans"), \
+                patch("vod_wide.clean_detectors.frozen_loader", return_value=frozen), \
+                patch.object(rel, "frozen_loader", return_value=frozen):
+            for name in ld.DETECTORS + rel.NAMES:
+                ld.worker(self.root, name, "fixed")
+        self.assertEqual(calls[25:], [("0.200", x) for x in (-1, -2, -3)]*5)
+        self.assertEqual(ld.choose(dest), "fixed")
+        ld.report(dest, ld.DETECTORS + rel.NAMES, "fixed")
+        with (dest/"comparison_single.csv").open(newline="") as stream:
             rows = list(csv.DictReader(stream))
-        self.assertEqual(len(rows), 30)
+        self.assertEqual(len(rows), 15)
         self.assertEqual(rows[-1]["detector_weights"], "independent_L4")
         path = self.root/"wbce/repairs/00000.npz"
         path.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "Run inputs changed"):
-            ld.worker(self.root, "L4DR")
+            ld.worker(self.root, "L4DR", "fixed")

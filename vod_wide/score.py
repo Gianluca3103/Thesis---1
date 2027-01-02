@@ -49,7 +49,8 @@ def clean(det, cfg, empty, name, old, shared, ids, workers, reuse=None):
 
 
 def score(name, old, shared, runs, reuse=None, *, levels=None, score_dirs=None,
-          raw_only_levels=(), include_dense_fixed=False, frozen=None, config_name=None):
+          raw_only_levels=(), include_dense_fixed=False, frozen=None, config_name=None,
+          fixed_only=False):
     from vod_a import detectors as det
     workers = int(os.getenv("DETECTOR_WORKERS","4"))
     ids = read(old/"ids.json")
@@ -87,7 +88,9 @@ def score(name, old, shared, runs, reuse=None, *, levels=None, score_dirs=None,
                 continue
             dataset.beta = beta
             arms = ("raw",) if i in raw_only_levels else ("raw","repaired")
-            if include_dense_fixed and i == 4 and i not in raw_only_levels:
+            if fixed_only and i == 4 and i not in raw_only_levels:
+                arms = ("raw", "repaired_fixed")
+            elif include_dense_fixed and i == 4 and i not in raw_only_levels:
                 arms += ("repaired_fixed",)
             for arm in arms:
                 file = f"{name}-{i}-{arm}.json"
