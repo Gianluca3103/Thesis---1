@@ -20,7 +20,7 @@ for f in "$PY" "$VOD/lidar/ImageSets/val.txt" "$ORIGINAL/experiment.py" \
 done
 mkdir -p "$RUNTIME"/{cuda,numba,torch}
 exec 8>>"$DEST/run.lock"
-flock -n 8 || { echo "A/B/C detection is already running"; exit 1; }
+flock -n 8 || { echo "Waiting for the active A/B/C evaluation to finish"; flock 8; }
 export TMPDIR=/dev/shm TEMP=/dev/shm TMP=/dev/shm
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
@@ -31,4 +31,4 @@ export NUMBA_CACHE_DIR="$RUNTIME/numba"
 export PYTHONPATH="$D:$D/tools:$ORIGINAL:$SRC"
 cd "$D/tools"
 echo "Frozen A/B/C detector evaluation | $(date -Is) | $DEST"
-exec "$PY" -u -m vod_wide.loss_detection
+exec "$PY" -u -m vod_wide.loss_detection "$@"

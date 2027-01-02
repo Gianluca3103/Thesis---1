@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import vod_a
 from vod_a.release import read, sha, write
-from . import loss_detection as ld, score
+from . import loss_detection as ld, rel_detection as rel, score
 
 
 class LossDetection(unittest.TestCase):
@@ -52,6 +52,42 @@ class LossDetection(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Stale"):
             ld.validate(out, self.ids)
 
+    def test_rel_inputs(self):
+        lidar = np.ones((3,4), dtype="f4")
+        radar = np.ones((6,7), dtype="f4")
+        class Dataset:
+            def __init__(self, cfg, scans, infos, arm, train, beta):
+                self.scans, self.training, self.beta, self.added = scans, train, beta, None
+        read_pc = Mock(return_value=(lidar, radar))
+        data = rel.paired_dataset(Dataset, read_pc)(None, "s", "REL_clean", [])
+        self.assertIs(data.get_pc("a")[0], lidar)
+        data.added = {"a": np.array([[1.25, 2.5, 3.75]], dtype="f4")}
+        with self.assertRaises(ValueError):
+            data.get_pc("a")
+        data.beta = "0.200"
+        points, returns = data.get_pc("a")
+        self.assertIs(returns, radar)
+        np.testing.assert_array_equal(points[:3], lidar)
+        np.testing.assert_array_equal(points[3], [1.25, 2.5, 3.75, 0.])
+        read_pc.assert_called_with("s", "a", "0.200", False)
+
+    def test_rel_identities(self):
+        src = self.root/"wbce"
+        cfg = self.ckpt
+        clean, fog = rel.checkpoints(self.root).values()
+        identity = dict(detector="REL_independent", training="clean", epochs=100,
+                        split=sha(src/"ids.json"), config=sha(cfg), rel=["adapter","model"])
+        state = dict(identity=identity, epoch=40)
+        rel.validate("REL_clean", clean, state, src, cfg, "model")
+        split = fog.parents[2]/"split.json"
+        write(split, dict(train=["00001"], tune=["00002"], official=self.ids["val"]))
+        state["identity"] = dict(arm="rel", epochs=100, sweeps=5, training_beta="0.200",
+            config=sha(cfg), code={"model.py":"model"}, release=sha(src/"release.json"), split=sha(split))
+        rel.validate("REL_L4", fog, state, src, cfg, "model")
+        state["identity"]["arm"] = "l4dr"
+        with self.assertRaises(ValueError):
+            rel.validate("REL_L4", fog, state, src, cfg, "model")
+
     def test_all_comparisons_and_resume(self):
         det = Mock()
         det.__file__ = str(Path(vod_a.__file__).with_name("detectors.py"))
@@ -86,6 +122,18 @@ class LossDetection(unittest.TestCase):
         self.assertEqual(rows[0]["threshold"], "0.5")
         self.assertEqual(rows[1]["threshold"], "0.1")
         self.assertEqual(rows[-1]["detector_radar_sweeps"], "0")
+        with patch.object(vod_a, "detectors", det, create=True), patch.object(score, "Scans"), \
+                patch.object(rel, "frozen_loader", return_value=frozen):
+            for name in rel.NAMES:
+                ld.worker(self.root, name)
+                self.assertEqual(det.config.call_args.args[-1], "L4DR")
+                self.assertTrue(ld.scored(dest, name))
+        self.assertEqual(len(calls), 40)
+        ld.report(dest, ld.DETECTORS + rel.NAMES, "comparison_with_rel.csv")
+        with (dest/"comparison_with_rel.csv").open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 30)
+        self.assertEqual(rows[-1]["detector_weights"], "independent_L4")
         path = self.root/"wbce/repairs/00000.npz"
         path.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "Run inputs changed"):
