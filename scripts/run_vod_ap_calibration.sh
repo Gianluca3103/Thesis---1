@@ -56,6 +56,11 @@ generate() (
         "$STAGE2_PY" -u -m vod_wide.ap_points "$@"
     fi
 )
+if [[ ${1:-} == pp-control ]]; then
+    cd "$D/tools"
+    export PYTHONPATH="$D:$D/tools:$ORIGINAL:$SRC"
+    exec "$PY" -u -m vod_wide.pp_diagnostic
+fi
 echo "VoD A/B/C mAP calibration | $(date -Is)"
 df -hP "$SUITE" /dev/shm
 OVERLAY=$(mktemp -d "$RUNTIME/code-XXXXXX")
