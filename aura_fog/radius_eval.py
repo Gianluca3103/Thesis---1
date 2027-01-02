@@ -109,6 +109,9 @@ def inference(rows, net, decoder, fast, alpha, opt, device, losses):
     probs = logits.sigmoid().cpu().numpy()
     allowed = (~observed).cpu().numpy()
     bounds = np.cumsum(sizes)[:-1]
+    if isinstance(getattr(net, "intensity_head", None), torch.nn.Module):
+        from vod_wide.intensity import infer
+        infer(rows, net, x0, fine, sizes, losses, observed, labels, device)
     if hasattr(net, "point_offset_head"):
         offsets = net.point_offset_head(x0)
         require(torch.isfinite(offsets).all().item(), "Nonfinite point offsets")

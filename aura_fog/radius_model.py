@@ -72,6 +72,10 @@ def ema_copy(model, optimizer, device, decay):
     base.fusion.use_radar_pair()
     attach_context(base,model.scene_residuals.variant,device)
     ema = ProbabilityR2(base).eval().requires_grad_(False)
+    if hasattr(model, "intensity_head"):
+        from copy import deepcopy
+        ema.intensity_head = deepcopy(model.intensity_head).eval().requires_grad_(False)
+        ema.intensity_scale = model.intensity_scale
     if hasattr(model, "point_offset_head"):
         from copy import deepcopy
         ema.point_offset_head = deepcopy(model.point_offset_head).eval().requires_grad_(False)

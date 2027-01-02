@@ -15,8 +15,9 @@ export OUT="$ROOT/unified_L4_radar5_v1"
 unset VOD_LOSS_TRIAL
 case "${1:-}" in
     --loss-suite) export OUT="$ROOT/unified_L4_radar5_losses_v1" ;;
+    --intensity-suite) export OUT="$ROOT/unified_L4_radar5_intensity_v1" ;;
     "") ;;
-    *) echo "Usage: $0 [--loss-suite]"; exit 2 ;;
+    *) echo "Usage: $0 [--loss-suite|--intensity-suite]"; exit 2 ;;
 esac
 SRC=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 MODEL="$ROOT/experiment_A_l4dr_L4_only_v1/r2-source"
@@ -24,6 +25,10 @@ RUNTIME="$ROOT/runtime"
 mkdir -p "$OUT" "$RUNTIME"/{deps,cuda,numba,torch}
 exec 9>>"$OUT/run.lock"
 flock -n 9 || { echo "Unified R2 is already running"; exit 1; }
+if [[ ${1:-} == --intensity-suite ]]; then
+    exec 8>>"$ROOT/experiment-A.lock"
+    flock -n 8 || { echo "Waiting for the current VoD GPU evaluation"; flock 8; }
+fi
 RADAR5="$ROOT/experiment_A_l4dr_L4_only_v1/radar5"
 for file in "$MODEL/HDD_Model/train.py" "$RADAR5/repairs/policy.json" "$VOD/lidar/ImageSets/val.txt" \
             "$RADAR5"/prepared/{models.npz,xgboost.json,train.npy,val.npy}; do
@@ -42,6 +47,9 @@ OVERLAY=$(mktemp -d "$OUT/code-XXXXXX")
 XGB_DEPS="$OUT/xgboost-cpu-3.1.3"
 export PYTHONPATH="$XGB_DEPS:$OVERLAY:$MODEL:$SRC:$ROOT/unified_L4_radar5_v1/xgboost-cpu-3.1.3:$RUNTIME/deps${PYTHONPATH:+:$PYTHONPATH}"
 cd "$OVERLAY"
+if [[ ${1:-} == --intensity-suite ]]; then
+    export PYTHONPATH="$ROOT/unified_L4_radar5_losses_v1/xgboost-cpu-3.1.3:$PYTHONPATH"
+fi
 # Training reads saved probabilities. Official validation needs the fitted booster.
 # Keep the wheel private to this experiment and preserve the CUDA environment.
 if ! "$STAGE2_PY" -c 'import xgboost, sys; sys.exit(xgboost.__version__ != "3.1.3")' 2>/dev/null; then
@@ -63,6 +71,47 @@ if localizer.booster is None:
     raise RuntimeError("Missing radar5 XGBoost localizer")
 print(torch.cuda.get_device_name(0), "XGBoost", xgboost.__version__, "| saved radar5 localizer loaded")
 PY
+if [[ ${1:-} == --intensity-suite ]]; then
+    SUITE=$OUT
+    unset VOD_POD_R1
+    export VOD_LOSS_TRIAL=wbce
+    failed=()
+    run_one() (
+        set -euo pipefail
+        export OUT="$SUITE/$1"
+        local code
+        code=$(mktemp -d "$OVERLAY/arm-XXXXXX")
+        "$STAGE2_PY" -m vod_wide.intensity_stage "$MODEL" "$code" "$1"
+        export PYTHONPATH="$code:$PYTHONPATH"
+        cd "$code"
+        if [[ $1 != r1_wbce ]]; then
+            "$STAGE2_PY" -m unittest vod_wide.test_intensity
+            "$STAGE2_PY" -m vod_wide.intensity
+        fi
+        "$STAGE2_PY" -u -m vod_pod.benchmark benchmark
+        "$STAGE2_PY" -u -m vod_pod.benchmark train
+        "$STAGE2_PY" -u -m vod_wide.unified evaluate
+    )
+    for arm in r1_wbce r1_intensity r2_intensity; do
+        mkdir -p "$SUITE/$arm"
+        echo "===== $arm | $(date -Is) ====="
+        set +e
+        run_one "$arm" 2>&1 | tee -a "$SUITE/$arm/train.log"
+        status=$?
+        set -e
+        if (( status )); then
+            echo "Failed $arm | see $SUITE/$arm/train.log"
+            failed+=("$arm")
+        fi
+    done
+    "$STAGE2_PY" -c 'from vod_wide.loss_summary import report; from vod_wide.intensity import ARMS; from pathlib import Path; import sys; report(Path(sys.argv[1]),ARMS)' "$SUITE"
+    if (( ${#failed[@]} )); then
+        echo "Incomplete runs: ${failed[*]}. Rerun to resume."
+        exit 1
+    fi
+    echo "Finished training | $SUITE/comparison.csv"
+    exit 0
+fi
 if [[ ${1:-} == --loss-suite ]]; then
     SUITE=$OUT
     "$STAGE2_PY" -c 'from vod_wide.loss_trials import stage; from pathlib import Path; import sys; stage(Path(sys.argv[1]),Path.cwd())' "$MODEL"

@@ -5,9 +5,9 @@ from pathlib import Path
 import sys
 
 
-def report(suite):
+def report(suite, arms=("wbce", "bce", "wbce_offset")):
     rows = []
-    for arm in ("wbce", "bce", "wbce_offset"):
+    for arm in arms:
         root = suite/arm
         if not (root/"comparison.csv").is_file():
             print("No final comparison for", arm)

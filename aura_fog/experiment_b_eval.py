@@ -70,6 +70,7 @@ def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, sel
     details = []
     loss = np.zeros(4)
     offset_sum, offset_n = 0., 0
+    intensity_sum, intensity_abs, intensity_n = 0., 0., 0
     hist = np.zeros((len(NAMES), 1001), np.int64)
     for rows in tqdm(loader, desc=getattr(loader.dataset,"label","Fog B")+" EMA "+split, unit="batch"):
         # A five-sweep view can have no radar at all. Score it as unchanged
@@ -86,6 +87,10 @@ def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, sel
             value, count = row.get("offset_stats", (0., 0))
             offset_sum += value
             offset_n += count
+            smooth, absolute, n = row.get("intensity_stats", (0.,0.,0))
+            intensity_sum += smooth
+            intensity_abs += absolute
+            intensity_n += n
             fixed, valid, flags = row["labels"]
             require(np.array_equal(allowed, valid.numpy()), "Measured-site mask differs from cache")
             flags = flags.numpy()
@@ -121,6 +126,10 @@ def evaluate(loader, net, decoder, fast, alpha, opt, device, *, sweep=False, sel
                              groups={k:ratios(c) for k,c in sorted(totals[name].items())})
     if loss[2]:
         summary.update(x0_mse=float(loss[0]/loss[2]), wbce=float(loss[1]/max(loss[3], 1)))
+    if isinstance(getattr(net, "intensity_head", None), torch.nn.Module) and split == "val":
+        require(intensity_n > 0, "No positive intensity labels on validation")
+        summary.update(intensity_loss=intensity_sum/intensity_n,
+                       intensity_mae=intensity_abs/intensity_n, intensity_voxels=intensity_n)
     if isinstance(getattr(net, "point_offset_head", None), torch.nn.Module) and split == "val":
         require(offset_n > 0, "No positive centroid labels on validation")
         summary.update(point_offset_loss=offset_sum/offset_n, offset_voxels=offset_n//3)

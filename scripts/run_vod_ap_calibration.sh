@@ -56,9 +56,10 @@ generate() (
         "$STAGE2_PY" -u -m vod_wide.ap_points "$@"
     fi
 )
-if [[ ${1:-} == pp-control || ${1:-} == pp-features ]]; then
+if [[ ${1:-} == pp-control || ${1:-} == pp-features || ${1:-} == pp-intensity ]]; then
     cd "$D/tools"
     export PYTHONPATH="$D:$D/tools:$ORIGINAL:$SRC"
+    if [[ $1 == pp-intensity ]]; then exec "$PY" -u -m vod_wide.intensity_pp; fi
     if [[ $1 == pp-features ]]; then exec "$PY" -u -m vod_wide.pp_features; fi
     exec "$PY" -u -m vod_wide.pp_diagnostic
 fi
